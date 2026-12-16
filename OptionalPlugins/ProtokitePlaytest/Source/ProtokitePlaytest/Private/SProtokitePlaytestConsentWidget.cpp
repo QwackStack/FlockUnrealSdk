@@ -105,9 +105,15 @@ FString SProtokitePlaytestConsentWidget::GetQwacksLogoPath()
 	return Plugin.IsValid() ? FPaths::Combine(Plugin->GetBaseDir(), TEXT("Resources"), TEXT("QwacksLogo.png")) : FString();
 }
 
-TArrayView<const FProtokitePlaytestCollectedPart> SProtokitePlaytestConsentWidget::GetWhatIsCollected()
+TArray<FProtokitePlaytestCollectedPart> SProtokitePlaytestConsentWidget::GetWhatIsCollected(bool bAskedOnEveryLaunch)
 {
-	return MakeArrayView(WhatIsCollected);
+	TArray<FProtokitePlaytestCollectedPart> Parts(WhatIsCollected, UE_ARRAY_COUNT(WhatIsCollected));
+	if (bAskedOnEveryLaunch)
+	{
+		// The last part is the player's answer, which such a build does not read back at the next launch.
+		Parts.Last().Explanation = TEXT("Asked again every time the game starts.");
+	}
+	return Parts;
 }
 
 void SProtokitePlaytestConsentWidget::Construct(const FArguments& InArgs)
@@ -189,7 +195,7 @@ void SProtokitePlaytestConsentWidget::Construct(const FArguments& InArgs)
 			.Visibility_Lambda([this]() { return bWhatIsCollectedOpen ? EVisibility::Visible : EVisibility::Collapsed; })
 			[
 				// Opaque, so the question's words do not show through it.
-				Card(560.f, BuildWhatIsCollected(), PanelColour.CopyWithNewOpacity(1.f))
+				Card(560.f, BuildWhatIsCollected(InArgs._AskedOnEveryLaunch), PanelColour.CopyWithNewOpacity(1.f))
 			]
 		]
 	];
@@ -212,10 +218,10 @@ TSharedRef<SWidget> SProtokitePlaytestConsentWidget::BuildOption(const FProtokit
 		];
 }
 
-TSharedRef<SWidget> SProtokitePlaytestConsentWidget::BuildWhatIsCollected()
+TSharedRef<SWidget> SProtokitePlaytestConsentWidget::BuildWhatIsCollected(bool bAskedOnEveryLaunch)
 {
 	const TSharedRef<SVerticalBox> Parts = SNew(SVerticalBox);
-	for (const FProtokitePlaytestCollectedPart& Part : WhatIsCollected)
+	for (const FProtokitePlaytestCollectedPart& Part : GetWhatIsCollected(bAskedOnEveryLaunch))
 	{
 		Parts->AddSlot().AutoHeight()
 		[
@@ -291,4 +297,87 @@ FReply SProtokitePlaytestConsentWidget::Back()
 	AnswersCountFrom = FPlatformTime::Seconds() + SecondsBeforeAnAnswerCounts;
 	// Back on the question, not on the hidden Back button or an answer.
 	return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::SetDirectly);
+}
+
+void SProtokitePlaytestSessionEndedWidget::Construct(const FArguments& InArgs)
+{
+	ChildSlot
+	[
+		// Over the whole game, dimmed the way the pop-up dims the question, so no click reaches what is under it.
+		SNew(SBorder)
+		.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+		.BorderBackgroundColor(ScreenDimColour)
+		[
+			Card(620.f, SNew(SVerticalBox)
+
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(TEXT("Thanks for playing")))
+					.Font(BoldFont(22))
+					.ColorAndOpacity(LabelColour)
+					.AutoWrapText(true)
+				]
+
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f, 0.f, 0.f)
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(TEXT("This session has ended.")))
+					.Font(Font(11))
+					.ColorAndOpacity(HelpColour)
+					.AutoWrapText(true)
+				])
+		]
+	];
+}
+
+void SProtokitePlaytestSessionTimerWidget::Construct(const FArguments& InArgs)
+{
+	using EPosition = EProtokitePlaytestSessionTimerPosition;
+	const EPosition Position = InArgs._Position;
+	const bool bTop = Position == EPosition::TopLeft || Position == EPosition::TopCenter || Position == EPosition::TopRight;
+	const EHorizontalAlignment Across = Position == EPosition::TopLeft || Position == EPosition::BottomLeft ? HAlign_Left
+		: Position == EPosition::TopCenter || Position == EPosition::BottomCenter ? HAlign_Center : HAlign_Right;
+
+	// A thin dark edge, so the light digits read over a bright game as well as a dark one.
+	FSlateFontInfo Digits = BoldFont(GetFontSize(InArgs._Size));
+	Digits.OutlineSettings.OutlineSize = 1;
+	Digits.OutlineSettings.OutlineColor = FLinearColor(0.f, 0.f, 0.f, 0.85f);
+
+	ChildSlot
+	.HAlign(Across)
+	.VAlign(bTop ? VAlign_Top : VAlign_Bottom)
+	.Padding(24.f)
+	[
+		SNew(STextBlock)
+		.Text(InArgs._Text)
+		.Font(Digits)
+		.ColorAndOpacity(LabelColour)
+	];
+
+	// Nothing here answers a click or a key: the game under it gets them all.
+	SetVisibility(EVisibility::HitTestInvisible);
+	SetRenderOpacity(FMath::Clamp(InArgs._Opacity, 0.2f, 1.f));
+}
+
+FString SProtokitePlaytestSessionTimerWidget::FormatTimeLeft(double SecondsLeft)
+{
+	// Rounded up, so the count starts at the whole length and reads 0:00 only once it is up.
+	const int64 Seconds = static_cast<int64>(FMath::Clamp(FMath::CeilToDouble(SecondsLeft), 0.0, 1.0e9));
+	// Printf rather than FText's number formatting, which follows the game's culture: the digits stay Western.
+	return FString::Printf(TEXT("%lld:%02lld"), Seconds / 60, Seconds % 60);
+}
+
+int32 SProtokitePlaytestSessionTimerWidget::GetFontSize(EProtokitePlaytestSessionTimerSize Size)
+{
+	// Medium is the form title's size.
+	switch (Size)
+	{
+	case EProtokitePlaytestSessionTimerSize::Small:
+		return 16;
+	case EProtokitePlaytestSessionTimerSize::Large:
+		return 32;
+	default:
+		return 22;
+	}
 }
