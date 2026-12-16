@@ -12,6 +12,7 @@
 #include "ProtokitePlaytestPerformanceTimeline.h"
 #include "ProtokitePlaytestRecordingUpload.h"
 #include "ProtokitePlaytestSession.h"
+#include "ProtokitePlaytestSettings.h"
 #include "ProtokitePlaytestStatus.h"
 #include "Http/FlockHttpAdapter.h"
 #include "Http/FlockRetryPolicy.h"
@@ -444,6 +445,9 @@ public:
 	/** The form Open Feedback Form would show now, built from the settings as they are, without putting it on screen. */
 	TSharedRef<SProtokitePlaytestFormWidget> MakeFeedbackFormWidgetForTesting() { return MakeFeedbackFormWidget(); }
 
+	/** The language the feedback form and the session-ended screen are drawn in: the player's switch, or Text Language. */
+	EProtokitePlaytestTextLanguage GetFormLanguageForTesting() const;
+
 	/** Whether the video recording's ticker is running. */
 	bool IsVideoTickerRunningForTesting() const { return VideoPump.IsRunning(); }
 
@@ -806,6 +810,12 @@ private:
 	 */
 	FString PlaytestSessionApiUrl;
 	TMap<FString, FString> PlaytestSessionHeaders;
+
+	/** The language the player switched the feedback form to; unset until they do. Held until the game is closed, never saved. */
+	TOptional<EProtokitePlaytestTextLanguage> PlayersTextLanguage;
+
+	/** The language the feedback form and the session-ended screen are drawn in: the player's switch, or Text Language. */
+	EProtokitePlaytestTextLanguage GetFormLanguage() const;
 
 	/** The sign-in whose token the start renewed, by its auth session and sign-in number; renewed once each. */
 	TWeakPtr<FFlockAuthSession> PlayerTokenRenewedFor;

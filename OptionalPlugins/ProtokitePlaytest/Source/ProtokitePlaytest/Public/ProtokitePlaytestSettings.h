@@ -30,6 +30,14 @@ enum class EProtokitePlaytestSessionTimerSize : uint8
 	Large,
 };
 
+/** The languages the plugin's own texts are written in. */
+UENUM(BlueprintType)
+enum class EProtokitePlaytestTextLanguage : uint8
+{
+	English,
+	Arabic,
+};
+
 /**
  * Protokite Playtest settings for this project.
  *
@@ -105,6 +113,18 @@ public:
 	/** A key the player presses to hide and show the session timer until the game is closed; none by default. */
 	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Session Timer Hide Key", EditCondition = "bShowSessionTimer"))
 	FKey SessionTimerHideKey;
+
+	/**
+	 * The language the plugin's own texts start in at each launch: the consent question and its pop-up, the feedback
+	 * form's own labels and the session-ended screen. English by default. It is yours to pick: it does not follow the
+	 * language of the player's machine or of the game. The form has a switch to the other language; the player's choice
+	 * holds for the form and the session-ended screen until the game is closed, and is never saved.
+	 *
+	 * With Arabic the panels are laid out right to left. A form's title, its questions and their options are drawn as
+	 * they were written on Protokite, in whichever language that was.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Text Language"))
+	EProtokitePlaytestTextLanguage TextLanguage = EProtokitePlaytestTextLanguage::English;
 
 	/**
 	 * Ask the player what this playtest may collect, and collect nothing until they answer.

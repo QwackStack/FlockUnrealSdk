@@ -1855,12 +1855,30 @@ bool UProtokitePlaytestSubsystem::OpenFeedbackForm()
 	return true;
 }
 
+EProtokitePlaytestTextLanguage UProtokitePlaytestSubsystem::GetFormLanguageForTesting() const
+{
+	return GetFormLanguage();
+}
+
+EProtokitePlaytestTextLanguage UProtokitePlaytestSubsystem::GetFormLanguage() const
+{
+	return PlayersTextLanguage.Get(GetDefault<UProtokitePlaytestSettings>()->TextLanguage);
+}
+
 TSharedRef<SProtokitePlaytestFormWidget> UProtokitePlaytestSubsystem::MakeFeedbackFormWidget()
 {
 	return SNew(SProtokitePlaytestFormWidget)
 		.Form(PlaytestConfig.Form)
 		// Read as each form opens, so a game that changes them between two forms sees the second one follow.
 		.Logos(FProtokitePlaytestFormLogos::FromSettings(*GetDefault<UProtokitePlaytestSettings>()))
+		.Language(GetFormLanguage())
+		.OnLanguageChosen_Lambda([this](EProtokitePlaytestTextLanguage Language)
+		{
+			// For the rest of the launch: a form opened again and the session-ended screen. The consent question keeps Text Language.
+			PlayersTextLanguage = Language;
+			UE_LOG(LogProtokitePlaytest, Log, TEXT("The player switched the feedback form to %s."),
+				Language == EProtokitePlaytestTextLanguage::Arabic ? TEXT("Arabic") : TEXT("English"));
+		})
 		.OnSubmitted_Lambda([this](const FProtokitePlaytestFormAnswers& Answers)
 		{
 			SendFilledInForm(Answers);
@@ -2165,6 +2183,7 @@ bool UProtokitePlaytestSubsystem::OpenConsentQuestion()
 
 	const TSharedRef<SProtokitePlaytestConsentWidget> Widget = SNew(SProtokitePlaytestConsentWidget)
 		.AskedOnEveryLaunch(IsConsentAskedOnEveryLaunch())
+		.Language(GetDefault<UProtokitePlaytestSettings>()->TextLanguage)
 		.OnChosen_Lambda([this](EProtokitePlaytestConsentChoice Choice)
 		{
 			// Saving decides the status again, which is what takes the question away and starts or stops everything.
@@ -2359,7 +2378,8 @@ void UProtokitePlaytestSubsystem::EndTheSessionForItsLength()
 		return;
 	}
 
-	const TSharedRef<SWidget> Screen = SNew(SProtokitePlaytestSessionEndedWidget);
+	const TSharedRef<SWidget> Screen = SNew(SProtokitePlaytestSessionEndedWidget)
+		.Language(GetFormLanguage());
 	SessionEndedScreen = Screen;
 	ShowPanelOverTheGame(Screen);
 	// Paused whatever Pause The Game While The Form Is Open says, and never unpaused: the screen stays until the game is closed.

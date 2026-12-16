@@ -6,11 +6,13 @@
 #include "ProtokitePlaytestConfig.h"
 #include "ProtokitePlaytestFormAnswers.h"
 #include "ProtokitePlaytestFormLogos.h"
+#include "ProtokitePlaytestSettings.h"
 #include "Widgets/SCompoundWidget.h"
 
 struct FSlateBrush;
 
 class SHorizontalBox;
+class STextBlock;
 class SVerticalBox;
 
 /**
@@ -18,7 +20,8 @@ class SVerticalBox;
  *
  * **Nothing about the form is written down here.** Every question, its label, its help text, whether it is needed and a
  * select's options all come from the config, so a studio renaming a field or adding a question changes the form with no
- * new build. A kind this plugin does not know is drawn as a text box, which is how the server reads it too, so a form
+ * new build. They are drawn as written; the form's own few labels (Close, Send and the like) are the plugin's, in the
+ * language the form is given. A kind this plugin does not know is drawn as a text box, which is how the server reads it too, so a form
  * using a newer kind is still answerable rather than half-blank.
  *
  * Problems are shown against the questions they belong to, and only after a submit is tried: a form that complains
@@ -30,8 +33,11 @@ public:
 	DECLARE_DELEGATE_OneParam(FOnFormSubmitted, const FProtokitePlaytestFormAnswers&);
 	DECLARE_DELEGATE_RetVal(bool, FCanSendRecording);
 	DECLARE_DELEGATE_RetVal(bool, FOnSendRecording);
+	DECLARE_DELEGATE_OneParam(FOnLanguageChosen, EProtokitePlaytestTextLanguage);
 
-	SLATE_BEGIN_ARGS(SProtokitePlaytestFormWidget) {}
+	SLATE_BEGIN_ARGS(SProtokitePlaytestFormWidget)
+		: _Language(EProtokitePlaytestTextLanguage::English)
+	{}
 		/** The published form to draw. */
 		SLATE_ARGUMENT(FProtokitePlaytestForm, Form)
 		/** Called with the answers once they are ones the server would take. */
@@ -47,6 +53,10 @@ public:
 		SLATE_EVENT(FOnSendRecording, OnSendRecording)
 		/** The game's logos above the title and the image at the bottom left, read from the settings as the form opens. */
 		SLATE_ARGUMENT(FProtokitePlaytestFormLogos, Logos)
+		/** The language the form's own labels are drawn in. An Arabic form is laid out right to left. */
+		SLATE_ARGUMENT(EProtokitePlaytestTextLanguage, Language)
+		/** Called with the language the player switched the form to. */
+		SLATE_EVENT(FOnLanguageChosen, OnLanguageChosen)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -67,7 +77,21 @@ public:
 	EVisibility GetSendRecordingVisibilityForTesting() const { return GetSendRecordingVisibility(); }
 	EVisibility GetRecordingOnItsWayVisibilityForTesting() const { return GetRecordingOnItsWayVisibility(); }
 	void SendTheRecordingForTesting() { SendTheRecording(); }
+	/** The note under the questions that says a send found problems, and whether it shows. */
+	FText GetProblemsNoteForTesting() const;
+	EVisibility GetProblemsNoteVisibilityForTesting() const { return GetProblemsNoteVisibility(); }
 	const FSlateBrush* GetIconBrushForTesting() const { return IconBrush.Get(); }
+
+	/** The language the form is drawn in now. */
+	EProtokitePlaytestTextLanguage GetLanguageForTesting() const { return Language; }
+	/** The words on the language switch. */
+	FText GetLanguageSwitchLabelForTesting() const;
+	/** Presses the language switch, as the player does. */
+	FReply PressLanguageSwitchForTesting() { return SwitchLanguage(); }
+	/** The answers, to fill in as the player would. */
+	FProtokitePlaytestFormAnswers& EditAnswersForTesting() { return Answers; }
+	/** The problem shown under a question, empty when there is none. */
+	FText GetProblemTextForTesting(const FString& FieldId) const { return GetProblemText(FieldId); }
 
 	/** The row of the game's logos, or null when there is none to draw. */
 	TSharedPtr<SWidget> GetLogoRowForTesting() const { return LogoRow; }
@@ -103,6 +127,15 @@ public:
 private:
 	TArray<FProtokitePlaytestFormProblem> TrySubmit();
 
+	/** Draws the form in the other language, keeping every answer, and says so through OnLanguageChosen. */
+	FReply SwitchLanguage();
+
+	/**
+	 * Draws the whole form in Language from the answers held, as it opens and again when the player switches language:
+	 * every control starts from the answer it shows.
+	 */
+	void Draw();
+
 	/** One question, drawn as its own kind, with its label, its help text and somewhere to show what is wrong. */
 	TSharedRef<SWidget> BuildField(const FProtokitePlaytestFormField& Field);
 	TSharedRef<SWidget> BuildAnswerControl(const FProtokitePlaytestFormField& Field);
@@ -113,8 +146,12 @@ private:
 	FText GetProblemText(FString FieldId) const;
 	EVisibility GetProblemVisibility(FString FieldId) const;
 
+	/** Shown once a send has found problems, until one finds none. */
+	EVisibility GetProblemsNoteVisibility() const;
+
 	FProtokitePlaytestForm Form;
 	FProtokitePlaytestFormAnswers Answers;
+	EProtokitePlaytestTextLanguage Language = EProtokitePlaytestTextLanguage::English;
 
 	/** What was wrong the last time a submit was tried. Empty until then, which is why nothing complains early. */
 	TArray<FProtokitePlaytestFormProblem> Problems;
@@ -155,6 +192,13 @@ private:
 	FSimpleDelegate OnClosed;
 	FCanSendRecording CanSendRecording;
 	FOnSendRecording OnSendRecording;
+	FOnLanguageChosen OnLanguageChosen;
+
+	/** The words on the language switch. */
+	TSharedPtr<STextBlock> LanguageSwitchLabel;
+
+	/** The answers the last send was tried with, so its problems can be said again in the other language. */
+	FProtokitePlaytestFormAnswers AnswersAtLastSend;
 
 	/** Set once the player has asked for the recording, so they are not offered it twice. */
 	bool bAskedForTheRecording = false;

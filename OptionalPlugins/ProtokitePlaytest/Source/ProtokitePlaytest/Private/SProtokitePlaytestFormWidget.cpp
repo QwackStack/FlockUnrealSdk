@@ -6,6 +6,7 @@
 #include "Engine/Texture2D.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/Paths.h"
+#include "ProtokitePlaytestPanelTexts.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
@@ -22,6 +23,8 @@
 
 namespace
 {
+	using EText = EProtokitePlaytestPanelText;
+
 	const FLinearColor PanelColour(0.04f, 0.05f, 0.07f, 0.94f);
 	const FLinearColor LabelColour(0.92f, 0.93f, 0.96f, 1.f);
 	const FLinearColor HelpColour(0.62f, 0.65f, 0.72f, 1.f);
@@ -124,11 +127,26 @@ void SProtokitePlaytestFormWidget::Construct(const FArguments& InArgs)
 	}
 
 	Form = InArgs._Form;
+	Language = InArgs._Language;
 	OnSubmitted = InArgs._OnSubmitted;
 	OnClosed = InArgs._OnClosed;
 	CanSendRecording = InArgs._CanSendRecording;
 	OnSendRecording = InArgs._OnSendRecording;
+	OnLanguageChosen = InArgs._OnLanguageChosen;
 	Logos = InArgs._Logos;
+	Draw();
+}
+
+void SProtokitePlaytestFormWidget::Draw()
+{
+	// Slate mirrors every row, alignment and margin under a widget laid out right to left.
+	SetFlowDirectionPreference(ProtokitePlaytestPanelTexts::GetFlowDirection(Language));
+
+	// The images of a form drawn before point at these brushes: they are let go only once that form has been replaced.
+	const TArray<TSharedRef<FSlateBrush>> PreviousLogoBrushes = MoveTemp(LogoBrushes);
+	const TSharedPtr<FSlateBrush> PreviousFooterLogoBrush = FooterLogoBrush;
+	LogoBrushes.Reset();
+	LogoRow.Reset();
 
 	const TSharedRef<SVerticalBox> Fields = SNew(SVerticalBox);
 	for (const FProtokitePlaytestFormField& Field : Form.Fields)
@@ -170,9 +188,23 @@ void SProtokitePlaytestFormWidget::Construct(const FArguments& InArgs)
 						+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 						[
 							SNew(STextBlock)
-							.Text(FText::FromString(Form.Title.IsEmpty() ? TEXT("Feedback") : Form.Title))
+							.Text(Form.Title.IsEmpty() ? ProtokitePlaytestPanelTexts::GetText(EText::FormTitle, Language) : FText::FromString(Form.Title))
+							.Justification(ProtokitePlaytestPanelTexts::GetJustification(Language))
 							.Font(BoldFont(22))
 							.ColorAndOpacity(LabelColour)
+						]
+
+						// The switch to the other language, at the far end of the title row: the right in English, the left
+						// in Arabic.
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(12.f, 0.f, 0.f, 0.f)
+						[
+							SNew(SButton)
+							.OnClicked(this, &SProtokitePlaytestFormWidget::SwitchLanguage)
+							[
+								SAssignNew(LanguageSwitchLabel, STextBlock)
+								.Text(ProtokitePlaytestPanelTexts::GetText(EText::LanguageSwitch, Language))
+								.Font(Font(10))
+							]
 						]
 					]
 
@@ -180,6 +212,7 @@ void SProtokitePlaytestFormWidget::Construct(const FArguments& InArgs)
 					[
 						SNew(STextBlock)
 						.Text(FText::FromString(Form.Description))
+						.Justification(ProtokitePlaytestPanelTexts::GetJustification(Language))
 						.Font(Font(11))
 						.ColorAndOpacity(HelpColour)
 						.AutoWrapText(true)
@@ -195,16 +228,28 @@ void SProtokitePlaytestFormWidget::Construct(const FArguments& InArgs)
 						]
 					]
 
+					// A send that found problems says so here, under the questions: in a long form the question a problem
+					// belongs to may be scrolled out of sight.
+					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f, 0.f, 0.f)
+					[
+						SNew(STextBlock)
+						.Text(ProtokitePlaytestPanelTexts::GetText(EText::ProblemsNote, Language))
+						.Visibility(this, &SProtokitePlaytestFormWidget::GetProblemsNoteVisibility)
+						.Font(Font(11))
+						.ColorAndOpacity(ProblemColour)
+						.AutoWrapText(true)
+					]
+
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 14.f, 0.f, 0.f)
 					[
 						SNew(SButton)
 						.HAlign(HAlign_Center)
 						.Visibility(this, &SProtokitePlaytestFormWidget::GetSendRecordingVisibility)
 						.OnClicked(this, &SProtokitePlaytestFormWidget::SendTheRecording)
-						.ToolTipText(FText::FromString(TEXT("Stops recording for the rest of this session and sends what was recorded.")))
+						.ToolTipText(ProtokitePlaytestPanelTexts::GetText(EText::UploadRecordingExplanation, Language))
 						[
 							SNew(STextBlock)
-							.Text(FText::FromString(TEXT("Upload your recording")))
+							.Text(ProtokitePlaytestPanelTexts::GetText(EText::UploadRecording, Language))
 							.Font(Font(11))
 						]
 					]
@@ -212,7 +257,7 @@ void SProtokitePlaytestFormWidget::Construct(const FArguments& InArgs)
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 14.f, 0.f, 0.f)
 					[
 						SNew(STextBlock)
-						.Text(FText::FromString(TEXT("Your video is on its way. Recording has stopped for the rest of this session.")))
+						.Text(ProtokitePlaytestPanelTexts::GetText(EText::RecordingOnItsWay, Language))
 						.Visibility(this, &SProtokitePlaytestFormWidget::GetRecordingOnItsWayVisibility)
 						.Font(Font(10))
 						.ColorAndOpacity(HelpColour)
@@ -315,7 +360,7 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildButtonRow()
 	ButtonRow->AddSlot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 10.f, 0.f)
 	[
 		SAssignNew(CloseButton, SButton)
-		.Text(FText::FromString(TEXT("Close")))
+		.Text(ProtokitePlaytestPanelTexts::GetText(EText::Close, Language))
 		.OnClicked_Lambda([this]()
 		{
 			OnClosed.ExecuteIfBound();
@@ -326,7 +371,7 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildButtonRow()
 	ButtonRow->AddSlot().AutoWidth().VAlign(VAlign_Center)
 	[
 		SAssignNew(SendButton, SButton)
-		.Text(FText::FromString(TEXT("Send")))
+		.Text(ProtokitePlaytestPanelTexts::GetText(EText::Send, Language))
 		.OnClicked_Lambda([this]()
 		{
 			TrySubmit();
@@ -343,7 +388,9 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildField(const FProtokitePla
 
 	return SNew(SVerticalBox)
 
-		+ SVerticalBox::Slot().AutoHeight()
+		// Held to the side the form is read from. Slate reverses a row laid out right to left but still starts it from
+		// the left; an alignment it does mirror, so left here is right in an Arabic form.
+		+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
 		[
 			SNew(SHorizontalBox)
 
@@ -370,6 +417,7 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildField(const FProtokitePla
 		[
 			SNew(STextBlock)
 			.Text(FText::FromString(Field.HelpText))
+			.Justification(ProtokitePlaytestPanelTexts::GetJustification(Language))
 			.Font(Font(10))
 			.ColorAndOpacity(HelpColour)
 			.AutoWrapText(true)
@@ -401,7 +449,9 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildAnswerControl(const FProt
 		return SNew(SBox).HeightOverride(96.f)
 		[
 			SNew(SMultiLineEditableTextBox)
+			.Text(FText::FromString(Answers.GetText(FieldId)))
 			.AutoWrapText(true)
+			.Justification(ProtokitePlaytestPanelTexts::GetJustification(Language))
 			.OnTextChanged_Lambda([this, FieldId](const FText& Text) { Answers.SetText(FieldId, Text.ToString()); })
 		];
 	}
@@ -420,9 +470,16 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildAnswerControl(const FProt
 	{
 		// Recorded straight away, unticked, because the server counts a checkbox as answered whichever way it is set.
 		// Leaving it unrecorded would make a required checkbox impossible to satisfy without ticking it, which is
-		// stricter than the server and would refuse a submit it would have taken.
-		Answers.SetChecked(FieldId, false);
+		// stricter than the server and would refuse a submit it would have taken. Only the first time the form is drawn:
+		// drawn again in the other language, it shows what the player set.
+		if (!Answers.IsAnswered(FieldId))
+		{
+			Answers.SetChecked(FieldId, false);
+		}
 		return SNew(SCheckBox)
+			.IsChecked_Lambda([this, FieldId]() { return Answers.IsChecked(FieldId) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+			// The box keeps its own width and the rest of the row is its free room, for the same reason as the rating's.
+			.CheckBoxContentUsesAutoWidth(false)
 			.OnCheckStateChanged_Lambda([this, FieldId](ECheckBoxState State)
 			{
 				Answers.SetChecked(FieldId, State == ECheckBoxState::Checked);
@@ -432,6 +489,8 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildAnswerControl(const FProt
 	// Text, and every kind this plugin does not know -- which the server reads as text as well, so a form using a
 	// newer kind stays answerable instead of leaving a question nobody can fill in.
 	return SNew(SEditableTextBox)
+		.Text(FText::FromString(Answers.GetText(FieldId)))
+		.Justification(ProtokitePlaytestPanelTexts::GetJustification(Language))
 		.OnTextChanged_Lambda([this, FieldId](const FText& Text) { Answers.SetText(FieldId, Text.ToString()); });
 }
 
@@ -448,7 +507,8 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildRating(const FProtokitePl
 			[
 				SNew(SButton)
 				.HAlign(HAlign_Center)
-				.Text(FText::AsNumber(Score))
+				// Western digits whatever the game's own language is, as in every text of the form.
+				.Text(FText::FromString(FString::FromInt(Score)))
 				.OnClicked_Lambda([this, FieldId, Score]()
 				{
 					// Picking the score already chosen clears it, so an optional rating can be taken back.
@@ -464,6 +524,12 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildRating(const FProtokitePl
 			]
 		];
 	}
+	// The row's free room comes last. Slate reverses a row laid out right to left, so the buttons then start from
+	// the right, where an Arabic form is read from; left to right nothing moves.
+	Row->AddSlot().FillWidth(1.f)
+	[
+		SNew(SSpacer)
+	];
 	return Row;
 }
 
@@ -480,9 +546,10 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildSelect(const FProtokitePl
 
 	return SNew(SComboBox<TSharedPtr<FString>>)
 		.OptionsSource(&Options.Get())
-		.OnGenerateWidget_Lambda([](TSharedPtr<FString> Option)
+		.OnGenerateWidget_Lambda([this](TSharedPtr<FString> Option)
 		{
-			return SNew(STextBlock).Text(FText::FromString(Option.IsValid() ? *Option : FString())).Font(Font(11));
+			return SNew(STextBlock).Text(FText::FromString(Option.IsValid() ? *Option : FString())).Font(Font(11))
+				.Justification(ProtokitePlaytestPanelTexts::GetJustification(Language));
 		})
 		.OnSelectionChanged_Lambda([this, FieldId](TSharedPtr<FString> Option, ESelectInfo::Type)
 		{
@@ -494,10 +561,11 @@ TSharedRef<SWidget> SProtokitePlaytestFormWidget::BuildSelect(const FProtokitePl
 		[
 			SNew(STextBlock)
 			.Font(Font(11))
+			.Justification(ProtokitePlaytestPanelTexts::GetJustification(Language))
 			.Text_Lambda([this, FieldId]()
 			{
 				const FString Chosen = Answers.GetText(FieldId);
-				return FText::FromString(Chosen.IsEmpty() ? TEXT("Choose one") : Chosen);
+				return Chosen.IsEmpty() ? ProtokitePlaytestPanelTexts::GetText(EText::ChooseOne, Language) : FText::FromString(Chosen);
 			})
 		];
 }
@@ -519,11 +587,42 @@ EVisibility SProtokitePlaytestFormWidget::GetProblemVisibility(FString FieldId) 
 	return GetProblemText(FieldId).IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible;
 }
 
+EVisibility SProtokitePlaytestFormWidget::GetProblemsNoteVisibility() const
+{
+	return Problems.Num() > 0 ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
+FText SProtokitePlaytestFormWidget::GetLanguageSwitchLabelForTesting() const
+{
+	return LanguageSwitchLabel.IsValid() ? LanguageSwitchLabel->GetText() : FText::GetEmpty();
+}
+
+FReply SProtokitePlaytestFormWidget::SwitchLanguage()
+{
+	using ELanguage = EProtokitePlaytestTextLanguage;
+	Language = Language == ELanguage::Arabic ? ELanguage::English : ELanguage::Arabic;
+	// The same answers as the last send, so the same problems, said in the new language.
+	if (Problems.Num() > 0)
+	{
+		Problems = AnswersAtLastSend.FindProblems(Form, Language);
+	}
+	Draw();
+	OnLanguageChosen.ExecuteIfBound(Language);
+	// The switch pressed belonged to the form drawn before: focus goes to the form itself.
+	return FReply::Handled().SetUserFocus(SharedThis(this), EFocusCause::SetDirectly);
+}
+
+FText SProtokitePlaytestFormWidget::GetProblemsNoteForTesting() const
+{
+	return ProtokitePlaytestPanelTexts::GetText(EText::ProblemsNote, Language);
+}
+
 TArray<FProtokitePlaytestFormProblem> SProtokitePlaytestFormWidget::TrySubmit()
 {
 	// Checked here so a player is told before a request is spent, with the same rules the server keeps. Shown only
 	// from now on: a form complaining while someone is still typing reads as broken.
-	Problems = Answers.FindProblems(Form);
+	AnswersAtLastSend = Answers;
+	Problems = Answers.FindProblems(Form, Language);
 	if (Problems.Num() == 0)
 	{
 		OnSubmitted.ExecuteIfBound(Answers);

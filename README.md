@@ -2,7 +2,7 @@
 
 The Flock Unreal SDK provides access to Flock's game backend services from Unreal Engine games.
 
-> **1.55.0.** Everything documented below ships today. Requires Unreal Engine 5.4 to 5.8 and a C++ compiler: the plugin
+> **1.56.0.** Everything documented below ships today. Requires Unreal Engine 5.4 to 5.8 and a C++ compiler: the plugin
 > ships as source, so a Blueprint-only project is converted once into a C++ project (see
 > [Blueprint-only projects](#blueprint-only-projects)). Your game itself needs no C++: every feature has Blueprint nodes,
 > apart from the few calls listed under [Status](#status).
@@ -699,6 +699,7 @@ detail and the fixes):
 | 1.53.0 | **Local players**: several players signed in at once on one machine (`AddLocalPlayer`), each with their own sign-in and the same auth, player, command and leaderboard calls; a player signed in twice on one machine is refused |
 | 1.54.0 | **Playtest sessions and recordings started and ended by the game**: Start Session And Recording Automatically, `StartPlaytestSession`, `StartVideoRecording`, an `EndPlaytestSession` that uploads the recording first, `OnRecordingUploadChanged` for every upload (it replaces `OnRecordingUploadFinished`) and `OnPlaytestSessionChanged` |
 | 1.55.0 | **A session length for events and booths**: Session Length (Minutes) ends a launch's playtest session after that long in real time, opening the feedback form and then leaving a session-ended screen over the paused game; the time left shows over the game as a timer the Session Timer settings place and style; Ask For Playtest Consent On Every Launch puts the consent question to each launch's player |
+| 1.56.0 | **The playtest's panels in Arabic**: Text Language draws the consent question, its pop-up, the feedback form's own labels and the session-ended screen in Arabic, laid out right to left, with a switch on the form between English and Arabic; a note under the form's questions when a send finds problems |
 
 Deliberate omissions and known gaps:
 
