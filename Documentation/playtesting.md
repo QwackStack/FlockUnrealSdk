@@ -104,6 +104,78 @@ What a playtest asks for and what the player allowed are both named in the log w
 `playtest_consent` and `playtest_consent_asked` ride along with every session start, so a session with no recording
 reads as a player who asked for none rather than a build that went wrong.
 
+### The language of the panels
+
+**Text Language** in *Project Settings → Plugins → Protokite Playtest Settings* picks the language the plugin's own texts
+start in at each launch: the consent question and its pop-up, the feedback form's own labels and notes, and the
+session-ended screen.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Text Language | English | English or Arabic, the language every panel starts in at each launch. It is yours to pick: it does not follow the language of the player's machine or of your game |
+
+**The form has a language switch** at the far end of its title row: **العربية** on an English form, **English** on an Arabic one,
+each language's name in its own letters. Pressing it draws the form again in the other language, laid out to match, and
+keeps every answer given and every problem a send found. The player's choice holds until the game is closed: a form
+opened again and the session-ended screen are drawn in it. It is never saved, so the next launch starts in Text Language
+again. The consent question and its pop-up have no switch and are always in Text Language. There is no setting to hide
+the switch.
+
+With **Arabic**:
+
+- **The panels are laid out right to left.** Text starts at the right and rows are mirrored: the form's icon and title, the
+  mark on a needed question, the rating's buttons (1 on the right), a checkbox, a dropdown's arrow, Close and Send.
+- **What you wrote on Protokite is drawn as written.** The form's title and description, its questions, their help and
+  their options are not translated: write them in Arabic for an Arabic form. A text left in English still starts at the
+  right with the rest of the form, in its own reading order, and so does what a player types.
+- **Digits stay Western**: a rating reads 1 to 5.
+- **A form's problems are named in Arabic too**, in the plugin's form and in a form of your own (**Find Feedback Form
+  Problems**).
+- **The Arabic is drawn with the engine's own Arabic font**, since the panels' font has no Arabic. There is nothing to
+  add to your project: a packaged game carries that font with the engine's other fonts. It has one weight, so a heading
+  that is bold in English is drawn regular in Arabic.
+
+Every text in both languages, in the order a player meets them. Line 18b replaces line 18 when the question is asked on
+every launch, and line 20 is the form's title when the playtest gave it none:
+
+| # | English | Arabic |
+| --- | --- | --- |
+| 1 | Help the developers improve this game? | هل ترغب في مساعدة المطورين على تحسين هذه اللعبة؟ |
+| 2 | We may record your screen and how the game runs while you play. Only the game's developers see it. | قد نسجل شاشتك وأداء اللعبة أثناء اللعب، ولا يطلع على ذلك إلا مطورو اللعبة. |
+| 3 | Yes, help the developers | نعم، أرغب في المساعدة |
+| 4 | Not now | ليس الآن |
+| 5 | What's collected? | ما الذي نجمعه؟ |
+| 6 | What's collected | ما الذي نجمعه |
+| 7 | Your screen | شاشتك |
+| 8 | A video of your screen while you play, if this game records one. | فيديو لشاشتك أثناء اللعب، إن كانت اللعبة تسجل ذلك. |
+| 9 | How the game runs | أداء اللعبة |
+| 10 | Frame rate, memory and the levels you load. | معدل الإطارات واستهلاك الذاكرة والمراحل التي تدخلها. |
+| 11 | Who sees it | من يطلع عليها |
+| 12 | Only the game's developers, to find what to fix. | مطورو اللعبة فقط، لمعرفة ما يحتاج إلى إصلاح. |
+| 13 | Not now | ليس الآن |
+| 14 | Nothing is recorded or sent. Feedback you choose to send still reaches the developers. | لن نسجل أو نرسل أي شيء. الملاحظات التي تختار إرسالها تصل إلى المطورين. |
+| 15 | Your other choices | خياراتك الأخرى |
+| 16 | This does not change any privacy choice the game asks you about. | لا يؤثر هذا في أي خيار آخر للخصوصية تعرضه عليك اللعبة. |
+| 17 | Your answer | إجابتك |
+| 18 | Saved on this device for next time. | نحفظها على هذا الجهاز للمرات القادمة. |
+| 18b | Asked again every time the game starts. | نسألك من جديد في كل مرة تبدأ فيها اللعبة. |
+| 19 | Back | رجوع |
+| 20 | Feedback | رأيك |
+| 21 | Close | إغلاق |
+| 22 | Send | إرسال |
+| 23 | This one is needed. | هذا الحقل مطلوب. |
+| 24 | Choose a rating from 1 to 5. | اختر تقييماً من 1 إلى 5. |
+| 25 | Choose one of the options given. | اختر أحد الخيارات المتاحة. |
+| 26 | Some answers need a look: see the notes above, then send again. | بعض الإجابات تحتاج إلى مراجعة. انظر إلى التنبيهات أعلاه ثم أعد الإرسال. |
+| 27 | Choose one | اختر خياراً |
+| 28 | Upload your recording | رفع التسجيل |
+| 29 | Stops recording for the rest of this session and sends what was recorded. | يوقف التسجيل لبقية هذه الجلسة ويرسل ما تم تسجيله. |
+| 30 | Your video is on its way. Recording has stopped for the rest of this session. | جارٍ إرسال الفيديو. توقف التسجيل لبقية هذه الجلسة. |
+| 31 | Thanks for playing | شكراً على اللعب |
+| 32 | This session has ended. | انتهت هذه الجلسة. |
+
+The form's language switch names the other language: **العربية** on an English form, **English** on an Arabic one.
+
 ### Asking in your own screens
 
 Your game can take this question over. The answer is one of five values (`EProtokitePlaytestConsentChoice`):
@@ -446,7 +518,8 @@ When the playtest publishes a feedback form, the plugin draws it over the game:
 - **Pause The Game While The Form Is Open** is off by default, because pausing does nothing in a multiplayer game and loses
   what a single player was about to describe.
 - **Every question comes from the playtest**, so editing the form in Protokite changes what players see with no new build.
-- **Answers are checked before sending**, with every problem shown against its question. A form that cannot be sent is kept
+- **Answers are checked before sending**, with every problem shown against its question and a note under the questions
+  saying that some answers need a look. A form that cannot be sent is kept
   and sent by a later launch, and sending again in the same session replaces the earlier answers.
 
 ### Opening it from your own menu

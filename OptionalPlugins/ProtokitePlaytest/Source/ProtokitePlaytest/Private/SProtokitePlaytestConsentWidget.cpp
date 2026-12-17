@@ -7,6 +7,7 @@
 #include "HAL/PlatformTime.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/Paths.h"
+#include "ProtokitePlaytestPanelTexts.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SHyperlink.h"
@@ -38,20 +39,7 @@ namespace
 		return FCoreStyle::GetDefaultFontStyle("Bold", Size);
 	}
 
-	/** The two answers, in the order offered: everything, then nothing. One table, read by the buttons and the tests. */
-	constexpr FProtokitePlaytestConsentOption Options[] = {
-		{ EProtokitePlaytestConsentChoice::VideoAndPlayData, TEXT("Yes, help the developers") },
-		{ EProtokitePlaytestConsentChoice::Nothing, TEXT("Not now") },
-	};
-
-	constexpr FProtokitePlaytestCollectedPart WhatIsCollected[] = {
-		{ TEXT("Your screen"), TEXT("A video of your screen while you play, if this game records one.") },
-		{ TEXT("How the game runs"), TEXT("Frame rate, memory and the levels you load.") },
-		{ TEXT("Who sees it"), TEXT("Only the game's developers, to find what to fix.") },
-		{ TEXT("Not now"), TEXT("Nothing is recorded or sent. Feedback you choose to send still reaches the developers.") },
-		{ TEXT("Your other choices"), TEXT("This does not change any privacy choice the game asks you about.") },
-		{ TEXT("Your answer"), TEXT("Saved on this device for next time.") },
-	};
+	using EText = EProtokitePlaytestPanelText;
 
 	/** The first answer's look: filled in the accent colour, since tinting the style's own grey button would darken it. */
 	const FButtonStyle& AccentButtonStyle()
@@ -94,9 +82,13 @@ namespace
 	}
 }
 
-TArrayView<const FProtokitePlaytestConsentOption> SProtokitePlaytestConsentWidget::GetOptions()
+TArray<FProtokitePlaytestConsentOption> SProtokitePlaytestConsentWidget::GetOptions(EProtokitePlaytestTextLanguage Language)
 {
-	return MakeArrayView(Options);
+	// The two answers, in the order offered: everything, then nothing. One list, read by the buttons and the tests.
+	return {
+		{ EProtokitePlaytestConsentChoice::VideoAndPlayData, ProtokitePlaytestPanelTexts::Get(EText::ConsentYes, Language) },
+		{ EProtokitePlaytestConsentChoice::Nothing, ProtokitePlaytestPanelTexts::Get(EText::ConsentNotNow, Language) },
+	};
 }
 
 FString SProtokitePlaytestConsentWidget::GetQwacksLogoPath()
@@ -105,20 +97,27 @@ FString SProtokitePlaytestConsentWidget::GetQwacksLogoPath()
 	return Plugin.IsValid() ? FPaths::Combine(Plugin->GetBaseDir(), TEXT("Resources"), TEXT("QwacksLogo.png")) : FString();
 }
 
-TArray<FProtokitePlaytestCollectedPart> SProtokitePlaytestConsentWidget::GetWhatIsCollected(bool bAskedOnEveryLaunch)
+TArray<FProtokitePlaytestCollectedPart> SProtokitePlaytestConsentWidget::GetWhatIsCollected(bool bAskedOnEveryLaunch,
+	EProtokitePlaytestTextLanguage Language)
 {
-	TArray<FProtokitePlaytestCollectedPart> Parts(WhatIsCollected, UE_ARRAY_COUNT(WhatIsCollected));
-	if (bAskedOnEveryLaunch)
-	{
-		// The last part is the player's answer, which such a build does not read back at the next launch.
-		Parts.Last().Explanation = TEXT("Asked again every time the game starts.");
-	}
-	return Parts;
+	const auto Text = [Language](EText Which) { return ProtokitePlaytestPanelTexts::Get(Which, Language); };
+	return {
+		{ Text(EText::ScreenTitle), Text(EText::ScreenExplanation) },
+		{ Text(EText::HowItRunsTitle), Text(EText::HowItRunsExplanation) },
+		{ Text(EText::WhoSeesItTitle), Text(EText::WhoSeesItExplanation) },
+		{ Text(EText::NotNowTitle), Text(EText::NotNowExplanation) },
+		{ Text(EText::OtherChoicesTitle), Text(EText::OtherChoicesExplanation) },
+		// The last part is the player's answer, which a build that asks on every launch does not read back at the next one.
+		{ Text(EText::AnswerTitle), Text(bAskedOnEveryLaunch ? EText::AnswerAskedOnEveryLaunch : EText::AnswerKept) },
+	};
 }
 
 void SProtokitePlaytestConsentWidget::Construct(const FArguments& InArgs)
 {
 	OnChosen = InArgs._OnChosen;
+	Language = InArgs._Language;
+	// Slate mirrors every row, alignment and margin under a widget laid out right to left.
+	SetFlowDirectionPreference(ProtokitePlaytestPanelTexts::GetFlowDirection(Language));
 	AnswersCountFrom = FPlatformTime::Seconds() + SecondsBeforeAnAnswerCounts;
 	const FString LogoPath = GetQwacksLogoPath();
 	if (!LogoPath.IsEmpty() && FPaths::FileExists(LogoPath))
@@ -126,12 +125,13 @@ void SProtokitePlaytestConsentWidget::Construct(const FArguments& InArgs)
 		QwacksLogoBrush = MakeShared<FSlateDynamicImageBrush>(FName(*LogoPath), FVector2D(48.f, 48.f));
 	}
 
+	const TArray<FProtokitePlaytestConsentOption> Offered = GetOptions(Language);
 	const TSharedRef<SVerticalBox> Answers = SNew(SVerticalBox);
-	for (int32 Index = 0; Index < UE_ARRAY_COUNT(Options); ++Index)
+	for (int32 Index = 0; Index < Offered.Num(); ++Index)
 	{
 		Answers->AddSlot().AutoHeight().Padding(0.f, 0.f, 0.f, 10.f)
 		[
-			BuildOption(Options[Index], Index == 0)
+			BuildOption(Offered[Index], Index == 0)
 		];
 	}
 
@@ -150,7 +150,7 @@ void SProtokitePlaytestConsentWidget::Construct(const FArguments& InArgs)
 		+ SVerticalBox::Slot().AutoHeight()
 		[
 			SNew(STextBlock)
-			.Text(FText::FromString(TEXT("Help the developers improve this game?")))
+			.Text(ProtokitePlaytestPanelTexts::GetText(EText::ConsentHeading, Language))
 			.Font(BoldFont(22))
 			.ColorAndOpacity(LabelColour)
 			.AutoWrapText(true)
@@ -159,7 +159,7 @@ void SProtokitePlaytestConsentWidget::Construct(const FArguments& InArgs)
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f, 0.f, 0.f)
 		[
 			SNew(STextBlock)
-			.Text(FText::FromString(TEXT("We may record your screen and how the game runs while you play. Only the game's developers see it.")))
+			.Text(ProtokitePlaytestPanelTexts::GetText(EText::ConsentExplanation, Language))
 			.Font(Font(11))
 			.ColorAndOpacity(HelpColour)
 			.AutoWrapText(true)
@@ -168,7 +168,7 @@ void SProtokitePlaytestConsentWidget::Construct(const FArguments& InArgs)
 		+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left).Padding(0.f, 4.f, 0.f, 0.f)
 		[
 			SNew(SHyperlink)
-			.Text(FText::FromString(TEXT("What's collected?")))
+			.Text(ProtokitePlaytestPanelTexts::GetText(EText::WhatIsCollectedLink, Language))
 			.TextStyle(&LinkTextStyle())
 			.OnNavigate_Lambda([this]() { OpenWhatIsCollected(); })
 		]
@@ -221,7 +221,7 @@ TSharedRef<SWidget> SProtokitePlaytestConsentWidget::BuildOption(const FProtokit
 TSharedRef<SWidget> SProtokitePlaytestConsentWidget::BuildWhatIsCollected(bool bAskedOnEveryLaunch)
 {
 	const TSharedRef<SVerticalBox> Parts = SNew(SVerticalBox);
-	for (const FProtokitePlaytestCollectedPart& Part : GetWhatIsCollected(bAskedOnEveryLaunch))
+	for (const FProtokitePlaytestCollectedPart& Part : GetWhatIsCollected(bAskedOnEveryLaunch, Language))
 	{
 		Parts->AddSlot().AutoHeight()
 		[
@@ -246,7 +246,7 @@ TSharedRef<SWidget> SProtokitePlaytestConsentWidget::BuildWhatIsCollected(bool b
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 14.f)
 		[
 			SNew(STextBlock)
-			.Text(FText::FromString(TEXT("What's collected")))
+			.Text(ProtokitePlaytestPanelTexts::GetText(EText::WhatIsCollectedTitle, Language))
 			.Font(BoldFont(20))
 			.ColorAndOpacity(LabelColour)
 		]
@@ -268,7 +268,7 @@ TSharedRef<SWidget> SProtokitePlaytestConsentWidget::BuildWhatIsCollected(bool b
 			.OnClicked(this, &SProtokitePlaytestConsentWidget::Back)
 			[
 				SNew(STextBlock)
-				.Text(FText::FromString(TEXT("Back")))
+				.Text(ProtokitePlaytestPanelTexts::GetText(EText::Back, Language))
 				.Font(BoldFont(13))
 			]
 		];
@@ -301,6 +301,9 @@ FReply SProtokitePlaytestConsentWidget::Back()
 
 void SProtokitePlaytestSessionEndedWidget::Construct(const FArguments& InArgs)
 {
+	const EProtokitePlaytestTextLanguage Language = InArgs._Language;
+	SetFlowDirectionPreference(ProtokitePlaytestPanelTexts::GetFlowDirection(Language));
+
 	ChildSlot
 	[
 		// Over the whole game, dimmed the way the pop-up dims the question, so no click reaches what is under it.
@@ -313,7 +316,7 @@ void SProtokitePlaytestSessionEndedWidget::Construct(const FArguments& InArgs)
 				+ SVerticalBox::Slot().AutoHeight()
 				[
 					SNew(STextBlock)
-					.Text(FText::FromString(TEXT("Thanks for playing")))
+					.Text(ProtokitePlaytestPanelTexts::GetText(EText::SessionEndedTitle, Language))
 					.Font(BoldFont(22))
 					.ColorAndOpacity(LabelColour)
 					.AutoWrapText(true)
@@ -322,7 +325,7 @@ void SProtokitePlaytestSessionEndedWidget::Construct(const FArguments& InArgs)
 				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f, 0.f, 0.f)
 				[
 					SNew(STextBlock)
-					.Text(FText::FromString(TEXT("This session has ended.")))
+					.Text(ProtokitePlaytestPanelTexts::GetText(EText::SessionEndedText, Language))
 					.Font(Font(11))
 					.ColorAndOpacity(HelpColour)
 					.AutoWrapText(true)

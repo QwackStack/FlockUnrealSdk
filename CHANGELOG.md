@@ -5,6 +5,34 @@ All notable changes to this plugin will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.56.0] - 2026-12-16
+
+Protokite Playtest: the plugin's own texts in Arabic, laid out right to left.
+
+### Added
+
+- **Text Language** (*Protokite Playtest Settings*, English by default, which changes nothing). With **Arabic**, every text
+  of the plugin's own is drawn in Arabic: the consent question and its **What's collected?** pop-up, the feedback form's own
+  labels and notes, and the session-ended screen. The panels are then laid out right to left through Slate's flow
+  direction, so their rows are mirrored: the form's icon and title, the mark on a needed question, the rating, Close and
+  Send. The setting is the developer's: it does not follow the language of the machine or of the game. What a studio wrote
+  on Protokite (a form's title, its questions and their options) is drawn as written, and digits stay Western. The Arabic
+  is drawn with the engine's own Arabic font, which has one weight, so a heading that is bold in English is regular in
+  Arabic. [Playtesting with Protokite](Documentation/playtesting.md#the-language-of-the-panels) lists every text in both
+  languages.
+- **A language switch on the feedback form**, at the far end of its title row: **العربية** on an English form, **English** on
+  an Arabic one. Pressing it draws the form again in the other language and keeps every answer. The player's choice holds
+  for the form and the session-ended screen until the game is closed and is never saved; Text Language is the language
+  every panel starts in at each launch, and the consent question keeps it.
+- **A note under the form's questions** when a send finds problems: *Some answers need a look: see the notes above, then
+  send again.* In a long form the question a problem belongs to may be scrolled out of sight.
+
+### Changed
+
+- **`FindProblems`** (Blueprint: **Find Feedback Form Problems**) names each problem in the language Text Language picks. In
+  English the messages are the ones it always gave. An overload from C++ takes the language to name them in.
+- A rating's buttons are numbered with Western digits whatever the game's own language is.
+
 ## [1.55.0] - 2026-12-16
 
 Protokite Playtest: a session length for events and booths, and the consent question on every launch.

@@ -2,6 +2,8 @@
 
 #include "ProtokitePlaytestFormAnswers.h"
 
+#include "ProtokitePlaytestPanelTexts.h"
+
 FProtokitePlaytestFormAnswer& FProtokitePlaytestFormAnswers::FindOrAdd(const FString& FieldId)
 {
 	FProtokitePlaytestFormAnswer& Answer = Answers.FindOrAdd(FieldId);
@@ -95,6 +97,13 @@ FString FProtokitePlaytestFormAnswers::DescribeQuestionsItCannotTellApart(const 
 
 TArray<FProtokitePlaytestFormProblem> FProtokitePlaytestFormAnswers::FindProblems(const FProtokitePlaytestForm& Form) const
 {
+	// Said in the language the project picks for the plugin's texts, since a form shows these as they come.
+	return FindProblems(Form, ProtokitePlaytestPanelTexts::GetLanguage());
+}
+
+TArray<FProtokitePlaytestFormProblem> FProtokitePlaytestFormAnswers::FindProblems(const FProtokitePlaytestForm& Form,
+	EProtokitePlaytestTextLanguage Language) const
+{
 	TArray<FProtokitePlaytestFormProblem> Problems;
 
 	// The form's own questions, in order -- never the answers held here. An answer whose question the form no longer
@@ -109,7 +118,7 @@ TArray<FProtokitePlaytestFormProblem> FProtokitePlaytestFormAnswers::FindProblem
 		{
 			FProtokitePlaytestFormProblem Problem;
 			Problem.FieldId = Field.Id;
-			Problem.Message = TEXT("This one is needed.");
+			Problem.Message = ProtokitePlaytestPanelTexts::Get(EProtokitePlaytestPanelText::ProblemNeeded, Language);
 			Problems.Add(Problem);
 			continue;
 		}
@@ -125,7 +134,8 @@ TArray<FProtokitePlaytestFormProblem> FProtokitePlaytestFormAnswers::FindProblem
 			{
 				FProtokitePlaytestFormProblem Problem;
 				Problem.FieldId = Field.Id;
-				Problem.Message = FString::Printf(TEXT("Choose a rating from %d to %d."), ProtokitePlaytestRatings::Lowest, ProtokitePlaytestRatings::Highest);
+				Problem.Message = FString::Format(ProtokitePlaytestPanelTexts::Get(EProtokitePlaytestPanelText::ProblemRating, Language),
+					{ ProtokitePlaytestRatings::Lowest, ProtokitePlaytestRatings::Highest });
 				Problems.Add(Problem);
 			}
 			continue;
@@ -143,7 +153,7 @@ TArray<FProtokitePlaytestFormProblem> FProtokitePlaytestFormAnswers::FindProblem
 			{
 				FProtokitePlaytestFormProblem Problem;
 				Problem.FieldId = Field.Id;
-				Problem.Message = TEXT("Choose one of the options given.");
+				Problem.Message = ProtokitePlaytestPanelTexts::Get(EProtokitePlaytestPanelText::ProblemOption, Language);
 				Problems.Add(Problem);
 			}
 			continue;
