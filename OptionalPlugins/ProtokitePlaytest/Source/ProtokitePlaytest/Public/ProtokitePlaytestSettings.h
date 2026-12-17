@@ -9,6 +9,27 @@
 
 class UTexture2D;
 
+/** Where the session timer sits on the screen, a short way in from the edge. */
+UENUM()
+enum class EProtokitePlaytestSessionTimerPosition : uint8
+{
+	TopLeft UMETA(DisplayName = "Top Left"),
+	TopCenter UMETA(DisplayName = "Top Center"),
+	TopRight UMETA(DisplayName = "Top Right"),
+	BottomLeft UMETA(DisplayName = "Bottom Left"),
+	BottomCenter UMETA(DisplayName = "Bottom Center"),
+	BottomRight UMETA(DisplayName = "Bottom Right"),
+};
+
+/** How big the session timer's digits are drawn. */
+UENUM()
+enum class EProtokitePlaytestSessionTimerSize : uint8
+{
+	Small,
+	Medium,
+	Large,
+};
+
 /**
  * Protokite Playtest settings for this project.
  *
@@ -53,6 +74,39 @@ public:
 	bool bStartSessionAndRecordingAutomatically = true;
 
 	/**
+	 * How many minutes a launch's session lasts, for an event or a booth where each player gets a turn. 0, the default, is
+	 * no limit.
+	 *
+	 * The time starts once this build's playtest is loaded and the player has answered the consent question, whatever the
+	 * answer, and runs in real time: a paused or slowed game and a change of level do not stop it. When it is up, once a
+	 * launch, the feedback form opens if the playtest published one. When the form closes, sent or not, the session ends
+	 * (its recording is uploaded first) and a screen saying so stays over the paused game until the game is closed.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Session Length (Minutes)", ClampMin = "0"))
+	float SessionLengthMinutes = 0.f;
+
+	/** Show the player the time left of Session Length, as minutes and seconds, while it counts down. */
+	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Show Session Timer"))
+	bool bShowSessionTimer = true;
+
+	/** Where the session timer sits, a short way in from the edge of the screen. */
+	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Session Timer Position", EditCondition = "bShowSessionTimer"))
+	EProtokitePlaytestSessionTimerPosition SessionTimerPosition = EProtokitePlaytestSessionTimerPosition::TopCenter;
+
+	/** How big the session timer's digits are; Medium is about the size of the feedback form's title. */
+	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Session Timer Size", EditCondition = "bShowSessionTimer"))
+	EProtokitePlaytestSessionTimerSize SessionTimerSize = EProtokitePlaytestSessionTimerSize::Medium;
+
+	/** How solid the session timer is drawn, from 0.2 (faint, to show more of the game) to 1 (solid). */
+	UPROPERTY(Config, EditAnywhere, Category = "Playtesting",
+		meta = (DisplayName = "Session Timer Opacity", ClampMin = "0.2", ClampMax = "1", UIMin = "0.2", UIMax = "1", EditCondition = "bShowSessionTimer"))
+	float SessionTimerOpacity = 1.f;
+
+	/** A key the player presses to hide and show the session timer until the game is closed; none by default. */
+	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Session Timer Hide Key", EditCondition = "bShowSessionTimer"))
+	FKey SessionTimerHideKey;
+
+	/**
 	 * Ask the player what this playtest may collect, and collect nothing until they answer.
 	 *
 	 * On by default. The question is the playtest's own and says so: it is asked once this build's playtest is loaded,
@@ -66,6 +120,17 @@ public:
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Player Consent", meta = (DisplayName = "Ask The Player For Playtest Consent"))
 	bool bAskThePlayerForPlaytestConsent = true;
+
+	/**
+	 * Ask the consent question on every launch, for an event or a booth where each launch is another player's.
+	 *
+	 * Off by default. On, the answer kept on the machine is not read when the game starts, so every launch's player is
+	 * asked, and their answer holds until the game is closed. It changes nothing while Ask The Player For Playtest Consent
+	 * is off.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Player Consent",
+		meta = (DisplayName = "Ask For Playtest Consent On Every Launch", EditCondition = "bAskThePlayerForPlaytestConsent"))
+	bool bAskForPlaytestConsentOnEveryLaunch = false;
 
 	/**
 	 * The widest the recorded video is, in pixels. The video keeps the shape of the game's screen and fits inside

@@ -5,6 +5,30 @@ All notable changes to this plugin will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.55.0] - 2026-12-16
+
+Protokite Playtest: a session length for events and booths, and the consent question on every launch.
+
+### Added
+
+- **Session Length (Minutes)** (*Protokite Playtest Settings*, 0 by default, which is no limit and keeps the behaviour so
+  far). Set, a launch's session lasts that long. The time starts once the playtest is loaded and the player has answered
+  the consent question, whatever the answer, and runs in real time: a paused or slowed game and a change of level do not
+  stop it. When it is up, once a launch, the feedback form opens if the playtest published one. When the form closes, sent
+  or not, the session ends as `EndPlaytestSession` ends it, its recording uploaded first, and a session-ended screen
+  (*Thanks for playing. This session has ended.*) stays over the paused game until the game is closed; Feedback Form Key
+  does nothing while it shows. A session that only opens after the time is up is ended at once.
+- **A session timer on screen**, set by **Show Session Timer** (on), **Session Timer Position** (Top Center; Top Left, Top
+  Right, Bottom Left, Bottom Center or Bottom Right), **Session Timer Size** (Medium; Small or Large), **Session Timer
+  Opacity** (1, down to 0.2) and **Session Timer Hide Key** (none) in *Protokite Playtest Settings*. While Session Length
+  counts down, the time left shows over the game as minutes and seconds (`4:59`), digits only, light with a thin dark
+  outline. It takes no click or key and changes neither the cursor nor the pause, and it goes as the form opens. The hide
+  key hides and shows it until the game is closed; nothing is saved.
+- **Ask For Playtest Consent On Every Launch** (*Protokite Playtest Settings*, off by default). On, the answer kept on the
+  machine is not read when the game starts, so every launch's player is asked, and their answer holds until the game is
+  closed. The **What's collected?** pop-up then says *Asked again every time the game starts.* where it said *Saved on
+  this device for next time.* It changes nothing while Ask The Player For Playtest Consent is off.
+
 ## [1.54.0] - 2026-11-19
 
 Protokite Playtest: the game starts and ends the playtest session and its recording, and hears every upload.
