@@ -83,7 +83,7 @@ public:
 
 	/**
 	 * How many minutes a launch's session lasts, for an event or a booth where each player gets a turn. 0, the default, is
-	 * no limit, and so is a value that is not a number.
+	 * no limit, and so is a value that is not a finite number.
 	 *
 	 * The time starts once this build's playtest is loaded and the player has answered the consent question, whatever the
 	 * answer (with Start Session Timer Automatically off, not before the game calls StartSessionTimer), and runs in real

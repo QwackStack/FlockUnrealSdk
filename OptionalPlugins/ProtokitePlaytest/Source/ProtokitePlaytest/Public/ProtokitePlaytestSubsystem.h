@@ -219,7 +219,8 @@ public:
 	/**
 	 * Starts counting Session Length, for a game that turned Start Session Timer Automatically off. It counts from now when
 	 * this build's playtest is loaded and the player has answered the consent question, otherwise as soon as both are true.
-	 * Returns false, logging why, when Session Length is 0, or when the count has already started or run out this launch.
+	 * Returns false, logging why, when Session Length is not a number above 0, or when the count has already started or run out this launch.
+	 * True means the call is taken: the count starts once allowed, and never in a launch whose playtest does not load.
 	 */
 	bool StartSessionTimer();
 

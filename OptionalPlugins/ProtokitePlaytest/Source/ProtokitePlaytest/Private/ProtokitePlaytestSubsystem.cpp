@@ -2315,8 +2315,8 @@ void UProtokitePlaytestSubsystem::StartSessionTimerWhenAllowed()
 	// the game has asked.
 	const UProtokitePlaytestSettings* Settings = GetDefault<UProtokitePlaytestSettings>();
 	const float Minutes = Settings->SessionLengthMinutes;
-	// IsNaN, not a comparison: the engine builds with fast floating-point math, where comparing a NaN is unreliable.
-	if (bDeinitializing || SessionTimeIsUpAtSeconds > 0.0 || FMath::IsNaN(Minutes) || Minutes <= 0.f
+	// IsFinite, not a comparison: the engine builds with fast floating-point math, where comparing a NaN is unreliable; an infinity never comes.
+	if (bDeinitializing || SessionTimeIsUpAtSeconds > 0.0 || !FMath::IsFinite(Minutes) || Minutes <= 0.f
 		|| (!Settings->bStartSessionTimerAutomatically && !bSessionTimerAskedFor)
 		|| (Status != EProtokitePlaytestStatus::Ready && Status != EProtokitePlaytestStatus::PlayerRefusedPlaytest))
 	{
@@ -2354,10 +2354,11 @@ void UProtokitePlaytestSubsystem::StartSessionTimerWhenAllowed()
 bool UProtokitePlaytestSubsystem::StartSessionTimer()
 {
 	FString WhyNot;
-	const float Minutes = GetDefault<UProtokitePlaytestSettings>()->SessionLengthMinutes;
-	if (FMath::IsNaN(Minutes) || Minutes <= 0.f)
+	const UProtokitePlaytestSettings* Settings = GetDefault<UProtokitePlaytestSettings>();
+	const float Minutes = Settings->SessionLengthMinutes;
+	if (!FMath::IsFinite(Minutes) || Minutes <= 0.f)
 	{
-		WhyNot = TEXT("Session Length (Minutes) is not above 0, which is no limit. Set it above 0 in Project Settings > Plugins > Protokite Playtest Settings");
+		WhyNot = TEXT("Session Length (Minutes) is not a number above 0, which is no limit. Set it above 0 in Project Settings > Plugins > Protokite Playtest Settings");
 	}
 	else if (bSessionTimeIsUp)
 	{
@@ -2365,7 +2366,9 @@ bool UProtokitePlaytestSubsystem::StartSessionTimer()
 	}
 	else if (SessionTimeIsUpAtSeconds > 0.0)
 	{
-		WhyNot = TEXT("it is already counting. It counts once a launch, so there is nothing to start");
+		WhyNot = Settings->bStartSessionTimerAutomatically
+			? TEXT("it is already counting, because Start Session Timer Automatically is on and starts it at the player's answer. To start it from the game, turn that setting off in Project Settings > Plugins > Protokite Playtest Settings")
+			: TEXT("it is already counting. It counts once a launch: call this once, at the moment the session's time should start");
 	}
 	if (!WhyNot.IsEmpty())
 	{

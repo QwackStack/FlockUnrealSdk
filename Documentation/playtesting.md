@@ -333,7 +333,7 @@ Settings*:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Session Length (Minutes) | 0 | How long a launch's session lasts. 0 is no limit, and so is a value that is not a number (an edited config file can hold one) |
+| Session Length (Minutes) | 0 | How long a launch's session lasts. 0 is no limit, and so is a value that is not a finite number (an edited config file can hold one) |
 | Start Session Timer Automatically | on | Off, nothing is counted until the game calls **Protokite Start Session Timer** (below) |
 | Show Session Timer | on | Shows the time left over the game while it counts down |
 | Session Timer Position | Top Center | Where the timer sits, a short way in from the edge: Top Left, Top Center, Top Right, Bottom Left, Bottom Center or Bottom Right |
@@ -349,8 +349,8 @@ With **Session Length** set:
 - **To start it yourself**, after a tutorial or a menu say, turn **Start Session Timer Automatically** off and call
   **Protokite Start Session Timer** (`StartSessionTimer` on the subsystem). The time then starts at the call, or, when the
   player has not answered yet, at the answer: never before it. The call lasts for its launch only. It returns false, with
-  the reason and the fix in a warning, when Session Length is not above 0, or when the time has already started or run out this
-  launch.
+  the reason and the fix in a warning, when Session Length is not a number above 0, or when the time has already started or run out this
+  launch. True means the call is taken: the count starts once allowed, and never in a launch whose playtest does not load.
 - **It runs in real time**: a paused or slowed game and a change of level do not stop it. It is up once a launch.
 - **The timer** shows the time left over the game as minutes and seconds (`4:59`, and `75:00` for an hour and a quarter),
   digits only, light with a thin dark outline, from the moment the time starts until it is up, when it goes as the form
