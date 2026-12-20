@@ -97,6 +97,12 @@ bool UProtokitePlaytestLibrary::EndPlaytestSession(const UObject* WorldContextOb
 	return Playtest != nullptr && Playtest->EndPlaytestSession();
 }
 
+bool UProtokitePlaytestLibrary::StartSessionTimer(const UObject* WorldContextObject)
+{
+	UProtokitePlaytestSubsystem* Playtest = FindPlaytestSubsystem(WorldContextObject);
+	return Playtest != nullptr && Playtest->StartSessionTimer();
+}
+
 bool UProtokitePlaytestLibrary::RecordPlaytestEvent(const UObject* WorldContextObject, const FString& EventName,
 	const FFlockCommandData& Properties)
 {

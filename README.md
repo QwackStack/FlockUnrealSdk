@@ -2,7 +2,7 @@
 
 The Flock Unreal SDK provides access to Flock's game backend services from Unreal Engine games.
 
-> **1.56.0.** Everything documented below ships today. Requires Unreal Engine 5.4 to 5.8 and a C++ compiler: the plugin
+> **1.57.0.** Everything documented below ships today. Requires Unreal Engine 5.4 to 5.8 and a C++ compiler: the plugin
 > ships as source, so a Blueprint-only project is converted once into a C++ project (see
 > [Blueprint-only projects](#blueprint-only-projects)). Your game itself needs no C++: every feature has Blueprint nodes,
 > apart from the few calls listed under [Status](#status).
@@ -700,6 +700,7 @@ detail and the fixes):
 | 1.54.0 | **Playtest sessions and recordings started and ended by the game**: Start Session And Recording Automatically, `StartPlaytestSession`, `StartVideoRecording`, an `EndPlaytestSession` that uploads the recording first, `OnRecordingUploadChanged` for every upload (it replaces `OnRecordingUploadFinished`) and `OnPlaytestSessionChanged` |
 | 1.55.0 | **A session length for events and booths**: Session Length (Minutes) ends a launch's playtest session after that long in real time, opening the feedback form and then leaving a session-ended screen over the paused game; the time left shows over the game as a timer the Session Timer settings place and style; Ask For Playtest Consent On Every Launch puts the consent question to each launch's player |
 | 1.56.0 | **The playtest's panels in Arabic**: Text Language draws the consent question, its pop-up, the feedback form's own labels and the session-ended screen in Arabic, laid out right to left, with a switch on the form between English and Arabic; a note under the form's questions when a send finds problems |
+| 1.57.0 | **The session timer started by the game**: Start Session Timer Automatically, on by default, and `StartSessionTimer` (Blueprint: **Protokite Start Session Timer**) for a game that counts Session Length from a moment of its own |
 
 Deliberate omissions and known gaps:
 

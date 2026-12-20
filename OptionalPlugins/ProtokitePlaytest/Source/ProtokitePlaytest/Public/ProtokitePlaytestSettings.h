@@ -83,15 +83,19 @@ public:
 
 	/**
 	 * How many minutes a launch's session lasts, for an event or a booth where each player gets a turn. 0, the default, is
-	 * no limit.
+	 * no limit, and so is a value that is not a finite number.
 	 *
 	 * The time starts once this build's playtest is loaded and the player has answered the consent question, whatever the
-	 * answer, and runs in real time: a paused or slowed game and a change of level do not stop it. When it is up, once a
-	 * launch, the feedback form opens if the playtest published one. When the form closes, sent or not, the session ends
+	 * answer (with Start Session Timer Automatically off, not before the game calls StartSessionTimer), and runs in real
+	 * time: a paused or slowed game and a change of level do not stop it. When it is up, once a launch, the feedback form opens if the playtest published one. When the form closes, sent or not, the session ends
 	 * (its recording is uploaded first) and a screen saying so stays over the paused game until the game is closed.
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Session Length (Minutes)", ClampMin = "0"))
 	float SessionLengthMinutes = 0.f;
+
+	/** Off, Session Length is not counted until the game calls Start Session Timer, and never before the player has answered. */
+	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Start Session Timer Automatically"))
+	bool bStartSessionTimerAutomatically = true;
 
 	/** Show the player the time left of Session Length, as minutes and seconds, while it counts down. */
 	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Show Session Timer"))

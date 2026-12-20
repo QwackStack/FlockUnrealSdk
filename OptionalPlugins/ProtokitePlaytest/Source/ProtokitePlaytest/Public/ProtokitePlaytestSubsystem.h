@@ -217,6 +217,14 @@ public:
 	bool EndPlaytestSession(TFunction<void(bool bEnded, const FString& WhyNot)> OnEnded = nullptr);
 
 	/**
+	 * Starts counting Session Length, for a game that turned Start Session Timer Automatically off. It counts from now when
+	 * this build's playtest is loaded and the player has answered the consent question, otherwise as soon as both are true.
+	 * Returns false, logging why, when Session Length is not a number above 0, or when the count has already started or run out this launch.
+	 * True means the call is taken: the count starts once allowed, and never in a launch whose playtest does not load.
+	 */
+	bool StartSessionTimer();
+
+	/**
 	 * Raised on the game thread each time a playtest recording's upload changes: Started as it begins, then Uploaded (the
 	 * file is deleted) or Kept (it stays on disk for a later chance, WhyNot says why). Also Kept, with no Started before
 	 * it, when an upload cannot begin: no session to send it to yet, or the Flock SDK not running. Raised for this
@@ -927,6 +935,9 @@ private:
 
 	/** When Session Length is up, on its clock; 0 until the count has started, which it does once a launch. */
 	double SessionTimeIsUpAtSeconds = 0.0;
+
+	/** Set once the game has called StartSessionTimer: with Start Session Timer Automatically off, the count waits for it. */
+	bool bSessionTimerAskedFor = false;
 
 	/** Set when Session Length is up. From then on the feedback form closing ends the session. */
 	bool bSessionTimeIsUp = false;

@@ -125,6 +125,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Protokite|Playtest", meta = (WorldContext = "WorldContextObject", DisplayName = "Protokite End Playtest Session"))
 	static bool EndPlaytestSession(const UObject* WorldContextObject);
 
+	/**
+	 * Starts counting Session Length, for a game that turned Start Session Timer Automatically off: from now once the
+	 * playtest is loaded and the player has answered the consent question, otherwise as soon as both are true. Returns
+	 * false, with the reason in the log, when Session Length is not a number above 0, or the count has already started or run out this launch.
+	 * True means the call is taken: the count starts once allowed, and never in a launch whose playtest does not load.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Protokite|Playtest", meta = (WorldContext = "WorldContextObject", DisplayName = "Protokite Start Session Timer"))
+	static bool StartSessionTimer(const UObject* WorldContextObject);
+
 	// ── Events ──
 
 	/**

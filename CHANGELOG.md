@@ -5,6 +5,28 @@ All notable changes to this plugin will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.57.0] - 2026-12-20
+
+Protokite Playtest: the session timer started by the game.
+
+### Added
+
+- **Start Session Timer Automatically** (*Protokite Playtest Settings*, on by default, which changes nothing): off, Session
+  Length is not counted until the game asks, for a game whose turn starts later than the consent question, after a
+  tutorial or a menu, say.
+- **`StartSessionTimer`** on the playtest subsystem (Blueprint: **Protokite Start Session Timer**) starts the count: from now
+  when the playtest is loaded and the player has answered the consent question, otherwise as soon as both are true, never
+  before. Returns false, with the reason and the fix in a warning, when Session Length is not above 0, or when the count has already
+  started or run out this launch. A call lasts for its launch only. True means the call is taken: the count starts once allowed, and never in a launch whose playtest does not load.
+
+### Fixed
+
+- A Session Length that is not a finite number (an edited config file can hold `nan` or `inf`) was taken as a length, and
+  the timer counted towards a time that never comes. It now counts as no limit, like 0: the timer does not start, and `StartSessionTimer`
+  returns false with the same warning.
+- The editor's codegen walks a package's objects with the engine's flags form on UE 5.8, where the true/false form is
+  deprecated.
+
 ## [1.56.0] - 2026-12-16
 
 Protokite Playtest: the plugin's own texts in Arabic, laid out right to left.

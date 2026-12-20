@@ -16,19 +16,24 @@ using namespace ProtokitePlaytestFixtures;
 
 namespace
 {
-	/** Sets Session Length, Ask For Playtest Consent On Every Launch and Show Session Timer for one test and puts the previous values back. */
+	/**
+	 * Sets Session Length, Ask For Playtest Consent On Every Launch, Show Session Timer and Start Session Timer
+	 * Automatically for one test and puts the previous values back.
+	 */
 	struct FScopedSessionLength
 	{
 		UProtokitePlaytestSettings* Settings = GetMutableDefault<UProtokitePlaytestSettings>();
 		float SavedMinutes = Settings->SessionLengthMinutes;
 		bool bSavedAskOnEveryLaunch = Settings->bAskForPlaytestConsentOnEveryLaunch;
 		bool bSavedShowSessionTimer = Settings->bShowSessionTimer;
+		bool bSavedStartAutomatically = Settings->bStartSessionTimerAutomatically;
 
-		explicit FScopedSessionLength(float Minutes, bool bAskOnEveryLaunch = false, bool bShowSessionTimer = true)
+		explicit FScopedSessionLength(float Minutes, bool bAskOnEveryLaunch = false, bool bShowSessionTimer = true, bool bStartAutomatically = true)
 		{
 			Settings->SessionLengthMinutes = Minutes;
 			Settings->bAskForPlaytestConsentOnEveryLaunch = bAskOnEveryLaunch;
 			Settings->bShowSessionTimer = bShowSessionTimer;
+			Settings->bStartSessionTimerAutomatically = bStartAutomatically;
 		}
 
 		~FScopedSessionLength()
@@ -36,6 +41,7 @@ namespace
 			Settings->SessionLengthMinutes = SavedMinutes;
 			Settings->bAskForPlaytestConsentOnEveryLaunch = bSavedAskOnEveryLaunch;
 			Settings->bShowSessionTimer = bSavedShowSessionTimer;
+			Settings->bStartSessionTimerAutomatically = bSavedStartAutomatically;
 		}
 	};
 
@@ -293,7 +299,7 @@ bool FProtokitePlaytestSessionTimerTimeLeftTest::RunTest(const FString& Paramete
 	return true;
 }
 
-/** The five timer settings start shown, at the top centre, medium, solid and with no hide key. */
+/** The timer settings start shown, at the top centre, medium, solid and with no hide key. */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerDefaultsTest,
 	"Protokite.Playtest.SessionTimer.TheTimerSettingsDefaults",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -308,6 +314,7 @@ bool FProtokitePlaytestSessionTimerDefaultsTest::RunTest(const FString& Paramete
 		static_cast<int32>(EProtokitePlaytestSessionTimerSize::Medium));
 	TestEqual(TEXT("Session Timer Opacity is 1"), Defaults->SessionTimerOpacity, 1.f);
 	TestFalse(TEXT("Session Timer Hide Key is none"), Defaults->SessionTimerHideKey.IsValid());
+	TestTrue(TEXT("Start Session Timer Automatically is on"), Defaults->bStartSessionTimerAutomatically);
 	return true;
 }
 
@@ -408,6 +415,223 @@ bool FProtokitePlaytestSessionTimerWidgetTest::RunTest(const FString& Parameters
 	TestEqual(TEXT("Medium is the form title's size"), SProtokitePlaytestSessionTimerWidget::GetFontSize(EProtokitePlaytestSessionTimerSize::Medium), 22);
 	TestTrue(TEXT("Small is smaller"), SProtokitePlaytestSessionTimerWidget::GetFontSize(EProtokitePlaytestSessionTimerSize::Small) < 22);
 	TestTrue(TEXT("Large is larger"), SProtokitePlaytestSessionTimerWidget::GetFontSize(EProtokitePlaytestSessionTimerSize::Large) > 22);
+	return true;
+}
+
+/** Start Session Timer Automatically off: a loaded, answered playtest counts nothing until the game calls Start Session Timer. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerWaitsForTheCallTest,
+	"Protokite.Playtest.SessionTimer.StartingItYourselfCountsNothingUntilTheCall",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSessionTimerWaitsForTheCallTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedSessionLength Length(10.f, /*bAskOnEveryLaunch*/ false, /*bShowSessionTimer*/ true, /*bStartAutomatically*/ false);
+	FPlaytestFixture Fixture;
+	const FSessionClock Clock(Fixture);
+	AnswerConfigWithNoForm(Fixture);
+	Fixture.StartFlock();
+	ExpectPlaytestStatus(*this, TEXT("Precondition: the playtest is loaded and answered"), Fixture.Playtest->GetStatus(),
+		EProtokitePlaytestStatus::Ready);
+
+	TestFalse(TEXT("Nothing is counted"), Fixture.Playtest->IsSessionTimerRunningForTesting());
+	TestEqualSensitive(TEXT("Nothing shows"), Fixture.Playtest->GetSessionTimerTextForTesting(), TEXT(""));
+	Clock.Pass(3600.0);
+	TestFalse(TEXT("So an hour ends nothing"), Fixture.Playtest->HasSessionLengthEndedTheSessionForTesting());
+
+	TestTrue(TEXT("The game starts the timer"), Fixture.Playtest->StartSessionTimer());
+	TestTrue(TEXT("It counts from the call"), Fixture.Playtest->IsSessionTimerRunningForTesting());
+	Clock.Pass(599.0);
+	TestFalse(TEXT("A second short of ten minutes it is not up"), Fixture.Playtest->HasSessionLengthEndedTheSessionForTesting());
+	Clock.Pass(1.0);
+	TestTrue(TEXT("At ten minutes it is"), Fixture.Playtest->HasSessionLengthEndedTheSessionForTesting());
+	return true;
+}
+
+/** A call before the player has answered is kept, and the count starts at the answer, never before it. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerCallBeforeTheAnswerTest,
+	"Protokite.Playtest.SessionTimer.ACallBeforeTheAnswerStartsTheCountAtTheAnswer",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSessionTimerCallBeforeTheAnswerTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedSessionLength Length(10.f, /*bAskOnEveryLaunch*/ false, /*bShowSessionTimer*/ true, /*bStartAutomatically*/ false);
+	FPlaytestFixture Fixture(/*bTurnRetriesOff*/ true, /*bUseTestIdentitySources*/ true, EProtokitePlaytestConsentChoice::NotAnswered);
+	const FSessionClock Clock(Fixture);
+	AnswerConfigWithNoForm(Fixture);
+	Fixture.StartFlock();
+	ExpectPlaytestStatus(*this, TEXT("Precondition: the player is being asked"), Fixture.Playtest->GetStatus(),
+		EProtokitePlaytestStatus::WaitingForPlayerConsent);
+
+	TestTrue(TEXT("The call is taken"), Fixture.Playtest->StartSessionTimer());
+	TestFalse(TEXT("But nothing is counted while the question waits"), Fixture.Playtest->IsSessionTimerRunningForTesting());
+	Clock.Pass(3600.0);
+	TestFalse(TEXT("So an hour at the question ends nothing"), Fixture.Playtest->HasSessionLengthEndedTheSessionForTesting());
+
+	TestTrue(TEXT("The player answers"), Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::Nothing));
+	TestTrue(TEXT("The count starts at the answer"), Fixture.Playtest->IsSessionTimerRunningForTesting());
+	Clock.Pass(600.0);
+	TestTrue(TEXT("And ten minutes later it is up"), Fixture.Playtest->HasSessionLengthEndedTheSessionForTesting());
+	return true;
+}
+
+/**
+ * With Start Session Timer Automatically on, a call before the count has started is taken and changes nothing: the count
+ * still starts at the answer, once. A call once it counts, a second call included, is refused and says why.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerCallTwiceTest,
+	"Protokite.Playtest.SessionTimer.ACallOnceItCountsIsRefused",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSessionTimerCallTwiceTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedSessionLength Length(10.f);
+	FPlaytestFixture Fixture(/*bTurnRetriesOff*/ true, /*bUseTestIdentitySources*/ true, EProtokitePlaytestConsentChoice::NotAnswered);
+	const FSessionClock Clock(Fixture);
+	AnswerConfigWithNoForm(Fixture);
+	Fixture.StartFlock();
+	FPlaytestLogCapture Log;
+
+	TestTrue(TEXT("A call before the count starts is taken"), Fixture.Playtest->StartSessionTimer());
+	TestFalse(TEXT("And starts nothing before the answer"), Fixture.Playtest->IsSessionTimerRunningForTesting());
+	TestTrue(TEXT("The player answers"), Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::VideoAndPlayData));
+	TestEqualSensitive(TEXT("The count starts at the answer"), Fixture.Playtest->GetSessionTimerTextForTesting(), TEXT("10:00"));
+
+	Clock.Pass(60.0);
+	TestFalse(TEXT("A call once it counts is refused"), Fixture.Playtest->StartSessionTimer());
+	TestFalse(TEXT("And so is another"), Fixture.Playtest->StartSessionTimer());
+	TestEqual(TEXT("Each says why, and names the setting to turn off"), Log.LinesContaining(TEXT("The session timer is not started: it is already counting, because Start Session Timer Automatically is on")).Num(), 2);
+	TestEqualSensitive(TEXT("And the count goes on where it was"), Fixture.Playtest->GetSessionTimerTextForTesting(), TEXT("9:00"));
+	return true;
+}
+
+/** Session Length at 0 has nothing to count: the call is refused, says how to set a length, and nothing is counted. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerCallWithNoLengthTest,
+	"Protokite.Playtest.SessionTimer.ACallWithNoSessionLengthIsRefused",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSessionTimerCallWithNoLengthTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedSessionLength Length(0.f, /*bAskOnEveryLaunch*/ false, /*bShowSessionTimer*/ true, /*bStartAutomatically*/ false);
+	FPlaytestFixture Fixture;
+	AnswerConfigWithNoForm(Fixture);
+	Fixture.StartFlock();
+	FPlaytestLogCapture Log;
+
+	TestFalse(TEXT("The call is refused"), Fixture.Playtest->StartSessionTimer());
+	TestEqual(TEXT("It says how to set a length"), Log.LinesContaining(TEXT("Session Length (Minutes) is not a number above 0, which is no limit. Set it above 0")).Num(), 1);
+	const TArray<FPlaytestLogCapture::FLine> Lines = Log.LinesAtLogOrLouder();
+	TestTrue(TEXT("It is a warning"), Lines.ContainsByPredicate([](const FPlaytestLogCapture::FLine& Line)
+		{ return Line.Verbosity == ELogVerbosity::Warning && Line.Message.Contains(TEXT("The session timer is not started")); }));
+	TestFalse(TEXT("Nothing is counted"), Fixture.Playtest->IsSessionTimerRunningForTesting());
+
+	// A length that is not a number has nothing to count either.
+	FScopedSessionLength NotANumber(FMath::Sqrt(-1.f), /*bAskOnEveryLaunch*/ false, /*bShowSessionTimer*/ true, /*bStartAutomatically*/ false);
+	TestFalse(TEXT("A length that is not a number is refused"), Fixture.Playtest->StartSessionTimer());
+	TestFalse(TEXT("Still nothing is counted"), Fixture.Playtest->IsSessionTimerRunningForTesting());
+
+	FScopedSessionLength Infinite(TNumericLimits<float>::Max() * 2.f, /*bAskOnEveryLaunch*/ false, /*bShowSessionTimer*/ true, /*bStartAutomatically*/ false);
+	TestFalse(TEXT("An infinite length is refused"), Fixture.Playtest->StartSessionTimer());
+	TestFalse(TEXT("And nothing is counted"), Fixture.Playtest->IsSessionTimerRunningForTesting());
+	return true;
+}
+
+/** With the setting on, a length that is not a finite number counts nothing at the answer either: it is no limit, like 0. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerNotFiniteTest,
+	"Protokite.Playtest.SessionTimer.ALengthThatIsNotAFiniteNumberIsNoLimit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSessionTimerNotFiniteTest::RunTest(const FString& Parameters)
+{
+	const float NotFinite[] = { FMath::Sqrt(-1.f), TNumericLimits<float>::Max() * 2.f };
+	for (const float Minutes : NotFinite)
+	{
+		FScopedPlaytestSettings Settings(true, UsableUrl);
+		FScopedSessionLength Length(Minutes);
+		FPlaytestFixture Fixture;
+		AnswerConfigWithNoForm(Fixture);
+		Fixture.StartFlock();
+		Fixture.RegisterFlockSession(FirstFlockSessionId);
+		ExpectSessionState(*this, TEXT("Precondition: the session is open"), Fixture.Playtest->GetPlaytestSessionState(),
+			EProtokitePlaytestSessionState::Started);
+		TestFalse(FString::Printf(TEXT("No time is counted for %f"), Minutes), Fixture.Playtest->IsSessionTimerRunningForTesting());
+	}
+	return true;
+}
+
+/** With the setting off, a second call says to call it once, at the moment the time should start. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerSecondCallWithSettingOffTest,
+	"Protokite.Playtest.SessionTimer.ASecondCallWithTheSettingOffSaysToCallOnce",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSessionTimerSecondCallWithSettingOffTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedSessionLength Length(10.f, /*bAskOnEveryLaunch*/ false, /*bShowSessionTimer*/ true, /*bStartAutomatically*/ false);
+	FPlaytestFixture Fixture;
+	AnswerConfigWithNoForm(Fixture);
+	Fixture.StartFlock();
+	TestTrue(TEXT("Precondition: the first call starts it"), Fixture.Playtest->StartSessionTimer());
+	FPlaytestLogCapture Log;
+	TestFalse(TEXT("A second call is refused"), Fixture.Playtest->StartSessionTimer());
+	TestEqual(TEXT("It says to call it once"), Log.LinesContaining(TEXT("it is already counting. It counts once a launch: call this once")).Num(), 1);
+	return true;
+}
+
+/** Once the time has run out, which ends the launch's session, a call is refused and says the next launch counts again. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerCallAfterTimeUpTest,
+	"Protokite.Playtest.SessionTimer.ACallAfterTimeUpIsRefused",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSessionTimerCallAfterTimeUpTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedSessionLength Length(10.f, /*bAskOnEveryLaunch*/ false, /*bShowSessionTimer*/ true, /*bStartAutomatically*/ false);
+	FPlaytestFixture Fixture;
+	const FSessionClock Clock(Fixture);
+	AnswerConfigWithNoForm(Fixture);
+	Fixture.StartFlock();
+	Fixture.RegisterFlockSession(FirstFlockSessionId);
+	TestTrue(TEXT("Precondition: the game starts the timer"), Fixture.Playtest->StartSessionTimer());
+	Clock.Pass(600.0);
+	TestTrue(TEXT("Precondition: the time is up and ended the session"), Fixture.Playtest->HasSessionLengthEndedTheSessionForTesting());
+	FPlaytestLogCapture Log;
+
+	TestFalse(TEXT("A call is refused"), Fixture.Playtest->StartSessionTimer());
+	TestEqual(TEXT("It says the time ran out"), Log.LinesContaining(TEXT("Session Length already ran out this launch")).Num(), 1);
+	TestFalse(TEXT("Nothing is counted again"), Fixture.Playtest->IsSessionTimerRunningForTesting());
+	Clock.Pass(3600.0);
+	TestEqual(TEXT("And the session was ended once"), Fixture.SessionEnds(), 1);
+	return true;
+}
+
+/** A call belongs to its launch: the next game instance, with the setting off, counts nothing until it is called again. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerCallIsTheLaunchsTest,
+	"Protokite.Playtest.SessionTimer.ACallLastsForItsLaunchOnly",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSessionTimerCallIsTheLaunchsTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedSessionLength Length(10.f, /*bAskOnEveryLaunch*/ false, /*bShowSessionTimer*/ true, /*bStartAutomatically*/ false);
+	{
+		FPlaytestFixture Earlier(/*bTurnRetriesOff*/ true, /*bUseTestIdentitySources*/ true, EProtokitePlaytestConsentChoice::NotAnswered);
+		AnswerConfigWithNoForm(Earlier);
+		Earlier.StartFlock();
+		TestTrue(TEXT("The earlier launch asks for the timer before its player answers"), Earlier.Playtest->StartSessionTimer());
+	}
+
+	FPlaytestFixture Fixture(/*bTurnRetriesOff*/ true, /*bUseTestIdentitySources*/ true, EProtokitePlaytestConsentChoice::NotAnswered);
+	const FSessionClock Clock(Fixture);
+	AnswerConfigWithNoForm(Fixture);
+	Fixture.StartFlock();
+	TestTrue(TEXT("This launch's player answers"), Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::VideoAndPlayData));
+	TestFalse(TEXT("Nothing is counted: the call was the earlier launch's"), Fixture.Playtest->IsSessionTimerRunningForTesting());
+	TestTrue(TEXT("Called again"), Fixture.Playtest->StartSessionTimer());
+	TestTrue(TEXT("It counts"), Fixture.Playtest->IsSessionTimerRunningForTesting());
 	return true;
 }
 

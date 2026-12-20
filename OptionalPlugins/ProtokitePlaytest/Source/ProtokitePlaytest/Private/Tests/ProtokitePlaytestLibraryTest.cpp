@@ -65,6 +65,7 @@ bool FProtokitePlaytestLibrarySafeWithoutAPlaytestTest::RunTest(const FString& P
 		TestFalse(*(Which + TEXT(": no feature")), UProtokitePlaytestLibrary::IsPlaytestFeatureEnabled(Context, ProtokitePlaytestFeatures::VideoRecording));
 		TestTrue(*(Which + TEXT(": no session")), UProtokitePlaytestLibrary::GetPlaytestSessionId(Context).IsEmpty());
 		TestFalse(*(Which + TEXT(": no session to end")), UProtokitePlaytestLibrary::EndPlaytestSession(Context));
+		TestFalse(*(Which + TEXT(": no session timer to start")), UProtokitePlaytestLibrary::StartSessionTimer(Context));
 		TestFalse(*(Which + TEXT(": no event recorded")), UProtokitePlaytestLibrary::RecordPlaytestEvent(Context, TEXT("boss_defeated"), FFlockCommandData()));
 		TestFalse(*(Which + TEXT(": no recording to stop")), UProtokitePlaytestLibrary::StopVideoRecording(Context));
 		TestFalse(*(Which + TEXT(": not recording")), UProtokitePlaytestLibrary::IsRecordingVideo(Context));
