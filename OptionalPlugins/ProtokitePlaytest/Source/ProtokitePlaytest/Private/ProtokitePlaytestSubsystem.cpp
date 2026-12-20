@@ -121,6 +121,17 @@ void UProtokitePlaytestSubsystem::Deinitialize()
 	CloseFeedbackForm();
 	StopWaitingForAViewportToAskIn();
 	CloseConsentQuestion();
+	if (SessionEndedScreen.IsValid())
+	{
+		HidePanelOverTheGame(SessionEndedScreen.ToSharedRef());
+		SessionEndedScreen.Reset();
+	}
+	if (SessionTimer.IsValid())
+	{
+		FTSTicker::GetCoreTicker().RemoveTicker(SessionTimer);
+		SessionTimer.Reset();
+	}
+	UpdateSessionTimerOnScreen();
 	if (WaitingToUploadEarlierRecordings.IsValid())
 	{
 		FTSTicker::GetCoreTicker().RemoveTicker(WaitingToUploadEarlierRecordings);
@@ -181,9 +192,18 @@ EProtokitePlaytestConsentChoice UProtokitePlaytestSubsystem::GetPlayersConsentAn
 	// Read once and kept: every feature check asks for it, and a file read per frame would be silly.
 	if (!SavedConsentChoice.IsSet())
 	{
-		SavedConsentChoice = FProtokitePlaytestConsentFile(GetConsentFilePath()).Read();
+		// A build that asks on every launch leaves the file unread: at a booth the answer in it was another player's.
+		SavedConsentChoice = IsConsentAskedOnEveryLaunch()
+			? EProtokitePlaytestConsentChoice::NotAnswered
+			: FProtokitePlaytestConsentFile(GetConsentFilePath()).Read();
 	}
 	return SavedConsentChoice.GetValue();
+}
+
+bool UProtokitePlaytestSubsystem::IsConsentAskedOnEveryLaunch() const
+{
+	const UProtokitePlaytestSettings* Settings = GetDefault<UProtokitePlaytestSettings>();
+	return Settings->bAskThePlayerForPlaytestConsent && Settings->bAskForPlaytestConsentOnEveryLaunch;
 }
 
 bool UProtokitePlaytestSubsystem::DoesThisBuildAskForPlaytestConsent() const
@@ -465,6 +485,7 @@ void UProtokitePlaytestSubsystem::RefreshStatus()
 	UpdatePerformanceTimeline();
 	UpdateVideoRecording();
 	StartPlaytestSessionWhenAllowed();
+	StartSessionTimerWhenAllowed();
 }
 
 EProtokitePlaytestStatus UProtokitePlaytestSubsystem::DecideCurrentStatus() const
@@ -664,6 +685,12 @@ void UProtokitePlaytestSubsystem::StartPlaytestSessionWhenAllowed()
 				Self->OnPlaytestSessionChanged.Broadcast(Self->PlaytestSessionId, true);
 				// A handler may have ended it already, which leaves the recordings for the next session.
 				Self->SaveVideoRecordingSession();
+				// Session Length was up before this session opened: it ends at once, with what was recorded for it,
+				// rather than staying open behind the session-ended screen.
+				if (Self->bSessionLengthEndedTheSession && Self->IsPlaytestSessionOpen())
+				{
+					Self->EndPlaytestSession();
+				}
 				return;
 			}
 
@@ -1792,7 +1819,8 @@ bool UProtokitePlaytestSubsystem::CanOpenFeedbackForm() const
 
 bool UProtokitePlaytestSubsystem::OpenFeedbackForm()
 {
-	if (!CanOpenFeedbackForm() || FormWidget.IsValid())
+	// Not once Session Length has ended the session either: the session-ended screen stays until the game is closed.
+	if (!CanOpenFeedbackForm() || FormWidget.IsValid() || bSessionLengthEndedTheSession)
 	{
 		return false;
 	}
@@ -1870,6 +1898,13 @@ bool UProtokitePlaytestSubsystem::CloseFeedbackForm()
 	}
 
 	UE_LOG(LogProtokitePlaytest, Log, TEXT("The playtest feedback form is closed."));
+
+	// Once Session Length is up, the form closing, sent or not, is what ends the session. Not while the game closes:
+	// teardown ends the session itself.
+	if (bSessionTimeIsUp && !bDeinitializing)
+	{
+		EndTheSessionForItsLength();
+	}
 	return true;
 }
 
@@ -2107,8 +2142,8 @@ void UProtokitePlaytestSubsystem::UpdateConsentQuestion()
 bool UProtokitePlaytestSubsystem::OpenConsentQuestion()
 {
 	// One panel at a time, and the form is the player's own doing, so it is never taken away from under them. Nothing
-	// is said here: whoever asked has already been told.
-	if (FormWidget.IsValid())
+	// is said here: whoever asked has already been told. The session-ended screen is never covered either.
+	if (FormWidget.IsValid() || bSessionLengthEndedTheSession)
 	{
 		return false;
 	}
@@ -2129,6 +2164,7 @@ bool UProtokitePlaytestSubsystem::OpenConsentQuestion()
 	}
 
 	const TSharedRef<SProtokitePlaytestConsentWidget> Widget = SNew(SProtokitePlaytestConsentWidget)
+		.AskedOnEveryLaunch(IsConsentAskedOnEveryLaunch())
 		.OnChosen_Lambda([this](EProtokitePlaytestConsentChoice Choice)
 		{
 			// Saving decides the status again, which is what takes the question away and starts or stops everything.
@@ -2250,6 +2286,207 @@ void UProtokitePlaytestSubsystem::UpdateFeedbackFormKeyWatcher()
 			FSlateApplication::Get().UnregisterInputPreProcessor(FormKeyWatcher);
 		}
 		FormKeyWatcher.Reset();
+	}
+}
+
+void UProtokitePlaytestSubsystem::StartSessionTimerWhenAllowed()
+{
+	// Counted once a launch, from the moment this build's playtest is loaded and the player has answered, whatever the
+	// answer: the two statuses a loaded playtest has once the question is behind it.
+	const float Minutes = GetDefault<UProtokitePlaytestSettings>()->SessionLengthMinutes;
+	if (bDeinitializing || SessionTimeIsUpAtSeconds > 0.0 || Minutes <= 0.f
+		|| (Status != EProtokitePlaytestStatus::Ready && Status != EProtokitePlaytestStatus::PlayerRefusedPlaytest))
+	{
+		return;
+	}
+
+	SessionTimeIsUpAtSeconds = GetSessionClockSeconds() + 60.0 * Minutes;
+	UE_LOG(LogProtokitePlaytest, Log, TEXT("Session Length is %g minutes, counted from now: when it is up the feedback form opens, and the session ends as the form closes."),
+		Minutes);
+
+	// A core ticker reading a clock, not a world timer: real time passes while the game is paused or slowed and across a
+	// change of level, whatever the frames do.
+	const TWeakObjectPtr<UProtokitePlaytestSubsystem> WeakThis(this);
+	SessionTimer = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+		[WeakThis](float) -> bool
+		{
+			UProtokitePlaytestSubsystem* Self = WeakThis.Get();
+			if (Self == nullptr || Self->bDeinitializing)
+			{
+				return false;
+			}
+			Self->UpdateSessionTimerOnScreen();
+			// One panel at a time: a consent question a game put again is answered before the form opens.
+			if (Self->GetSessionClockSeconds() < Self->SessionTimeIsUpAtSeconds || Self->ConsentWidget.IsValid())
+			{
+				return true;
+			}
+			Self->SessionTimer.Reset();
+			Self->HandleSessionTimeUp();
+			return false;
+		}), 0.5f);
+	UpdateSessionTimerOnScreen();
+}
+
+void UProtokitePlaytestSubsystem::HandleSessionTimeUp()
+{
+	bSessionTimeIsUp = true;
+	UE_LOG(LogProtokitePlaytest, Log, TEXT("Session Length is up."));
+	// The timer goes as the form opens.
+	UpdateSessionTimerOnScreen();
+
+	// A form already open, or opened now, ends the session as it closes. With none to open, the session ends here.
+	if (!FormWidget.IsValid() && !OpenFeedbackForm())
+	{
+		EndTheSessionForItsLength();
+	}
+}
+
+void UProtokitePlaytestSubsystem::EndTheSessionForItsLength()
+{
+	bSessionLengthEndedTheSession = true;
+
+	// The game's own end, so a running recording is stopped and uploaded to the session before its end is sent.
+	if (IsPlaytestSessionOpen())
+	{
+		EndPlaytestSession();
+	}
+
+	UGameInstance* GameInstance = GetGameInstance();
+	if (GameInstance == nullptr || GameInstance->GetGameViewportClient() == nullptr || !FSlateApplication::IsInitialized())
+	{
+		UE_LOG(LogProtokitePlaytest, Log, TEXT("Session Length ended this launch's session. This game instance has no viewport to draw the session-ended screen in."));
+		return;
+	}
+
+	const TSharedRef<SWidget> Screen = SNew(SProtokitePlaytestSessionEndedWidget);
+	SessionEndedScreen = Screen;
+	ShowPanelOverTheGame(Screen);
+	// Paused whatever Pause The Game While The Form Is Open says, and never unpaused: the screen stays until the game is closed.
+	UGameplayStatics::SetGamePaused(this, true);
+	UE_LOG(LogProtokitePlaytest, Log, TEXT("Session Length ended this launch's session. The session-ended screen stays over the game until the game is closed."));
+}
+
+double UProtokitePlaytestSubsystem::GetSessionClockSeconds() const
+{
+	return TestSessionClock ? TestSessionClock() : FPlatformTime::Seconds();
+}
+
+FString UProtokitePlaytestSubsystem::GetSessionTimerTextForTesting() const
+{
+	return IsSessionTimerWanted() && !bSessionTimerHiddenByThePlayer ? GetSessionTimerText() : FString();
+}
+
+/**
+ * Watches for Session Timer Hide Key above the game's input, as the form's key is watched, but lets the key go on to the
+ * game: the timer takes no input of its own.
+ */
+class FProtokitePlaytestSessionTimerKeyWatcher : public IInputProcessor
+{
+public:
+	FProtokitePlaytestSessionTimerKeyWatcher(const FKey& InKey, TFunction<void()> InOnPressed)
+		: Key(InKey)
+		, OnPressed(MoveTemp(InOnPressed))
+	{
+	}
+
+	virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override {}
+
+	virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
+	{
+		if (Event.GetKey() == Key && !Event.IsRepeat())
+		{
+			OnPressed();
+		}
+		return false;
+	}
+
+private:
+	FKey Key;
+	TFunction<void()> OnPressed;
+};
+
+void UProtokitePlaytestSubsystem::UpdateSessionTimerOnScreen()
+{
+	UGameInstance* GameInstance = GetGameInstance();
+	UGameViewportClient* Viewport = GameInstance != nullptr ? GameInstance->GetGameViewportClient() : nullptr;
+	if (IsSessionTimerWanted())
+	{
+		// Where nothing can be drawn (a dedicated server, batch mode, a headless test) nothing is.
+		if (SessionTimerOnScreen.IsValid() || Viewport == nullptr || !FSlateApplication::IsInitialized())
+		{
+			return;
+		}
+		const UProtokitePlaytestSettings* Settings = GetDefault<UProtokitePlaytestSettings>();
+		const TWeakObjectPtr<UProtokitePlaytestSubsystem> WeakThis(this);
+		SessionTimerOnScreen = SNew(SProtokitePlaytestSessionTimerWidget)
+			.Text_Lambda([WeakThis]()
+			{
+				const UProtokitePlaytestSubsystem* Self = WeakThis.Get();
+				return FText::FromString(Self != nullptr ? Self->GetSessionTimerText() : FString());
+			})
+			.Position(Settings->SessionTimerPosition)
+			.Size(Settings->SessionTimerSize)
+			.Opacity(Settings->SessionTimerOpacity);
+		if (bSessionTimerHiddenByThePlayer)
+		{
+			SessionTimerOnScreen->SetVisibility(EVisibility::Collapsed);
+		}
+		// Straight onto the viewport, under the playtest's own panels and over the game's HUD: the cursor, the input mode
+		// and the pause stay as they are.
+		Viewport->AddViewportWidgetContent(SessionTimerOnScreen.ToSharedRef(), /*ZOrder*/ 999);
+		if (Settings->SessionTimerHideKey.IsValid())
+		{
+			SessionTimerHideKeyWatcher = MakeShared<FProtokitePlaytestSessionTimerKeyWatcher>(Settings->SessionTimerHideKey, [WeakThis]()
+			{
+				// Left to the form while it is open: the key may be a letter the player is typing there.
+				UProtokitePlaytestSubsystem* Self = WeakThis.Get();
+				if (Self != nullptr && !Self->IsFeedbackFormOpen())
+				{
+					Self->ToggleSessionTimer();
+				}
+			});
+			FSlateApplication::Get().RegisterInputPreProcessor(SessionTimerHideKeyWatcher);
+		}
+		UE_LOG(LogProtokitePlaytest, Log, TEXT("The session timer is on screen."));
+		return;
+	}
+
+	if (SessionTimerOnScreen.IsValid())
+	{
+		if (Viewport != nullptr)
+		{
+			Viewport->RemoveViewportWidgetContent(SessionTimerOnScreen.ToSharedRef());
+		}
+		SessionTimerOnScreen.Reset();
+	}
+	if (SessionTimerHideKeyWatcher.IsValid())
+	{
+		if (FSlateApplication::IsInitialized())
+		{
+			FSlateApplication::Get().UnregisterInputPreProcessor(SessionTimerHideKeyWatcher);
+		}
+		SessionTimerHideKeyWatcher.Reset();
+	}
+}
+
+bool UProtokitePlaytestSubsystem::IsSessionTimerWanted() const
+{
+	return GetDefault<UProtokitePlaytestSettings>()->bShowSessionTimer && SessionTimeIsUpAtSeconds > 0.0 && !bSessionTimeIsUp
+		&& !bDeinitializing;
+}
+
+FString UProtokitePlaytestSubsystem::GetSessionTimerText() const
+{
+	return SProtokitePlaytestSessionTimerWidget::FormatTimeLeft(SessionTimeIsUpAtSeconds - GetSessionClockSeconds());
+}
+
+void UProtokitePlaytestSubsystem::ToggleSessionTimer()
+{
+	bSessionTimerHiddenByThePlayer = !bSessionTimerHiddenByThePlayer;
+	if (SessionTimerOnScreen.IsValid())
+	{
+		SessionTimerOnScreen->SetVisibility(bSessionTimerHiddenByThePlayer ? EVisibility::Collapsed : EVisibility::HitTestInvisible);
 	}
 }
 

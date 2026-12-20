@@ -23,6 +23,7 @@
 class FProtokitePlaytestRecordingRun;
 class FProtokitePlaytestVideoRecording;
 class FProtokitePlaytestFormKeyWatcher;
+class IInputProcessor;
 class FProtokitePlaytestRecordingUploads;
 struct FProtokitePlaytestRecordingUploadOutcome;
 class SProtokitePlaytestConsentWidget;
@@ -68,6 +69,12 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FProtokitePlaytestSessionChanged, c
  * its players about privacy or analytics. Their answer is kept on the machine and used by every later launch, a game
  * can ask it again or answer it itself, and the session start says which answer it was collected under. A build whose
  * Ask The Player For Playtest Consent is off never asks, and collects everything the playtest turns on.
+ *
+ * With Session Length set, the launch's session is given that long, for an event or a booth where each player gets a
+ * turn. The time is counted in real time from the player's answer to the consent question. When it is up the feedback form
+ * opens, and when the form closes the session is ended, its recording uploaded first, and a session-ended screen stays over
+ * the paused game until the game is closed. Ask For Playtest Consent On Every Launch leaves the saved answer unread, so
+ * each launch's player is asked.
  *
  * When the playtest turns heavy analytics on, it also sends the Flock SDK a performance window for every ten seconds
  * of play and an event for every level this game instance loads, under the playtest category, and takes the game's
@@ -440,6 +447,21 @@ public:
 	/** Whether the video recording's ticker is running. */
 	bool IsVideoTickerRunningForTesting() const { return VideoPump.IsRunning(); }
 
+	/** Reads the clock Session Length is counted on through Clock instead of the platform's. Call before following. */
+	void SetSessionClockForTesting(TFunction<double()> Clock) { TestSessionClock = MoveTemp(Clock); }
+
+	/** Whether Session Length is being counted down. */
+	bool IsSessionTimerRunningForTesting() const { return SessionTimer.IsValid(); }
+
+	/** Whether Session Length ran out and ended the launch's session: the session-ended screen is up wherever there is a viewport to draw it in. */
+	bool HasSessionLengthEndedTheSessionForTesting() const { return bSessionLengthEndedTheSession; }
+
+	/** What the session timer shows now: the time left, or empty while it shows nothing. Read without a viewport, which no test has. */
+	FString GetSessionTimerTextForTesting() const;
+
+	/** Does what Session Timer Hide Key does when the player presses it. */
+	void PressSessionTimerHideKeyForTesting() { ToggleSessionTimer(); }
+
 private:
 	/** The feedback form over this playtest's published form, with the logos the settings name as it opens. */
 	TSharedRef<SProtokitePlaytestFormWidget> MakeFeedbackFormWidget();
@@ -541,6 +563,40 @@ private:
 	void UpdateFeedbackFormKeyWatcher();
 
 	/**
+	 * Starts counting Session Length down, once a launch: when it is set, this build's playtest is loaded and the player
+	 * has answered the consent question, whatever the answer. Called from RefreshStatus.
+	 */
+	void StartSessionTimerWhenAllowed();
+
+	/** Session Length is up: opens the feedback form, whose closing ends the session, or ends it now when no form opens. */
+	void HandleSessionTimeUp();
+
+	/**
+	 * Ends the open session as EndPlaytestSession does, and puts the session-ended screen over the game, paused, where it
+	 * stays until the game is closed.
+	 */
+	void EndTheSessionForItsLength();
+
+	/** The clock Session Length is counted on, in seconds: the platform's, or the testing one. */
+	double GetSessionClockSeconds() const;
+
+	/**
+	 * Puts the session timer over the game while it is wanted and takes it away when it is not, and watches for Session Timer
+	 * Hide Key meanwhile. The one place it shows or goes. Called as the count starts, on each of its ticks (a viewport can
+	 * come later than the count), at time up and at teardown.
+	 */
+	void UpdateSessionTimerOnScreen();
+
+	/** Whether the session timer belongs on screen: Show Session Timer is on and Session Length is counting down. */
+	bool IsSessionTimerWanted() const;
+
+	/** Session Length's time left as the timer shows it. */
+	FString GetSessionTimerText() const;
+
+	/** Hides the session timer, or shows it again: what Session Timer Hide Key does. */
+	void ToggleSessionTimer();
+
+	/**
 	 * Puts the consent question on screen when it is wanted and takes it away when it is not. The one place it opens or
 	 * closes. Called from RefreshStatus, so the question follows the status: it appears as soon as this build's
 	 * playtest is loaded, and goes when the playtest does.
@@ -561,6 +617,9 @@ private:
 
 	/** The file the player's answer is kept in: Saved/ProtokitePlaytest/playtest_consent.json, or the testing one. */
 	FString GetConsentFilePath() const;
+
+	/** Whether this build asks on every launch: Ask For Playtest Consent On Every Launch, in a build that asks at all. */
+	bool IsConsentAskedOnEveryLaunch() const;
 
 	/**
 	 * Draws Panel over the game, shows the mouse and sends input to it, remembering what was there before. One panel at
@@ -832,7 +891,7 @@ private:
 	/** The consent question while it is on screen; null when it is not. */
 	TSharedPtr<SProtokitePlaytestConsentWidget> ConsentWidget;
 
-	/** The player's saved answer, read from its file the first time it is asked for. */
+	/** The player's answer: read from its file the first time it is asked for, or not answered yet while every launch asks. */
 	mutable TOptional<EProtokitePlaytestConsentChoice> SavedConsentChoice;
 
 	/** Set while a game has asked for the question to be put again, so it stays up although the status is settled. */
@@ -852,6 +911,32 @@ private:
 
 	/** Whether this subsystem is the one that paused the game, so it only unpauses a pause of its own. */
 	bool bPausedForTheForm = false;
+
+	/** Counts Session Length down. */
+	FTSTicker::FDelegateHandle SessionTimer;
+
+	/** When Session Length is up, on its clock; 0 until the count has started, which it does once a launch. */
+	double SessionTimeIsUpAtSeconds = 0.0;
+
+	/** Set when Session Length is up. From then on the feedback form closing ends the session. */
+	bool bSessionTimeIsUp = false;
+
+	/** Set once Session Length has ended the launch's session. Nothing else is put over the game from then on. */
+	bool bSessionLengthEndedTheSession = false;
+
+	/** The session-ended screen, from then until the game instance shuts down; null with no viewport to draw it in. */
+	TSharedPtr<SWidget> SessionEndedScreen;
+
+	/** The session timer while it is on screen; null when it is not. */
+	TSharedPtr<SWidget> SessionTimerOnScreen;
+
+	/** Watches for Session Timer Hide Key while the timer is on screen. */
+	TSharedPtr<IInputProcessor> SessionTimerHideKeyWatcher;
+
+	/** Set while the player has hidden the timer with Session Timer Hide Key; it lasts until the game is closed and is never saved. */
+	bool bSessionTimerHiddenByThePlayer = false;
+
+	TFunction<double()> TestSessionClock;
 
 	/** Sends finished recordings to Protokite. Built when the first one is ready to go. */
 	TSharedPtr<FProtokitePlaytestRecordingUploads> RecordingUploads;

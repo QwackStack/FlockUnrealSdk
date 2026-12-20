@@ -151,7 +151,8 @@ UE_LOG(LogTemp, Display, TEXT("%s"), *UProtokitePlaytestLibrary::DescribePlaytes
 ```
 
 A player who has answered is not asked again by later launches, so an answer your screen records before this build's playtest
-loads means the plugin's own question never appears.
+loads means the plugin's own question never appears. At a booth, where each launch is another player's, turn on
+**Ask For Playtest Consent On Every Launch** (see [A session with a time limit](#a-session-with-a-time-limit)).
 
 While the question is up the player's input goes to it and the game keeps running, so a game that asks during play
 pauses first if being unable to act would cost the player something. The plugin never pauses for it: your game knows
@@ -252,6 +253,36 @@ playtest build. Every status (`EProtokitePlaytestStatus`):
 In Blueprint, **Protokite Get Playtest Status** answers the same question, and **Protokite Describe Playtest Status** turns it
 into the sentence the log uses. In Blueprint the values read as words (`ProtokiteApiUrlMissing` is *Protokite Api Url
 Missing*).
+
+### A session with a time limit
+
+For an event or a booth where each player gets a turn, set these in *Project Settings → Plugins → Protokite Playtest
+Settings*:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Session Length (Minutes) | 0 | How long a launch's session lasts. 0 is no limit |
+| Show Session Timer | on | Shows the time left over the game while it counts down |
+| Session Timer Position | Top Center | Where the timer sits, a short way in from the edge: Top Left, Top Center, Top Right, Bottom Left, Bottom Center or Bottom Right |
+| Session Timer Size | Medium | Small, Medium (about the size of the feedback form's title) or Large |
+| Session Timer Opacity | 1 | How solid the timer is drawn, from 0.2 to 1 |
+| Session Timer Hide Key | none | A key the player presses to hide and show the timer until the game is closed. Nothing is saved |
+| Ask For Playtest Consent On Every Launch | off | On, the answer kept on the machine is not read when the game starts, so every launch's player is asked, and their answer holds until the game is closed. The **What's collected?** pop-up then says *Asked again every time the game starts.* where it said *Saved on this device for next time.* It changes nothing while Ask The Player For Playtest Consent is off |
+
+With **Session Length** set:
+
+- **The time starts** once this build's playtest is loaded and the player has answered the consent question, whatever the
+  answer. A build that does not ask starts it as soon as the playtest is loaded.
+- **It runs in real time**: a paused or slowed game and a change of level do not stop it. It is up once a launch.
+- **The timer** shows the time left over the game as minutes and seconds (`4:59`, and `75:00` for an hour and a quarter),
+  digits only, light with a thin dark outline, from the moment the time starts until it is up, when it goes as the form
+  opens. It never takes a click or a key and changes neither the cursor nor the pause; a run that draws nothing shows none.
+- **When it is up** the feedback form opens, unless it is already open. A playtest with no published form skips this step.
+- **When the form closes**, sent or not, the session ends as **Protokite End Playtest Session** ends it: the recording is
+  stopped and uploaded, then the end is sent. A session that only opens after the time is up is ended at once.
+- **A session-ended screen** (*Thanks for playing. This session has ended.*) then stays over the game until the game is
+  closed, with the game paused under it wherever it can be paused (pausing does nothing in a multiplayer match). It has
+  nothing to press, and **Feedback Form Key** does nothing while it shows. The next player's turn is the next launch.
 
 ## Video recording
 
@@ -700,4 +731,4 @@ is still yours to ask about.
 | `Recordings/TestVideos/` | Test videos | Deleted for disk room, oldest first |
 | `FeedbackForms/` | Answers that could not be sent | Sent, or refused by the server |
 | `device_id.txt` | This install's device id, when no Steam id is available | Kept, so one install stays one player |
-| `playtest_consent.json` | What the player let this playtest collect | Kept, so they are asked once rather than every launch |
+| `playtest_consent.json` | What the player let this playtest collect | Kept, so they are asked once rather than every launch. Not read while Ask For Playtest Consent On Every Launch is on |
