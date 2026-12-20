@@ -260,7 +260,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestConsentOptionsTest, "Protokit
 
 bool FProtokitePlaytestConsentOptionsTest::RunTest(const FString& Parameters)
 {
-	const TArrayView<const FProtokitePlaytestConsentOption> Offered = SProtokitePlaytestConsentWidget::GetOptions();
+	const TArray<FProtokitePlaytestConsentOption> Offered = SProtokitePlaytestConsentWidget::GetOptions();
 
 	// Yes is everything and Not now is nothing; the two halves on their own stay reachable through Set Playtest Consent.
 	TArray<EProtokitePlaytestConsentChoice> Expected = { EProtokitePlaytestConsentChoice::VideoAndPlayData, EProtokitePlaytestConsentChoice::Nothing };

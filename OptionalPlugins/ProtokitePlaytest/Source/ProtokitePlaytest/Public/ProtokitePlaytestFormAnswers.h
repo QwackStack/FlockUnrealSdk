@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Dom/JsonObject.h"
 #include "ProtokitePlaytestConfig.h"
+#include "ProtokitePlaytestSettings.h"
 #include "ProtokitePlaytestFormAnswers.generated.h"
 
 /** Something wrong with an answer, named so the form can point at the question it belongs to. */
@@ -17,7 +18,7 @@ struct PROTOKITEPLAYTEST_API FProtokitePlaytestFormProblem
 	UPROPERTY(BlueprintReadOnly, Category = "Protokite|Playtest")
 	FString FieldId;
 
-	/** What to tell the player, in their own terms. */
+	/** What to tell the player, in their own terms and in the language Text Language picks. */
 	UPROPERTY(BlueprintReadOnly, Category = "Protokite|Playtest")
 	FString Message;
 };
@@ -97,6 +98,9 @@ struct PROTOKITEPLAYTEST_API FProtokitePlaytestFormAnswers
 	 * anything else, so an answer left over from a form that has since changed is not the player's problem.
 	 */
 	TArray<FProtokitePlaytestFormProblem> FindProblems(const FProtokitePlaytestForm& Form) const;
+
+	/** The same, each problem said in Language rather than in the one Text Language picks: for a form the player switched. */
+	TArray<FProtokitePlaytestFormProblem> FindProblems(const FProtokitePlaytestForm& Form, EProtokitePlaytestTextLanguage Language) const;
 
 	/**
 	 * The answers as the server stores them: a rating as a number, a tickbox as true or false, and everything else as
