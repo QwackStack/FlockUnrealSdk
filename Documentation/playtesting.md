@@ -333,7 +333,8 @@ Settings*:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Session Length (Minutes) | 0 | How long a launch's session lasts. 0 is no limit |
+| Session Length (Minutes) | 0 | How long a launch's session lasts. 0 is no limit, and so is a value that is not a number (an edited config file can hold one) |
+| Start Session Timer Automatically | on | Off, nothing is counted until the game calls **Protokite Start Session Timer** (below) |
 | Show Session Timer | on | Shows the time left over the game while it counts down |
 | Session Timer Position | Top Center | Where the timer sits, a short way in from the edge: Top Left, Top Center, Top Right, Bottom Left, Bottom Center or Bottom Right |
 | Session Timer Size | Medium | Small, Medium (about the size of the feedback form's title) or Large |
@@ -344,7 +345,12 @@ Settings*:
 With **Session Length** set:
 
 - **The time starts** once this build's playtest is loaded and the player has answered the consent question, whatever the
-  answer. A build that does not ask starts it as soon as the playtest is loaded.
+  answer (unless Start Session Timer Automatically is off, below). A build that does not ask starts it as soon as the playtest is loaded.
+- **To start it yourself**, after a tutorial or a menu say, turn **Start Session Timer Automatically** off and call
+  **Protokite Start Session Timer** (`StartSessionTimer` on the subsystem). The time then starts at the call, or, when the
+  player has not answered yet, at the answer: never before it. The call lasts for its launch only. It returns false, with
+  the reason and the fix in a warning, when Session Length is not above 0, or when the time has already started or run out this
+  launch.
 - **It runs in real time**: a paused or slowed game and a change of level do not stop it. It is up once a launch.
 - **The timer** shows the time left over the game as minutes and seconds (`4:59`, and `75:00` for an hour and a quarter),
   digits only, light with a thin dark outline, from the moment the time starts until it is up, when it goes as the form
@@ -701,6 +707,7 @@ Settings**, which needs no playtest and hands back the project's settings.
 | Protokite Get Playtest Consent, Protokite Get Players Consent Answer, Protokite Describe Playtest Consent | What the player let the playtest collect |
 | Protokite Set Playtest Consent, Protokite Ask For Playtest Consent, Protokite Is Consent Question Open | Answering it from your own screens, and asking it again |
 | Protokite Get Playtest Session Id, Protokite Start Playtest Session, Protokite End Playtest Session | The Protokite session |
+| Protokite Start Session Timer | Starts counting Session Length, with Start Session Timer Automatically off |
 | Protokite Record Playtest Event | Records one of your own playtest events |
 | Protokite Is Recording Video, Protokite Start Video Recording, Protokite Stop Video Recording | The recording |
 | Protokite Can Send Playtest Recording, Protokite Stop And Upload Playtest Recording | Sending the recording now |

@@ -116,6 +116,9 @@ static_assert(!UE_VERSION_OLDER_THAN(FLOCK_ENGINE_FLOOR_MAJOR, FLOCK_ENGINE_FLOO
 // UE 5.6. Both have the same SetValue.
 #define FLOCK_ENGINE_PACKAGE_METADATA_IS_A_MEMBER (!UE_VERSION_OLDER_THAN(5, 6, 0))
 
+// From UE 5.8 ForEachObjectWithPackage takes EGetObjectsFlags; its true/false overload is deprecated there.
+#define FLOCK_ENGINE_OBJECT_WALK_TAKES_FLAGS (!UE_VERSION_OLDER_THAN(5, 8, 0))
+
 // From UE 5.5 the engine's allocator (FMalloc) zeroes memory and marks its per-thread caches through members of its own;
 // the relay's allocation test, which stands a counter in for the allocator, passes those on only where they exist.
 #define FLOCK_ENGINE_ALLOCATOR_MARKS_ITS_CACHES (!UE_VERSION_OLDER_THAN(5, 5, 0))

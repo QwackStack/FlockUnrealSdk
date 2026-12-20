@@ -52,7 +52,11 @@ void FFlockGeneratedAssets::MarkEveryAssetIn(UPackage* Package)
 				Assets.Add(Object);
 			}
 			return true;
+#if FLOCK_ENGINE_OBJECT_WALK_TAKES_FLAGS
+		}, EGetObjectsFlags::None);
+#else
 		}, /*bIncludeNestedObjects*/ false);
+#endif
 
 	for (const UObject* Asset : Assets)
 	{
