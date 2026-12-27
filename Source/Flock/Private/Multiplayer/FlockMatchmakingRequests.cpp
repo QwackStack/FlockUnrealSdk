@@ -30,20 +30,8 @@ FFlockRequestHandle FFlockMatchmakingRequests::SendAs(int32 SignInNumber, const 
 		MoveTemp(OnComplete), Context, /*bIdempotent*/ true, MaxRetriesOverride, /*bAllowAuthRetry*/ true, MoveTemp(IsExpectedFailure));
 }
 
-FFlockRequestHandle FFlockMatchmakingRequests::Create(int32 SignInNumber, const FString& QueueId, const FString& PartyId,
-	const FFlockCommandData& Attributes, FOnTicketsMade OnComplete)
+FFlockRequestHandle FFlockMatchmakingRequests::Create(int32 SignInNumber, const TSharedRef<FJsonObject>& Body, FOnTicketsMade OnComplete)
 {
-	// What is not given is left out: no party is a search alone, and no attributes sends none.
-	const TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
-	Body->SetStringField(TEXT("queue_id"), QueueId);
-	if (!PartyId.IsEmpty())
-	{
-		Body->SetStringField(TEXT("party_id"), PartyId);
-	}
-	if (!Attributes.IsEmpty())
-	{
-		Body->SetObjectField(TEXT("attributes"), Attributes.ToJsonObject());
-	}
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const FString RequestUrl = Url(FlockEndpoints::MatchmakingTicket);
 	const FString Json = ToJson(Body);

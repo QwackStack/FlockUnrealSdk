@@ -1625,6 +1625,17 @@ bool FFlockNotificationCancelAllTransientTest::RunTest(const FString& Parameters
 	TestEqual(TEXT("the entry is still tracked, so a later call can retry it"),
 		F.Provider->GetPendingSchedules().Num(), 1);
 
+	// Nor is a refused API key: the server never looked at the schedule.
+	F.RouteCancel(TEXT("sch-1"), FFlockFakeTransport::Status(401, TEXT("{\"detail\":{\"code\":\"game.invalid_api_key\",\"message\":\"Invalid API Key\"}}")));
+	bool bAnswered = false;
+	F.Provider->CancelAllScheduled([&](TFlockResult<int32> Result)
+	{
+		bAnswered = true;
+		TestEqual(TEXT("a wrong API key stops the batch and is returned"), Result.Error.Code, FString(TEXT("game.invalid_api_key")));
+	});
+	TestTrue(TEXT("answered"), bAnswered);
+	TestEqual(TEXT("a wrong API key leaves the entry tracked"), F.Provider->GetPendingSchedules().Num(), 1);
+
 	Cleanup(F.Dir);
 	return true;
 }

@@ -100,7 +100,9 @@ private:
 
 	/** Makes the call's ticket: the queue by name, then the ticket, then the search. */
 	FFlockRequestHandle Start(int32 SignInNumber, const FString& PlayerId, UFlockParty* Party, const FString& QueueName,
-		const FFlockMatchmakingOptions& Options, FFlockOnMatchmakingResult OnComplete);
+		const TSharedRef<FJsonObject>& Body, FFlockOnMatchmakingResult OnComplete);
+	/** What the options set, as the server names it, or null with the refusal of a value the server would refuse. */
+	static TSharedPtr<FJsonObject> BodyOf(const FFlockMatchmakingOptions& Options, const UFlockParty* Party, FFlockError& OutError);
 	/** Finds the queue's id by its name, then makes the ticket. */
 	void LookUpQueue(const TSharedRef<FStart>& Starting);
 	void MakeTicket(const TSharedRef<FStart>& Starting, const FString& QueueId, bool bSecondTry);

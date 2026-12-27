@@ -102,6 +102,27 @@ bool FFlockErrorComposedMessageTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockErrorFailedSendActionTest, "Flock.Http.Error.AWrongApiKeySpendsNoSendAttempt",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockErrorFailedSendActionTest::RunTest(const FString& Parameters)
+{
+	const auto ActionFor = [](EFlockErrorType Type, int32 Status, const TCHAR* Code)
+	{
+		return DecideFailedSendAction(FFlockError::Make(Type, TEXT("Refused"), Status, FString(), Code));
+	};
+	TestTrue(TEXT("an invalid key: kept, no attempt spent"),
+		ActionFor(EFlockErrorType::Auth, 401, TEXT("game.invalid_api_key")) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
+	TestTrue(TEXT("a missing key: kept, no attempt spent"),
+		ActionFor(EFlockErrorType::Auth, 401, TEXT("game.missing_api_key")) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
+	// Controls: any other 401 spends one, and a game code of another status is judged by its status.
+	TestTrue(TEXT("a 401 about the player: kept, one attempt spent"),
+		ActionFor(EFlockErrorType::Auth, 401, TEXT("player.expired_token")) == EFlockFailedSendAction::RetryCountingAttempt);
+	TestTrue(TEXT("a 404 game code: discarded"),
+		ActionFor(EFlockErrorType::Network, 404, TEXT("game.game_not_found")) == EFlockFailedSendAction::Discard);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockErrorHintStampedTest, "Flock.Http.Error.HintStamped",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

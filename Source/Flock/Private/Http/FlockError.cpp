@@ -91,6 +91,11 @@ bool FFlockError::IsAlreadyRegistered() const
 	}
 }
 
+bool FFlockError::IsAboutTheGamesApiKey() const
+{
+	return StatusCode == 401 && Code.StartsWith(TEXT("game."), ESearchCase::CaseSensitive);
+}
+
 bool FFlockError::IsPermanentStatus(int32 InStatusCode)
 {
 	if (InStatusCode == 408 || InStatusCode == 429)

@@ -23,12 +23,11 @@ public:
 		const TSharedRef<IFlockLogger>& InLogger, const TSharedRef<FFlockAuthSession>& InSession, const FString& InVersionedApiUrl);
 
 	/**
-	 * Makes the search: one ticket per player in it (the party's members, or the player alone). An empty PartyId searches alone;
-	 * empty Attributes send none. Retried: a retry after a lost answer is refused as already queued, which the owner answers as
+	 * Makes the search: one ticket per player in it (the party's members, or the player alone). Body is
+	 * the request's, whole. Retried: a retry after a lost answer is refused as already queued, which the owner answers as
 	 * a search left behind, so that refusal is not logged as a failure.
 	 */
-	FFlockRequestHandle Create(int32 SignInNumber, const FString& QueueId, const FString& PartyId, const FFlockCommandData& Attributes,
-		FOnTicketsMade OnComplete);
+	FFlockRequestHandle Create(int32 SignInNumber, const TSharedRef<FJsonObject>& Body, FOnTicketsMade OnComplete);
 
 	/** The ticket, with its match once there is one. */
 	FFlockRequestHandle Read(int32 SignInNumber, const FString& TicketId, FOnTicket OnComplete);

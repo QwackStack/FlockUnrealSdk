@@ -141,6 +141,12 @@ struct FLOCK_API FFlockError
 	 */
 	bool IsAlreadyRegistered() const;
 
+	/**
+	 * True for a 401 about the game's API key (a `game.` code). The server checks the key before it reads the player's token
+	 * or the request, so it says nothing about either.
+	 */
+	bool IsAboutTheGamesApiKey() const;
+
 	/** Permanent 4xx is an authoritative server answer; 408/429 are 4xx but transient by spec. */
 	static bool IsPermanentStatus(int32 InStatusCode);
 
@@ -175,7 +181,7 @@ enum class EFlockFailedSendAction : uint8
 	Discard,
 	/** The server answered without accepting or refusing it: it stays, and spends one attempt of its budget. */
 	RetryCountingAttempt,
-	/** Nothing answered — offline, a timeout, a cancellation: it stays, and nothing about the write was learned. */
+	/** Nothing answered (offline, a timeout, a cancellation), or the API key was refused: it stays, and nothing about the write was learned. */
 	RetryWithoutCountingAttempt,
 };
 
@@ -190,5 +196,5 @@ inline EFlockFailedSendAction DecideFailedSendAction(const FFlockError& Error)
 	{
 		return EFlockFailedSendAction::Discard;
 	}
-	return Error.StatusCode != 0 ? EFlockFailedSendAction::RetryCountingAttempt : EFlockFailedSendAction::RetryWithoutCountingAttempt;
+	return Error.StatusCode != 0 && !Error.IsAboutTheGamesApiKey() ? EFlockFailedSendAction::RetryCountingAttempt : EFlockFailedSendAction::RetryWithoutCountingAttempt;
 }

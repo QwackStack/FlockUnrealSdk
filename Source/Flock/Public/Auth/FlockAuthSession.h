@@ -10,6 +10,7 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 
 class FFlockHttpClient;
+struct FFlockError;
 class UFlockEvents;
 
 /**
@@ -129,10 +130,16 @@ public:
 	// ── Refresh ──
 
 	/**
+	 * True when a refusal is about the player's sign-in: not a 403 ("not allowed"), nor a 401 about the game's API key.
+	 * No other failure is answered with a refresh, or ends a sign-in.
+	 */
+	static bool IsAboutThePlayersSignIn(const FFlockError& Error);
+
+	/**
 	 * Refreshes the access token with the stored refresh token (single POST, single-flight per sign-in).
-	 * Completes false without network when there is no refresh token. On a server rejection the
-	 * session is cleared and OnAuthExpired raised; on a transport failure tokens are kept so a
-	 * flaky network doesn't sign the player out.
+	 * Completes false without network when there is no refresh token. When the server refuses
+	 * the refresh token the session is cleared and OnAuthExpired raised; on any other failure (no network, a wrong API
+	 * key) the tokens are kept.
 	 */
 	void RefreshAccessToken(TFunction<void(bool)> OnComplete) { RefreshAccessToken(SignInNumber, MoveTemp(OnComplete)); }
 

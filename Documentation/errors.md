@@ -149,7 +149,8 @@ retries Auth, Validation, Serialization, Cancelled or Store. What is left for yo
 | A money call that failed (a purchase, a store redemption, a web checkout, a consume, a funds grant) | It may have been done anyway | Check `bOutcomeUnknown`: when it is set, follow [After a money call whose outcome is unknown](#after-a-money-call-whose-outcome-is-unknown) |
 | A 5xx naming a setting someone has to fix | The game's payment keys the server cannot read (`PaymentProviderCredentialsUnreadable`), or a Flock server with no address for a payment provider to confirm a payment (`ShopRealCurrencySettlementUnavailable`) | Fix the setting: it is never retried, and it stays the same until the setting is fixed |
 
-**An Auth failure is not always a lost session.** The SDK refreshes only a 401, so a 403 reaches you as it
+**An Auth failure is not always a lost session.** The SDK refreshes only a 401, and not one about the game's API key
+(`GameInvalidApiKey`, `GameMissingApiKey`: fix the key, the player stays signed in), so a 403 reaches you as it
 came:
 
 - A 403 carrying `MatchmakingNotPartyLeader`, `MatchmakingPlayerNotEligible`, `MultiplayerNotHost` or

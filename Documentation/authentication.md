@@ -3,7 +3,8 @@
 Sign players in with email, device id, Google, Apple, Steam, Facebook, or Discord. Tokens are stored
 encrypted between launches and the session is restored automatically on startup; expired access tokens
 refresh silently, including a one-shot retry for an authenticated call that raced the expiry. Only a 401 is
-refreshed: a 403 means the player is not allowed to do that, and a new token would not change it.
+refreshed: a 403 means the player is not allowed to do that, and a new token would not change it. Nor is a 401 about the
+game's API key (`game.invalid_api_key`, `game.missing_api_key`): fix the key, and the player stays signed in.
 
 ## Providers at a glance
 
@@ -347,7 +348,7 @@ void AMyActor::BeginPlay()
 }
 ```
 
-`UFlockEvents` comes from `#include "FlockEvents.h"`. `On Auth Expired` means a refresh failed and the
+`UFlockEvents` comes from `#include "FlockEvents.h"`. `On Auth Expired` means the server refused the refresh token and the
 player must sign in again: send them to your sign-in screen. In Blueprint, the same check is
 `Flock Is Restoring Session` → Branch, then either bind `On Session Restored` or read
 `Flock Is Authenticated`; `Flock Restore Session` runs a restore yourself, with **On Restored** and
