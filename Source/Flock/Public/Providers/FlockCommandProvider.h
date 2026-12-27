@@ -29,7 +29,7 @@ class FFlockPlayerProvider;
  * player scoping is the point — one player's queued writes must never replay under another's auth, so the
  * queue reloads whenever the signed-in player changes. Flushes are single-flight (a manual flush and an
  * automatic one can't both drain the queue and double-post) and stop at the first transient failure,
- * keeping the rest queued. A permanent 4xx will never succeed, so that entry is dropped — and the
+ * keeping the rest queued. A permanent 4xx will never succeed (FFlockError::IsPermanentFailure), so that entry is dropped — and the
  * optimistic row it wrote is evicted, since the server never accepted it.
  *
  * Auto-flush triggers mirror the queue's own lifecycle: returning to the foreground, connectivity coming
@@ -118,7 +118,8 @@ public:
 	/**
 	 * Replay attempts a single queued write gets before it is dropped as undeliverable.
 	 *
-	 * **Only a completed exchange counts.** A failure that never reached the server — Connection, Timeout,
+	 * **Only a completed exchange counts**, and not one refused for the API key or the game version, which are
+	 * checked before the write is read. A failure that never reached the server — Connection, Timeout,
 	 * Cancelled, all of which carry `StatusCode` 0 — does not spend budget, and that gate is what makes this
 	 * number safe. Without it a real outage burns the budget on its own: a flush fires on the rising edge of
 	 * reachability, the HTTP client's offline latch self-expires every 30 seconds, so a game left open with

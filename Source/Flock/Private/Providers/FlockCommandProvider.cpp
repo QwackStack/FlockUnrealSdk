@@ -387,7 +387,7 @@ void FFlockCommandProvider::FlushNext(const TSharedRef<int32>& Delivered, TFunct
 			// a plane generates an attempt every half-minute, and a budget that counted those would discard
 			// their change after about half an hour of no network at all. The backstop is for verdicts the
 			// classifier may have got wrong, and a verdict requires a server to have answered. A refused API key
-			// is no verdict either: the server checks it before it reads the write.
+			// or game version is no verdict either: the server checks both before it reads the write.
 			const EFlockFailedSendAction Action = DecideFailedSendAction(Result.Error);
 			const bool bServerAnswered = Action != EFlockFailedSendAction::RetryWithoutCountingAttempt;
 			const int32 Attempts = bServerAnswered ? ++Self->PendingWrites[0].Attempts : Self->PendingWrites[0].Attempts;

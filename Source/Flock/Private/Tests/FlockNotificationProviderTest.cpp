@@ -1636,6 +1636,32 @@ bool FFlockNotificationCancelAllTransientTest::RunTest(const FString& Parameters
 	TestTrue(TEXT("answered"), bAnswered);
 	TestEqual(TEXT("a wrong API key leaves the entry tracked"), F.Provider->GetPendingSchedules().Num(), 1);
 
+	// Nor is another game's version.
+	F.RouteCancel(TEXT("sch-1"), FFlockFakeTransport::Coded(404, TEXT("game_version.game_version_not_found")));
+	bAnswered = false;
+	F.Provider->CancelAllScheduled([&](TFlockResult<int32> Result)
+	{
+		bAnswered = true;
+		TestEqual(TEXT("another game's version stops the batch and is returned"), Result.Error.Code, FString(TEXT("game_version.game_version_not_found")));
+	});
+	TestTrue(TEXT("answered again"), bAnswered);
+	TestEqual(TEXT("another game's version leaves the entry tracked"), F.Provider->GetPendingSchedules().Num(), 1);
+
+	// The list is refused first; with nothing tracked by this install, an empty walk would read as "all cancelled".
+	F.SignIn(TEXT("player-b"));
+	const TPair<int32, FString> Refusals[] = { { 404, TEXT("game_version.game_version_not_found") }, { 401, TEXT("game.invalid_api_key") } };
+	for (const TPair<int32, FString>& Refusal : Refusals)
+	{
+		F.RouteScheduleListFailure(FFlockFakeTransport::Coded(Refusal.Key, Refusal.Value));
+		bAnswered = false;
+		F.Provider->CancelAllScheduled([&](TFlockResult<int32> Result)
+		{
+			bAnswered = true;
+			TestEqual(TEXT("a refused list is returned"), Result.Error.Code, Refusal.Value);
+		});
+		TestTrue(TEXT("answered for the list"), bAnswered);
+	}
+
 	Cleanup(F.Dir);
 	return true;
 }

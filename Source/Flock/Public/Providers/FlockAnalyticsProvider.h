@@ -210,13 +210,13 @@ public:
 
 	/**
 	 * Answered failed sends a spooled entry survives before it is dropped. Unanswered ones — offline, a timeout —
-	 * do not count: a flush fires every interval, so counting those would discard data after minutes offline.
+	 * do not count, nor does a refusal of the API key or the game version: a flush fires every interval, so counting those would discard data after minutes offline.
 	 */
 	static constexpr int32 MaxFailedSends = 50;
 
 	/**
 	 * The longest the periodic flush waits after failures the server answered. Each one spends an attempt from every
-	 * entry it carried, so at a fixed interval an outage of minutes would spend a whole budget. Doubling the wait up
+	 * entry it carried (a refused API key or game version spends none), so at a fixed interval an outage of minutes would spend a whole budget. Doubling the wait up
 	 * to this makes the same budget last hours, while an entry the server keeps failing on is still dropped in the end.
 	 */
 	static constexpr float MaxFlushWaitSeconds = 900.f;

@@ -5,7 +5,23 @@ All notable changes to this plugin will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## [1.58.0] - Unreleased
+## [1.58.1] - Unreleased
+
+Saves and events waiting on the device survive a build with another game's version.
+
+### Fixed
+
+- **Saves and events waiting on the device were dropped by a build with another game's version.** When the Game Version ID
+  belongs to another game than the API key, the server refuses every request with `game_version.game_version_not_found`, and the
+  SDK took that as a refusal of what was sent. Queued player data writes, analytics events, logs and session ends now stay on the
+  device and are sent once the build has the right version: such a refusal spends none of the 50 tries a queued write, event or log has.
+- **Cancel All Scheduled** no longer takes that same refusal for "already cancelled": it fails with it, and the
+  notifications this install scheduled stay listed.
+- **Cancel All Scheduled** now also fails when the server refuses the API key. With nothing scheduled by this install, it
+  answered success with 0 cancelled.
+- The fix given for `GameVersionGameVersionNotFound` now also names a version of another game than the API key.
+
+## [1.58.0] - 2026-12-27
 
 Matching by region and skill, and a wrong API key no longer signs players out.
 

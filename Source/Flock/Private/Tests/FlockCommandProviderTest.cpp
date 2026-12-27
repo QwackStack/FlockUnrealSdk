@@ -741,6 +741,16 @@ bool FFlockCommandOfflineNoBudgetTest::RunTest(const FString& Parameters)
 	}
 	TestEqual(TEXT("a wrong API key never discards the write"), Fx.Commands->GetPendingWriteCount(), 1);
 
+	// Nor does another game's version, checked in the same place.
+	const FFlockHttpResponse WrongVersion = FFlockFakeTransport::Coded(404, TEXT("game_version.game_version_not_found"));
+	Fx.Fake->On(TEXT("game_command/update_player_data_key"), WrongVersion);
+	Fx.Fake->On(TEXT("game_command/update_player_data"), WrongVersion);
+	for (int32 Flush = 0; Flush < FFlockCommandProvider::MaxReplayAttempts * 2; ++Flush)
+	{
+		Fx.Commands->FlushPendingWrites(nullptr);
+	}
+	TestEqual(TEXT("another game's version never discards the write"), Fx.Commands->GetPendingWriteCount(), 1);
+
 	// And it still delivers the moment the network is honest again.
 	Fx.Fake->On(TEXT("game_command/update_player_data"),
 		FFlockFakeTransport::Ok(PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 250)));

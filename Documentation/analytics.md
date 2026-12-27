@@ -78,8 +78,8 @@ and properties.
 - **The player's session is attached** when one is open, even if the server has not answered the session
   start yet: its id is filled in when the event is sent.
 - **An event the server refuses is dropped**, and the flush that met the refusal reports it — the rest of
-  the queue is still delivered. An event the server merely could not take yet (an outage, a rate limit)
-  stays queued.
+  the queue is still delivered. An event the server merely could not take yet (an outage, a rate limit, or a
+  refusal of the build's API key or game version) stays queued.
 
 ## Tracking plan events
 
@@ -294,6 +294,9 @@ A flush with nothing queued, one already running, or nobody signed in succeeds w
 - **A send the server answered without accepting counts against the entries it carried.** A gameplay event
   or log entry is dropped after 50 of those. After each one the interval flush waits twice as long, up to 15
   minutes, so a server outage uses up hours of retries rather than minutes.
+- **A refusal of the build's API key, or of a game version that belongs to another game, counts against
+  nothing**: it says nothing about the entries. They are sent once the build has the right version, or once the server
+  takes the same API key again: a build with a new key keeps its own entries and never sends the old key's.
 - **An entry the server refuses outright is dropped.** When the server refuses a whole batch because of
   what is in it, the entries are sent one at a time, so only the entry it refused is lost.
 

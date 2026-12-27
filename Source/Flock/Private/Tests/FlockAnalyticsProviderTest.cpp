@@ -970,6 +970,39 @@ bool FFlockAnalyticsSessionEndSurvivesAuthTest::RunTest(const FString& Parameter
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsGameVersionNotFoundTest, "Flock.Analytics.Provider.AGameVersionTheServerCannotFindDropsNothing",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsGameVersionNotFoundTest::RunTest(const FString& Parameters)
+{
+	FFixture Fix;
+	Fix.Provider->Initialize();
+	Fix.Provider->StartSession(TEXT("p-1"));
+	const FFlockHttpResponse NoSuchVersion = FFlockFakeTransport::Coded(404, TEXT("game_version.game_version_not_found"));
+	Fix.Fake->On(TEXT("analytics/events"), NoSuchVersion);
+	Fix.OnClose(TEXT("srv-1"), NoSuchVersion);
+	Fix.Fake->On(TEXT("log_event"), NoSuchVersion);
+
+	Fix.Provider->TrackEvent(TEXT("kept"));
+	Fix.Provider->LogEvent(TEXT("kept"));
+	const int32 Events = Fix.Provider->GetPendingAnalyticsEventCount();
+	Fix.Provider->EndSession(EFlockSessionEndReason::Logout);
+	Fix.Provider->Flush();
+	TestTrue(TEXT("the events are kept"), Events > 0 && Fix.Provider->GetPendingAnalyticsEventCount() >= Events);
+	TestEqual(TEXT("the log entry is kept"), Fix.Cache->PendingCount(), 1);
+	TestEqual(TEXT("the session end is kept"), Fix.EndCache->PendingCount(), 1);
+
+	// Counted by the interval flush as an answer, so it waits longer each time rather than sending every interval for good.
+	Fix.Provider->TickForTesting(FFlockAnalyticsProvider::MaxFlushWaitSeconds);
+	TestTrue(TEXT("the interval flush waits longer"), Fix.Provider->GetFlushWaitSecondsForTesting() > 0.f);
+
+	// Control: a 404 about the session itself drops its end.
+	Fix.OnClose(TEXT("srv-1"), FFlockFakeTransport::Coded(404, TEXT("analytics.session_not_found")));
+	Fix.Provider->Flush();
+	TestEqual(TEXT("an end for a session the server does not have goes"), Fix.EndCache->PendingCount(), 0);
+	return true;
+}
+
 /**
  * Signed out, the drain does not run at all. Every session route needs a bearer, so attempting one
  * is guaranteed-wasted traffic — and on the flush interval it produced a 401 error line every few
