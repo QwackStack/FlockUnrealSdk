@@ -118,6 +118,9 @@ bool FFlockErrorFailedSendActionTest::RunTest(const FString& Parameters)
 	// Controls: any other 401 spends one, and a game code of another status is judged by its status.
 	TestTrue(TEXT("a 401 about the player: kept, one attempt spent"),
 		ActionFor(EFlockErrorType::Auth, 401, TEXT("player.expired_token")) == EFlockFailedSendAction::RetryCountingAttempt);
+	// Refused before the server reads the entry.
+	TestTrue(TEXT("another game's version: kept, no attempt spent"),
+		ActionFor(EFlockErrorType::Network, 404, TEXT("game_version.game_version_not_found")) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
 	TestTrue(TEXT("a 404 game code: discarded"),
 		ActionFor(EFlockErrorType::Network, 404, TEXT("game.game_not_found")) == EFlockFailedSendAction::Discard);
 	return true;

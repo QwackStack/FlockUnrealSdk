@@ -189,7 +189,8 @@ public:
 	 * or on another device — the case that used to strand them permanently, since a scheduled notification
 	 * still fires server-side with its id as the only handle. The local list is the fallback and is used
 	 * only when that read fails; the two are never merged, because the server's answer is authoritative
-	 * and a local entry it does not list is one it no longer considers pending.
+	 * and a local entry it does not list is one it no longer considers pending. A refused API key,
+	 * or a game version of another game, fails the call instead, since it refuses every cancel too.
 	 *
 	 * Entries the server no longer recognises (delivered, already cancelled, unknown) are **dropped rather
 	 * than failing the batch** — they are not pending either way. A transient failure stops the run and
@@ -365,9 +366,10 @@ private:
 	 *
 	 * A fallback, never a merge. The server is authoritative about what is still pending, so an id it does
 	 * not return is one it will not fire — cancelling it anyway spends a request to be told 404. The local
-	 * list only earns a say when the server could not be reached at all.
+	 * list only earns a say when the read failed, and not when it failed for the API key or another game's
+	 * version: that refusal is handed on.
 	 */
-	void ResolveCancellableScheduleIds(TFunction<void(TArray<FString>)> Continue);
+	void ResolveCancellableScheduleIds(TFunction<void(TFlockResult<TArray<FString>>)> Continue);
 
 	/**
 	 * True when DeliverAt is in the past. An **unparseable** timestamp answers false, so the entry is kept:

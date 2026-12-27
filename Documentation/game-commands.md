@@ -135,13 +135,17 @@ Sdk->GetCommandProvider()->FlushPendingWrites([](TFlockResult<int32> Delivered) 
   not which number came back. A permanent 4xx from the server is an answer, so that write is dropped and
   its optimistic value rolled back rather than blocking everything behind it. Everything else keeps the
   whole queue for the next attempt: a temporary failure, an expired session (401 clears when you sign back
-  in), a response the SDK cannot parse — a captive-portal login page answering a write with an HTML `200`
-  means the server never saw it, and throwing the change away on that would lose work the player did — and
+  in), a Game Version ID of another game than the API key's (`GameVersionGameVersionNotFound`: it says nothing
+  about the write, which is sent once the build has the right version), a response the SDK cannot parse — a
+  captive-portal login page answering a write with an HTML `200` means the server never saw it, and throwing
+  the change away on that would lose work the player did — and
   a **403 with no error code in it**, which is a proxy or network gateway rather than the backend refusing
   the write.
 - **A write that never becomes deliverable is dropped after 50 replay attempts.** This is a backstop, not a
-  retry budget: a real outage should keep the player's writes, and a flush only happens on sign-in, on
-  returning to the foreground, and on reconnect, so 50 of them span a long time. It exists so that no
+  retry budget: an attempt the server never answered, or refused for the API key or the game version, is not
+  counted, so being offline never costs the player's writes. One it answered with a server error is. A flush
+  happens on sign-in, on returning to the foreground, on reconnect, and with every save made while others
+  wait, so a game that saves often reaches 50 sooner. It exists so that no
   failure the SDK cannot classify is able to hold the queue — and every write behind it — indefinitely. The
   count is persisted with the entry, so it spans relaunches the way the queue itself does.
 

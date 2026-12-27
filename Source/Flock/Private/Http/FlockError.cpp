@@ -146,5 +146,6 @@ bool FFlockError::IsPermanentFailure(const FFlockError& Error)
 		return Error.StatusCode == 403 && !Error.Code.IsEmpty();
 	}
 
-	return IsPermanentStatus(Error.StatusCode);
+	// Another game's version than the API key's: refused before the server reads what was sent, so it says nothing about that.
+	return Error.ErrorCode != EFlockErrorCode::GameVersionGameVersionNotFound && IsPermanentStatus(Error.StatusCode);
 }

@@ -208,8 +208,8 @@ It needs a network, and it needs a signed-in player.
 
 `CancelAllScheduled` cancels **what the server lists**, so it also clears reminders this install never
 created. It drops entries the server no longer recognises — delivered, already cancelled, or unknown —
-instead of failing the whole batch, since they are not pending either way. A transient failure stops the
-run and reports the error, leaving the remaining entries tracked so a later call can retry them.
+instead of failing the whole batch, since they are not pending either way. A transient failure, a
+refused API key or another game's Game Version ID in the build stops the run and reports the error, leaving the remaining entries tracked so a later call can retry them.
 
 ### The offline fallback
 
@@ -232,7 +232,8 @@ Prefer `GetScheduled`. What this one costs:
 - The list is **per player** and survives sign-out, so a second player on a shared device neither sees nor
   can cancel the first player's reminders — and signing back in does not lose them.
 
-`CancelAllScheduled` falls back to this list, and only when the server read fails. The two are never
+`CancelAllScheduled` falls back to this list, and only when the server read fails; when it fails because the
+API key is refused or the Game Version ID belongs to another game, the call fails with that instead, as every cancel would. The two are never
 merged: an id the server does not report is one it no longer considers pending.
 
 In Blueprint: **Flock Cancel All Scheduled Notifications** and **Flock Get Pending Schedules**. Reach for

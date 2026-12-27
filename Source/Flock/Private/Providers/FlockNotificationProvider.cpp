@@ -892,7 +892,7 @@ TArray<FFlockPendingSchedule> FFlockNotificationProvider::GetPendingSchedules() 
 	return LoadPendingSchedules(Session->GetPlayerId());
 }
 
-void FFlockNotificationProvider::ResolveCancellableScheduleIds(TFunction<void(TArray<FString>)> Continue)
+void FFlockNotificationProvider::ResolveCancellableScheduleIds(TFunction<void(TFlockResult<TArray<FString>>)> Continue)
 {
 	TWeakPtr<FFlockNotificationProvider> WeakSelf = AsShared();
 
@@ -922,7 +922,14 @@ void FFlockNotificationProvider::ResolveCancellableScheduleIds(TFunction<void(TA
 					Ids.Add(Entry.Id);
 				}
 			}
-			Continue(MoveTemp(Ids));
+			Continue(TFlockResult<TArray<FString>>::Ok(MoveTemp(Ids)));
+			return;
+		}
+
+		// A refused API key or another game's version refuses every cancel too, so it is handed back.
+		if (Result.Error.IsAboutTheGamesApiKey() || Result.Error.ErrorCode == EFlockErrorCode::GameVersionGameVersionNotFound)
+		{
+			Continue(TFlockResult<TArray<FString>>::Fail(Result.Error));
 			return;
 		}
 
@@ -938,7 +945,7 @@ void FFlockNotificationProvider::ResolveCancellableScheduleIds(TFunction<void(TA
 				Ids.Add(Entry.Id);
 			}
 		}
-		Continue(MoveTemp(Ids));
+		Continue(TFlockResult<TArray<FString>>::Ok(MoveTemp(Ids)));
 	});
 }
 
@@ -954,7 +961,7 @@ void FFlockNotificationProvider::CancelAllScheduled(TFunction<void(TFlockResult<
 	const int32 CancelSignIn = Session->GetSignInNumber();
 	const FString ForPlayer = Session->GetPlayerId();
 
-	ResolveCancellableScheduleIds([WeakSelf, CancelSignIn, ForPlayer, OnComplete](TArray<FString> Resolved)
+	ResolveCancellableScheduleIds([WeakSelf, CancelSignIn, ForPlayer, OnComplete](TFlockResult<TArray<FString>> Resolved)
 	{
 		const TSharedPtr<FFlockNotificationProvider> Self = WeakSelf.Pin();
 		if (!Self.IsValid())
@@ -962,10 +969,19 @@ void FFlockNotificationProvider::CancelAllScheduled(TFunction<void(TFlockResult<
 			return;
 		}
 
+		if (!Resolved.bSuccess)
+		{
+			if (OnComplete)
+			{
+				OnComplete(TFlockResult<int32>::Fail(Resolved.Error));
+			}
+			return;
+		}
+
 		// The ids are snapshotted up front: every cancel rewrites the stored list, so walking the live list
 		// while mutating it would skip entries. An empty list ends the walk at once with zero cancelled, a success
 		// (the caller asked for an end state and it already holds), after the sign-in check every step makes.
-		TSharedRef<TArray<FString>> Ids = MakeShared<TArray<FString>>(MoveTemp(Resolved));
+		TSharedRef<TArray<FString>> Ids = MakeShared<TArray<FString>>(MoveTemp(Resolved.Value));
 		Self->CancelAllStep(CancelSignIn, ForPlayer, Ids, 0, MakeShared<int32>(0), OnComplete);
 	});
 }
@@ -1017,7 +1033,7 @@ void FFlockNotificationProvider::CancelAllStep(int32 SignInNumber, const FString
 		}
 		else
 		{
-			// Transient, or a 401 (the sign-in or the API key): stop here and surface it. The remaining entries stay tracked, so a later call
+			// Transient, a 401 (the sign-in or the API key) or another game's version: stop here and surface it. The remaining entries stay tracked, so a later call
 			// picks up where this one left off instead of losing them.
 			if (OnComplete)
 			{

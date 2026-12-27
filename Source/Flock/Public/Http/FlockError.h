@@ -169,6 +169,8 @@ struct FLOCK_API FFlockError
 	 *    applied the write, so it stays queued and an attempt cap bounds the stall.
 	 *  - **Only a backend-coded 403 is authoritative.** A 401 clears on the next sign-in; a bare 403 is a proxy
 	 *    or WAF, not this backend refusing the write.
+	 *  - **A game version of another game than the API key's is not permanent.** The server refuses it before it
+	 *    reads the write, which goes through once the build has the right version.
 	 *  - **Everything else is decided by status**, where a permanent 4xx really is the server's answer.
 	 */
 	static bool IsPermanentFailure(const FFlockError& Error);
@@ -181,7 +183,7 @@ enum class EFlockFailedSendAction : uint8
 	Discard,
 	/** The server answered without accepting or refusing it: it stays, and spends one attempt of its budget. */
 	RetryCountingAttempt,
-	/** Nothing answered (offline, a timeout, a cancellation), or the API key was refused: it stays, and nothing about the write was learned. */
+	/** Nothing answered (offline, a timeout, a cancellation), or the API key or game version was refused: it stays, and nothing about the write was learned. */
 	RetryWithoutCountingAttempt,
 };
 
@@ -196,5 +198,6 @@ inline EFlockFailedSendAction DecideFailedSendAction(const FFlockError& Error)
 	{
 		return EFlockFailedSendAction::Discard;
 	}
-	return Error.StatusCode != 0 && !Error.IsAboutTheGamesApiKey() ? EFlockFailedSendAction::RetryCountingAttempt : EFlockFailedSendAction::RetryWithoutCountingAttempt;
+	const bool bAboutTheBuild = Error.IsAboutTheGamesApiKey() || Error.ErrorCode == EFlockErrorCode::GameVersionGameVersionNotFound;
+	return Error.StatusCode != 0 && !bAboutTheBuild ? EFlockFailedSendAction::RetryCountingAttempt : EFlockFailedSendAction::RetryWithoutCountingAttempt;
 }

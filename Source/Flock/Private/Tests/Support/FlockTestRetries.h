@@ -17,7 +17,8 @@ namespace FlockTestRetries
 	 */
 	inline void Pump()
 	{
-		for (int32 Index = 0; Index < 8; ++Index)
+		// Three retries at their longest take 10 ticks: waits of 1, 2 and 4 s, up to 25% more, each ending on a whole second.
+		for (int32 Index = 0; Index < 12; ++Index)
 		{
 			FTSTicker::GetCoreTicker().Tick(1.f);
 		}

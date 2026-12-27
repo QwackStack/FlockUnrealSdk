@@ -34,7 +34,7 @@ namespace
 }
 
 const FString UFlockSubsystem::ApiVersion = TEXT("v1");
-const FString UFlockSubsystem::SdkVersion = TEXT("1.58.0");
+const FString UFlockSubsystem::SdkVersion = TEXT("1.58.1");
 
 UFlockSubsystem* UFlockSubsystem::Get(const UObject* WorldContextObject)
 {

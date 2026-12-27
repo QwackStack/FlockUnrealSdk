@@ -92,7 +92,7 @@ namespace
 
 			// Game version — always an edit-time bake, never a runtime argument.
 			{ EFlockErrorCode::GameVersionGameVersionByNameNotFound, FString(TEXT("No game version by that name. ")) + ResolveGameVersion },
-			{ EFlockErrorCode::GameVersionGameVersionNotFound, FString(TEXT("That game version id does not exist. ")) + ResolveGameVersion },
+			{ EFlockErrorCode::GameVersionGameVersionNotFound, FString(TEXT("That game version id does not exist, or belongs to another game than the API key. Check the API key, then: ")) + ResolveGameVersion },
 
 			// Notifications — the template catalog is the family's only coded failure.
 			{ EFlockErrorCode::NotificationTemplateNotFound, FString(TEXT("No notification template by that name, or it is not active. ")) + AuthorInDashboard },

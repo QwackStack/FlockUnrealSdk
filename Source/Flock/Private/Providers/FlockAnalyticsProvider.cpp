@@ -1330,14 +1330,16 @@ void FFlockAnalyticsProvider::GiveServerIdToEnd(const FString& SessionId, const 
 bool FFlockAnalyticsProvider::IsFinalEndFailure(const FFlockError& Error)
 {
 	// "The retry handler gave up" is the same question, so it is asked in one place rather than restated here — a permanence
-	// table that exists twice drifts the moment an error type is added. Three carve-outs, all meaning "we learned nothing, so
-	// keep the record": Auth is a wait for the next sign-in, Cancelled never reached the server at all, and a 2xx that could
-	// not be read was not the server's answer (a captive portal's page).
+	// table that exists twice drifts the moment an error type is added. Four carve-outs, all meaning "we learned nothing, so
+	// keep the record": Auth is a wait for the next sign-in, Cancelled never reached the server at all, a 2xx that could
+	// not be read was not the server's answer (a captive portal's page), and a game version of another game than
+	// the API key's is refused before the server reads the end.
 	const bool bUnreadableSuccess = Error.Type == EFlockErrorType::Serialization
 		&& Error.StatusCode >= 200 && Error.StatusCode < 300;
 	return Error.Type != EFlockErrorType::Auth
 		&& Error.Type != EFlockErrorType::Cancelled
 		&& !bUnreadableSuccess
+		&& Error.ErrorCode != EFlockErrorCode::GameVersionGameVersionNotFound
 		&& !FFlockRetryHandler::ShouldRetry(Error, /*bIdempotent*/ true);
 }
 
