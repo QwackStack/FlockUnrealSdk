@@ -1009,7 +1009,7 @@ void FFlockNotificationProvider::CancelAllStep(int32 SignInNumber, const FString
 		{
 			++(*Cancelled);
 		}
-		else if (FFlockError::IsPermanentStatus(Result.Error.StatusCode))
+		else if (FFlockError::IsPermanentFailure(Result.Error))
 		{
 			// Delivered, already cancelled, or unknown to the server — it is not pending either way, so
 			// drop it and keep going rather than failing the batch on an entry nothing can act on.
@@ -1017,7 +1017,7 @@ void FFlockNotificationProvider::CancelAllStep(int32 SignInNumber, const FString
 		}
 		else
 		{
-			// Transient: stop here and surface it. The remaining entries stay tracked, so a later call
+			// Transient, or a 401 (the sign-in or the API key): stop here and surface it. The remaining entries stay tracked, so a later call
 			// picks up where this one left off instead of losing them.
 			if (OnComplete)
 			{

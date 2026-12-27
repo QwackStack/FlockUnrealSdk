@@ -202,6 +202,11 @@ void FFlockAuthSession::Persist()
 	Store->Save(Tokens); // empty access token behaves as Clear inside the store
 }
 
+bool FFlockAuthSession::IsAboutThePlayersSignIn(const FFlockError& Error)
+{
+	return Error.Type == EFlockErrorType::Auth && Error.StatusCode != 403 && !Error.IsAboutTheGamesApiKey();
+}
+
 void FFlockAuthSession::RefreshAccessToken(int32 ForSignInNumber, TFunction<void(bool)> OnComplete)
 {
 	// The sign-in this refresh was asked for has ended, or there is nothing to refresh with: no request.
@@ -316,7 +321,7 @@ void FFlockAuthSession::SendRefresh(const TSharedRef<FRefreshInFlight>& Refresh)
 				// Only the server refusing the token ends the sign-in. Anything else keeps it, so a flaky network does not
 				// sign the player out, and neither does a captive portal's page answering in the server's place (a 200
 				// that is not the server's JSON).
-				if (Result.Error.Type == EFlockErrorType::Auth)
+				if (IsAboutThePlayersSignIn(Result.Error))
 				{
 					// Taken once: the pair taken is the one sent next, so a refusal of it finds nothing newer.
 					if (Self->TakeANewerSavedSignIn(Refresh))

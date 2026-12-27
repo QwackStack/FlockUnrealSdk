@@ -201,6 +201,69 @@ bool FFlockSignInForbiddenTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockSignInWrongApiKeyTest, "Flock.Auth.SignIn.AWrongApiKeyNeitherRefreshesNorEndsTheSignIn",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockSignInWrongApiKeyTest::RunTest(const FString& Parameters)
+{
+	const TCHAR* Codes[] = { TEXT("game.invalid_api_key"), TEXT("game.missing_api_key"), TEXT("game.a_newer_code") };
+	for (const TCHAR* Code : Codes)
+	{
+		const FString Body = FString::Printf(TEXT("{\"detail\":{\"code\":\"%s\",\"message\":\"Invalid API Key\"}}"), Code);
+
+		// A call refused for the key: the player's token was never read, so no refresh is sent.
+		{
+			FSignInRulesFixture F;
+			F.SignIn(TEXT("player-a"));
+			F.Fake->On(TEXT("v1/data"), FFlockFakeTransport::Status(401, Body));
+			F.Fake->On(TEXT("token/refresh"), FFlockFakeTransport::Ok(TokenReply(TEXT("player-a"), SignInJwt(TEXT("player-a"), 1))));
+			FFlockError Error;
+			F.Call(false, [&Error](TFlockResult<FFlockPlayerLoginResponse> R) { Error = R.Error; });
+			TestEqual(FString::Printf(TEXT("%s: the call is sent once"), Code), F.Fake->CountTo(TEXT("v1/data")), 1);
+			TestEqual(FString::Printf(TEXT("%s: no refresh"), Code), F.Fake->CountTo(TEXT("token/refresh")), 0);
+			TestEqual(FString::Printf(TEXT("%s: the refusal is the answer"), Code), Error.Code, FString(Code));
+			TestTrue(FString::Printf(TEXT("%s: still signed in"), Code), F.Session->IsAuthenticated());
+		}
+
+		// A refresh refused for the key keeps the sign-in and its save, and works once the key is right.
+		{
+			FSignInRulesFixture F;
+			F.SignIn(TEXT("player-a"));
+			F.Fake->OnSequence(TEXT("token/refresh"), { FFlockFakeTransport::Status(401, Body),
+				FFlockFakeTransport::Ok(TokenReply(TEXT("player-a"), SignInJwt(TEXT("player-a"), 1))) });
+			bool bRefreshed = true;
+			F.Session->RefreshAccessToken([&bRefreshed](bool bOk) { bRefreshed = bOk; });
+			TestFalse(FString::Printf(TEXT("%s: the refresh fails"), Code), bRefreshed);
+			TestTrue(FString::Printf(TEXT("%s: the refresh leaves the player signed in"), Code), F.Session->IsAuthenticated());
+			TestTrue(FString::Printf(TEXT("%s: the saved sign-in stays"), Code), F.Store->bHasTokens);
+			TestEqual(FString::Printf(TEXT("%s: no auth-expired"), Code), F.Listener->AuthExpiredCount, 0);
+			F.Session->RefreshAccessToken([&bRefreshed](bool bOk) { bRefreshed = bOk; });
+			TestTrue(FString::Printf(TEXT("%s: the same sign-in renews once the key is right"), Code), bRefreshed);
+		}
+	}
+
+	// A 403 on the refresh is a proxy's: the server never sends one there, so the sign-in stays too.
+	{
+		FSignInRulesFixture F;
+		F.SignIn(TEXT("player-a"));
+		F.Fake->On(TEXT("token/refresh"), FFlockFakeTransport::Status(403, TEXT("")));
+		F.Session->RefreshAccessToken([](bool) {});
+		TestTrue(TEXT("403: still signed in"), F.Session->IsAuthenticated());
+		TestTrue(TEXT("403: the saved sign-in stays"), F.Store->bHasTokens);
+	}
+
+	// Control: the server refusing the refresh token itself ends the sign-in and deletes its save.
+	FSignInRulesFixture F;
+	F.SignIn(TEXT("player-a"));
+	F.Fake->On(TEXT("token/refresh"), FFlockFakeTransport::Status(401,
+		TEXT("{\"detail\":{\"code\":\"player.invalid_refresh_token\",\"message\":\"Invalid or expired refresh token\"}}")));
+	F.Session->RefreshAccessToken([](bool) {});
+	TestFalse(TEXT("refresh token refused: signed out"), F.Session->IsAuthenticated());
+	TestFalse(TEXT("refresh token refused: the save is deleted"), F.Store->bHasTokens);
+	TestEqual(TEXT("refresh token refused: auth-expired"), F.Listener->AuthExpiredCount, 1);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockSignInNumberTest, "Flock.Auth.SignIn.NumberMovesOnSignInAndSignOutOnly",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

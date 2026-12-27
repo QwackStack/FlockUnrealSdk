@@ -1,6 +1,7 @@
 // Copyright 2022, Qwacks. Licensed under the MIT License - see LICENSE.md.
 
 #include "Multiplayer/FlockMatchmaking.h"
+#include "Dom/JsonObject.h"
 #include "Http/FlockErrorHints.h"
 #include "Multiplayer/FlockMultiplayerSession.h"
 #include "Multiplayer/FlockMultiplayerSessions.h"
@@ -39,7 +40,8 @@ struct FFlockMatchmaking::FStart
 	bool bForParty = false;
 	FString PartyId;
 	FString QueueName;
-	FFlockMatchmakingOptions Options;
+	/** What the ticket is made with, written as the call was made: a change the game makes while the queue is looked up is not sent. */
+	TSharedPtr<FJsonObject> Body;
 	TSharedPtr<FCall> Call;
 	/** The game gave up before the ticket landed: a ticket that lands is cancelled, and nothing replaces an earlier search. */
 	bool bGivenUp = false;
@@ -103,7 +105,13 @@ FFlockRequestHandle FFlockMatchmaking::FindAlone(const FString& QueueName, const
 		Answer(OnComplete, TFlockResult<FFlockMatchmakingResult>::Fail(Refused));
 		return FFlockRequestHandle();
 	}
-	return Start(SignInNumber, PlayerId, nullptr, QueueName, Options, MoveTemp(OnComplete));
+	const TSharedPtr<FJsonObject> Body = BodyOf(Options, nullptr, Refused);
+	if (!Body.IsValid())
+	{
+		Answer(OnComplete, TFlockResult<FFlockMatchmakingResult>::Fail(Refused));
+		return FFlockRequestHandle();
+	}
+	return Start(SignInNumber, PlayerId, nullptr, QueueName, Body.ToSharedRef(), MoveTemp(OnComplete));
 }
 
 FFlockRequestHandle FFlockMatchmaking::FindForParty(UFlockParty* Party, const FString& QueueName, const FFlockMatchmakingOptions& Options,
@@ -145,7 +153,13 @@ FFlockRequestHandle FFlockMatchmaking::FindForParty(UFlockParty* Party, const FS
 			Answer(OnComplete, TFlockResult<FFlockMatchmakingResult>::Fail(Refused));
 			return FFlockRequestHandle();
 		}
-		return Start(SignInNumber, PlayerId, Party, QueueName, Options, MoveTemp(OnComplete));
+		const TSharedPtr<FJsonObject> Body = BodyOf(Options, Party, Refused);
+		if (!Body.IsValid())
+		{
+			Answer(OnComplete, TFlockResult<FFlockMatchmakingResult>::Fail(Refused));
+			return FFlockRequestHandle();
+		}
+		return Start(SignInNumber, PlayerId, Party, QueueName, Body.ToSharedRef(), MoveTemp(OnComplete));
 	}
 	const TSharedRef<FSearch> Waiting = WaitForLeader(SignInNumber, Party);
 	const TSharedRef<FCall> Call = MakeCall(MoveTemp(OnComplete));
@@ -158,10 +172,140 @@ bool FFlockMatchmaking::IsSearching(const UFlockParty* Party) const
 	return Search.IsValid() && Search->IsOfParty(Party) && !Search->TicketId.IsEmpty() && !Search->bEnding;
 }
 
+// ---- what a search is matched on ----
+
+namespace FlockMatchRules
+{
+	// The server's limits.
+	constexpr int32 MaxRegionLength = 32;
+	constexpr double MaxSkill = 1000000000.0;
+	constexpr int32 MaxPings = 32;
+	constexpr int32 MaxPingMilliseconds = 60000;
+	constexpr int32 MaxMembers = 16;
+
+	bool Refuse(FFlockError& OutError, const FString& Cause, const TCHAR* Fix)
+	{
+		OutError = FFlockError::MakeWithFix(EFlockErrorType::Validation, Cause, Fix);
+		return false;
+	}
+
+	/** Writes what Rules set into Body; false with the refusal of a value the server would refuse. Whose names the rules in it. */
+	bool Write(const FFlockMatchRules& Rules, const FString& Whose, FJsonObject& Body, FFlockError& OutError)
+	{
+		const FString Region = Rules.Region.TrimStartAndEnd();
+		if (Region.Len() > MaxRegionLength)
+		{
+			return Refuse(OutError, FString::Printf(TEXT("%s has a Region of %d characters; a region holds up to %d"), *Whose, Region.Len(), MaxRegionLength),
+				TEXT("Use a shorter name, such as \"eu-west\", the same for every player who should match together."));
+		}
+		if (!Region.IsEmpty())
+		{
+			Body.SetStringField(TEXT("region"), Region);
+		}
+		if (!Rules.bSendSkill && Rules.Skill != 0.0)
+		{
+			return Refuse(OutError, FString::Printf(TEXT("%s has a Skill with Send Skill off, so it would not be sent"), *Whose),
+				TEXT("Turn Send Skill (bSendSkill) on beside Skill, or leave Skill at 0 to send none."));
+		}
+		if (Rules.bSendSkill)
+		{
+			if (!FMath::IsFinite(Rules.Skill) || FMath::Abs(Rules.Skill) > MaxSkill)
+			{
+				return Refuse(OutError, FString::Printf(TEXT("%s has a Skill of %.17g; a skill is from -1,000,000,000 to 1,000,000,000"), *Whose, Rules.Skill),
+					TEXT("Set Skill to the player's rating on the game's own scale, or turn Send Skill off to send none."));
+			}
+			Body.SetNumberField(TEXT("skill"), Rules.Skill);
+		}
+		if (Rules.Pings.Num() == 0)
+		{
+			return true;
+		}
+		if (Rules.Pings.Num() > MaxPings)
+		{
+			return Refuse(OutError, FString::Printf(TEXT("%s has %d Pings; a search carries up to %d"), *Whose, Rules.Pings.Num(), MaxPings),
+				TEXT("Send the pings of the regions the game matches in."));
+		}
+		const TSharedRef<FJsonObject> Pings = MakeShared<FJsonObject>();
+		for (const TPair<FString, int32>& Ping : Rules.Pings)
+		{
+			const FString Name = Ping.Key.TrimStartAndEnd();
+			if (Name.IsEmpty() || Name.Len() > MaxRegionLength)
+			{
+				return Refuse(OutError, FString::Printf(TEXT("%s has a ping for the region \"%s\"; a region name is 1 to %d characters"), *Whose, *Ping.Key, MaxRegionLength),
+					TEXT("Key Pings by the names the game uses for Region."));
+			}
+			if (Pings->HasField(Name))
+			{
+				return Refuse(OutError, FString::Printf(TEXT("%s has two pings for the region \"%s\" once the spaces around the names are dropped"), *Whose, *Name),
+					TEXT("Give each region one ping, keyed by its name without spaces around it."));
+			}
+			if (Ping.Value < 0 || Ping.Value > MaxPingMilliseconds)
+			{
+				return Refuse(OutError, FString::Printf(TEXT("%s has a ping of %d to \"%s\"; a ping is from 0 to %d milliseconds"), *Whose, Ping.Value, *Name, MaxPingMilliseconds),
+					TEXT("Send the round trip the game measured to the region, and leave out a region it could not reach."));
+			}
+			Pings->SetNumberField(Name, Ping.Value);
+		}
+		Body.SetObjectField(TEXT("pings"), Pings);
+		return true;
+	}
+}
+
+TSharedPtr<FJsonObject> FFlockMatchmaking::BodyOf(const FFlockMatchmakingOptions& Options, const UFlockParty* Party, FFlockError& OutError)
+{
+	const TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+	if (!FlockMatchRules::Write(Options, TEXT("The search"), *Body, OutError))
+	{
+		return nullptr;
+	}
+	if (Party != nullptr)
+	{
+		Body->SetStringField(TEXT("party_id"), Party->GetId());
+	}
+	if (!Options.Attributes.IsEmpty())
+	{
+		Body->SetObjectField(TEXT("attributes"), Options.Attributes.ToJsonObject());
+	}
+	if (Options.Members.Num() == 0)
+	{
+		return Body;
+	}
+	if (Party == nullptr)
+	{
+		FlockMatchRules::Refuse(OutError, TEXT("Members is set on a search alone, and only a party's search carries it"),
+			TEXT("Leave Members empty, or search as the party with the party's FindMatch."));
+		return nullptr;
+	}
+	if (Options.Members.Num() > FlockMatchRules::MaxMembers)
+	{
+		FlockMatchRules::Refuse(OutError, FString::Printf(TEXT("Members holds %d players; a party's search carries up to %d"), Options.Members.Num(), FlockMatchRules::MaxMembers),
+			TEXT("Put only the party's own members in Members."));
+		return nullptr;
+	}
+	const TSharedRef<FJsonObject> Members = MakeShared<FJsonObject>();
+	for (const TPair<FString, FFlockMatchRules>& Member : Options.Members)
+	{
+		const TSharedRef<FJsonObject> Own = MakeShared<FJsonObject>();
+		if (!FlockMatchRules::Write(Member.Value, FString::Printf(TEXT("Member %s"), *Member.Key), *Own, OutError))
+		{
+			return nullptr;
+		}
+		if (Own->Values.Num() > 0)
+		{
+			Members->SetObjectField(Member.Key, Own);
+		}
+	}
+	if (Members->Values.Num() > 0)
+	{
+		Body->SetObjectField(TEXT("members"), Members);
+	}
+	return Body;
+}
+
 // ---- starting a search ----
 
 FFlockRequestHandle FFlockMatchmaking::Start(int32 SignInNumber, const FString& PlayerId, UFlockParty* Party, const FString& QueueName,
-	const FFlockMatchmakingOptions& Options, FFlockOnMatchmakingResult OnComplete)
+	const TSharedRef<FJsonObject>& Body, FFlockOnMatchmakingResult OnComplete)
 {
 	const TSharedRef<FCall> Call = MakeCall(MoveTemp(OnComplete));
 	const TSharedRef<FStart> Made = MakeShared<FStart>();
@@ -171,7 +315,7 @@ FFlockRequestHandle FFlockMatchmaking::Start(int32 SignInNumber, const FString& 
 	Made->bForParty = Party != nullptr;
 	Made->PartyId = Party != nullptr ? Party->GetId() : FString();
 	Made->QueueName = QueueName;
-	Made->Options = Options;
+	Made->Body = Body;
 	Made->Call = Call;
 	Call->Starting = Made;
 	Starting = Made;
@@ -206,7 +350,8 @@ void FFlockMatchmaking::LookUpQueue(const TSharedRef<FStart>& Made)
 void FFlockMatchmaking::MakeTicket(const TSharedRef<FStart>& Making, const FString& QueueId, bool bSecondTry)
 {
 	const TWeakPtr<FFlockMatchmaking> WeakSelf = AsShared();
-	Requests->Create(Making->SignInNumber, QueueId, Making->PartyId, Making->Options.Attributes,
+	Making->Body->SetStringField(TEXT("queue_id"), QueueId);
+	Requests->Create(Making->SignInNumber, Making->Body.ToSharedRef(),
 		[WeakSelf, Making, QueueId, bSecondTry](TFlockResult<FFlockMatchmakingTicketsMade> Made)
 		{
 			const TSharedPtr<FFlockMatchmaking> Self = WeakSelf.Pin();

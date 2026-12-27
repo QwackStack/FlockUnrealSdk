@@ -225,11 +225,11 @@ void FFlockAuthProvider::TryRestoreSession(TFunction<void(bool)> OnComplete)
 				Finish(false);
 				return;
 			}
-			// One that never reached the server keeps it: a launch with no network does not sign the player out, and the
+			// Any other failure keeps it: a launch with no network, or a wrong API key, does not sign the player out, and the
 			// next call refreshes the token again.
 			if (!bRefreshed)
 			{
-				Log->LogWarning(FString::Printf(TEXT("%s -> the token could not be refreshed (no answer from the server); the "
+				Log->LogWarning(FString::Printf(TEXT("%s -> the token could not be refreshed, for the reason logged before this; the "
 					"sign-in is kept and the next call refreshes it"), *LoggedContext));
 			}
 			CompleteRestored();

@@ -731,6 +731,16 @@ bool FFlockCommandOfflineNoBudgetTest::RunTest(const FString& Parameters)
 		Fx.Commands->GetPendingWriteCount(), 1);
 	TestEqual(TEXT("and the optimistic value is still showing"), Fx.CachedCoins(), 250);
 
+	// Nor does a refused API key, which the server checks before it reads the write.
+	const FFlockHttpResponse WrongKey = FFlockFakeTransport::Status(401, TEXT("{\"detail\":{\"code\":\"game.invalid_api_key\",\"message\":\"Invalid API Key\"}}"));
+	Fx.Fake->On(TEXT("game_command/update_player_data_key"), WrongKey);
+	Fx.Fake->On(TEXT("game_command/update_player_data"), WrongKey);
+	for (int32 Flush = 0; Flush < FFlockCommandProvider::MaxReplayAttempts * 2; ++Flush)
+	{
+		Fx.Commands->FlushPendingWrites(nullptr);
+	}
+	TestEqual(TEXT("a wrong API key never discards the write"), Fx.Commands->GetPendingWriteCount(), 1);
+
 	// And it still delivers the moment the network is honest again.
 	Fx.Fake->On(TEXT("game_command/update_player_data"),
 		FFlockFakeTransport::Ok(PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 250)));

@@ -32,6 +32,8 @@
 #include "Tests/Support/FlockTestSpelling.h"
 #include "UObject/StrongObjectPtr.h"
 
+#include <limits>
+
 using namespace FlockMatchmakingTestHelpers;
 
 #define FLOCK_MATCHMAKING_TEST(TestClass, Name) \
@@ -121,6 +123,110 @@ bool FFlockMatchmakingBodyTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("no attributes given, none sent"), PlainBody.IsValid() && !PlainBody->HasField(TEXT("attributes")));
 	Plain->Handle.Cancel();
 	TestTrue(TEXT("cancelled too"), Plain->WasCancelled());
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingRulesTest, "FindMatchSendsOnlyWhatIsSetToMatchOn")
+bool FFlockMatchmakingRulesTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	FFlockMatchmakingOptions Options;
+	Options.Region = TEXT(" eu-West ");
+	Options.bSendSkill = true;
+	Options.Skill = -1450.5;
+	Options.Pings = { { TEXT(" eu-West "), 0 }, { TEXT("us-east"), 60000 } };
+	const FSearchAnswerRef Found = F.Find(FServer::Trio, Options);
+	TestEqual(TEXT("the search was made"), F.Server->Count(ERoute::Create), 1);
+	const FString Sent = FlockTestAt(F.Server->RequestsTo(ERoute::Create), 0).JsonBody;
+	for (const TCHAR* Part : { TEXT("\"region\":\"eu-West\""), TEXT("\"skill\":-1450.5"), TEXT("\"pings\":{\"eu-West\":0,\"us-east\":60000}") })
+	{
+		TestTrue(FString::Printf(TEXT("%s in %s"), Part, *Sent), Sent.Contains(Part, ESearchCase::CaseSensitive));
+	}
+	TestFalse(TEXT("no members"), Sent.Contains(TEXT("members")));
+	Found->Handle.Cancel();
+
+	FFlockMatchmakingOptions Zero;
+	Zero.Region = TEXT("  ");
+	Zero.bSendSkill = true;
+	const FSearchAnswerRef Second = F.Find(FServer::Duel, Zero);
+	const TSharedPtr<FJsonObject> Body = BodyOf(FlockTestAt(F.Server->RequestsTo(ERoute::Create), 1));
+	TestTrue(TEXT("a skill of 0 is a skill, and what is empty is not sent"), Body.IsValid() && Body->Values.Num() == 2
+		&& Body->HasField(TEXT("queue_id")) && Body->HasField(TEXT("skill")));
+	Second->Handle.Cancel();
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingRulesRefusedTest, "FindMatchRefusesWhatTheServerWouldRefuseBeforeSending")
+bool FFlockMatchmakingRulesRefusedTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	const auto Refused = [this, &F](const TCHAR* Names, TFunction<void(FFlockMatchmakingOptions&)> Set)
+	{
+		FFlockMatchmakingOptions Options;
+		Set(Options);
+		const FSearchAnswerRef Found = F.Find(FServer::Duel, Options);
+		TestTrue(FString::Printf(TEXT("refused, naming %s"), Names), Found->bAnswered && !Found->Result.bSuccess
+			&& Found->Result.Error.Type == EFlockErrorType::Validation && Found->Result.Error.Message.Contains(Names, ESearchCase::CaseSensitive));
+	};
+	const FString LongName = FString::ChrN(33, TEXT('r'));
+	Refused(TEXT("Region"), [&](FFlockMatchmakingOptions& O) { O.Region = LongName; });
+	Refused(TEXT("Send Skill off"), [](FFlockMatchmakingOptions& O) { O.Skill = 1450.0; });
+	Refused(TEXT("Skill of 1000000001;"), [](FFlockMatchmakingOptions& O) { O.bSendSkill = true; O.Skill = 1000000001.0; });
+	Refused(TEXT("Skill of"), [](FFlockMatchmakingOptions& O) { O.bSendSkill = true; O.Skill = std::numeric_limits<double>::quiet_NaN(); });
+	Refused(TEXT("33 Pings"), [](FFlockMatchmakingOptions& O) { for (int32 Index = 0; Index < 33; ++Index) { O.Pings.Add(FString::FromInt(Index), 1); } });
+	Refused(TEXT("region name"), [](FFlockMatchmakingOptions& O) { O.Pings.Add(TEXT(" "), 5); });
+	Refused(TEXT("region name"), [&](FFlockMatchmakingOptions& O) { O.Pings.Add(LongName, 5); });
+	Refused(TEXT("two pings"), [](FFlockMatchmakingOptions& O) { O.Pings.Add(TEXT("eu"), 5); O.Pings.Add(TEXT(" eu"), 6); });
+	Refused(TEXT("ping of -1"), [](FFlockMatchmakingOptions& O) { O.Pings.Add(TEXT("eu"), -1); });
+	Refused(TEXT("ping of 60001"), [](FFlockMatchmakingOptions& O) { O.Pings.Add(TEXT("eu"), 60001); });
+	Refused(TEXT("search alone"), [](FFlockMatchmakingOptions& O) { O.Members.Add(PlayerB, FFlockMatchRules()); });
+	TestEqual(TEXT("nothing was sent"), F.Server->Count(ERoute::Create), 0);
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingMemberRulesTest, "ALeadersSearchCarriesAMembersOwnValues")
+bool FFlockMatchmakingMemberRulesTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	const FString PartyId = F.PartyOf(PlayerB, { PlayerA });
+	F.PartyById(PartyId)->LeaderPlayerId = PlayerA;
+	UFlockParty* Held = F.MyParty(*this);
+	if (Held == nullptr)
+	{
+		return false;
+	}
+	FFlockMatchRules Own;
+	Own.bSendSkill = true;
+	Own.Skill = 2000000000.0;
+	FFlockMatchmakingOptions Options;
+	Options.Region = TEXT("eu");
+	Options.Members.Add(PlayerB, Own);
+	const FSearchAnswerRef Refused = MakeShared<FSearchAnswer>();
+	Held->FindMatch(FServer::Trio, Options, Into(Refused));
+	TestTrue(TEXT("a member's value out of range is refused, naming the member"), Refused->bAnswered && !Refused->Result.bSuccess
+		&& Refused->Result.Error.Message.Contains(PlayerB));
+	FFlockMatchmakingOptions Crowd;
+	for (int32 Index = 0; Index < 17; ++Index)
+	{
+		Crowd.Members.Add(FString::FromInt(Index), FFlockMatchRules());
+	}
+	const FSearchAnswerRef TooMany = MakeShared<FSearchAnswer>();
+	Held->FindMatch(FServer::Trio, Crowd, Into(TooMany));
+	TestTrue(TEXT("more members than a party holds are refused"), TooMany->bAnswered && !TooMany->Result.bSuccess && TooMany->Result.Error.Message.Contains(TEXT("17")));
+	TestEqual(TEXT("nothing was sent"), F.Server->Count(ERoute::Create), 0);
+
+	Options.Members[PlayerB].Skill = 1720.0;
+	Options.Members.Add(PlayerC, FFlockMatchRules());
+	const FSearchAnswerRef Found = MakeShared<FSearchAnswer>();
+	Found->Handle = Held->FindMatch(FServer::Trio, Options, Into(Found));
+	const FString Sent = FlockTestAt(F.Server->RequestsTo(ERoute::Create), 0).JsonBody;
+	const FString Members = FString::Printf(TEXT("\"members\":{\"%s\":{\"skill\":1720}}"), *PlayerB);
+	TestTrue(FString::Printf(TEXT("only what the member's own values set, in %s"), *Sent), Sent.Contains(Members, ESearchCase::CaseSensitive));
+	TestTrue(TEXT("beside the leader's and the party's id"), Sent.Contains(TEXT("\"region\":\"eu\"")) && Sent.Contains(PartyId));
+	Found->Handle.Cancel();
 	return true;
 }
 
@@ -307,8 +413,11 @@ bool FFlockMatchmakingReplacesOwnTest::RunTest(const FString& Parameters)
 	F.SignIn(PlayerA);
 	const FServer::FTicketRef Earlier = F.Server->QueuedBy(FServer::TrioId, PlayerA)[0];
 	F.Server->QueuedBy(FServer::DuelId, PlayerB);
-	const FSearchAnswerRef Found = F.Find(FServer::Duel);
+	FFlockMatchmakingOptions Options;
+	Options.Region = TEXT("eu");
+	const FSearchAnswerRef Found = F.Find(FServer::Duel, Options);
 	TestEqual(TEXT("made again after the refusal"), F.Server->Count(ERoute::Create), 2);
+	TestTrue(TEXT("matched on the same values"), FlockTestAt(F.Server->RequestsTo(ERoute::Create), 1).JsonBody.Contains(TEXT("\"region\":\"eu\"")));
 	TestEqualSensitive(TEXT("the earlier search was cancelled"), Earlier->Status, FString(TEXT("cancelled")));
 	const TSharedPtr<FServer::FTicket> Queued = F.Server->QueuedTicketOf(PlayerA);
 	TestEqualSensitive(TEXT("this search took its place"), Queued.IsValid() ? Queued->QueueId : FString(), FString(FServer::DuelId));
@@ -1072,12 +1181,15 @@ bool FFlockMatchmakingQueueMadeAgainTest::RunTest(const FString& Parameters)
 
 	const FString NewId = TEXT("01QUEUEDUELAGAIN0000000000");
 	F.Server->RemakesQueue(FServer::Duel, NewId);
-	const FSearchAnswerRef Again = F.Find(FServer::Duel);
+	FFlockMatchmakingOptions Options;
+	Options.Region = TEXT("eu");
+	const FSearchAnswerRef Again = F.Find(FServer::Duel, Options);
 	TestEqual(TEXT("the list was read again"), F.Server->Count(ERoute::Queues), 2);
 	TestEqual(TEXT("the search went once by the old id, then by the new"), F.Server->Count(ERoute::Create), 3);
 	FString QueueId;
 	const TSharedPtr<FJsonObject> Body = BodyOf(FlockTestAt(F.Server->RequestsTo(ERoute::Create), 2));
 	TestTrue(TEXT("by the queue's new id"), Body.IsValid() && Body->TryGetStringField(TEXT("queue_id"), QueueId) && QueueId == NewId);
+	TestTrue(TEXT("matched on the same values"), Body.IsValid() && Body->HasField(TEXT("region")));
 	TestFalse(TEXT("and runs"), Again->bAnswered);
 	Again->Handle.Cancel();
 

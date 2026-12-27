@@ -168,7 +168,7 @@ bool FFlockMatchmakingFixesNameTheQueueSettingsTest::RunTest(const FString& Para
 	const FString InputRequired = FFlockErrorHints::For(EFlockErrorCode::MatchmakingSearchInputRequired);
 	TestTrue(TEXT("a search without region or skill names Same region only"), InputRequired.Contains(TEXT("\"Same region only\""), ESearchCase::CaseSensitive));
 	TestTrue(TEXT("and Similar skill only"), InputRequired.Contains(TEXT("\"Similar skill only\""), ESearchCase::CaseSensitive));
-	TestTrue(TEXT("and says FindMatch sends neither"), InputRequired.Contains(TEXT("FindMatch sends neither"), ESearchCase::CaseSensitive));
+	TestTrue(TEXT("and which options to set"), InputRequired.Contains(TEXT("FFlockMatchmakingOptions"), ESearchCase::CaseSensitive));
 	return true;
 }
 

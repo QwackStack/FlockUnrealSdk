@@ -253,8 +253,7 @@ private:
 		const FFlockRequestHandle RetryHandle = RetryHandler.Execute<T>(MoveTemp(Operation),
 			[Log, Finish, ReplayOperation, Session, SentUnderSignIn, bAllowAuthRetry, WeakCallToken, ReplayHandle](TFlockResult<T> Result)
 			{
-				const bool bTryRefresh = !Result.bSuccess && Result.Error.Type == EFlockErrorType::Auth
-					&& Result.Error.StatusCode != 403
+				const bool bTryRefresh = !Result.bSuccess && FFlockAuthSession::IsAboutThePlayersSignIn(Result.Error)
 					&& bAllowAuthRetry && Session.IsValid() && Session->IsAuthenticated();
 				if (!bTryRefresh)
 				{

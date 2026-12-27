@@ -349,7 +349,7 @@ UFlockAuthAccountAction* UFlockAuthAccountAction::RefreshToken(UObject* WorldCon
 			{
 				OnDone(bRefreshed, bRefreshed
 					? FFlockError()
-					: FFlockError::MakeWithFix(EFlockErrorType::Auth, TEXT("The player's sign-in could not be renewed"), TEXT("Sign the player in again. If the device was offline, wait for the connection and renew again first; the Output Log names what refused it.")));
+					: FFlockError::MakeWithFix(EFlockErrorType::Auth, TEXT("The player's sign-in could not be renewed"), TEXT("If the player is still signed in, fix the cause the Output Log names, or wait for the connection if the device was offline, then renew again. Otherwise sign the player in again.")));
 			});
 		});
 }

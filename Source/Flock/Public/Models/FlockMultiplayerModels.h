@@ -567,15 +567,45 @@ namespace FlockMatchmakingOutcomes
 	inline constexpr const TCHAR* Cancelled = TEXT("cancelled");
 }
 
-/** What the game can choose about a search. */
+/**
+ * What a player is matched on, for a queue that matches by region or skill (set on the queue in the Flock dashboard). Only what
+ * is set is sent; a value out of range is refused before sending.
+ */
 USTRUCT(BlueprintType)
-struct FLOCK_API FFlockMatchmakingOptions
+struct FLOCK_API FFlockMatchRules
 {
 	GENERATED_BODY()
 
-	/** The game's own data on the search, sent to the server as given, keys as written; empty sends none. */
+	/** The player's region, as the game names it: up to 32 characters, letter case included; empty sends none. A queue that matches by region needs one for every player. */
+	UPROPERTY(BlueprintReadWrite, Category = "Flock|Multiplayer")
+	FString Region;
+
+	/** Whether Skill is sent. */
+	UPROPERTY(BlueprintReadWrite, Category = "Flock|Multiplayer")
+	bool bSendSkill = false;
+
+	/** The player's skill on the game's own scale, from -1,000,000,000 to 1,000,000,000, sent with Send Skill on. A queue that matches by skill needs one for every player; a queue with teams balances them by it. */
+	UPROPERTY(BlueprintReadWrite, Category = "Flock|Multiplayer")
+	double Skill = 0.0;
+
+	/** The round trip the game measured to each region, in milliseconds (0 to 60,000), for up to 32 regions whose names differ by more than letter case; empty sends none. A queue that matches by region can count a player whose ping to the match's region is low enough as being in it. */
+	UPROPERTY(BlueprintReadWrite, Category = "Flock|Multiplayer")
+	TMap<FString, int32> Pings;
+};
+
+/** What the game can choose about a search: what the player is matched on, and the game's own data. For a party, the leader's values count for every member. */
+USTRUCT(BlueprintType)
+struct FLOCK_API FFlockMatchmakingOptions : public FFlockMatchRules
+{
+	GENERATED_BODY()
+
+	/** The game's own data on the search, sent to the server as given, keys as written; empty sends none. Matching does not use it. */
 	UPROPERTY(BlueprintReadWrite, Category = "Flock|Multiplayer")
 	FFlockCommandData Attributes;
+
+	/** For a party's search: a member's player id and what that member is matched on instead of the leader's values. What it leaves unset stays the leader's. */
+	UPROPERTY(BlueprintReadWrite, Category = "Flock|Multiplayer")
+	TMap<FString, FFlockMatchRules> Members;
 };
 
 /** A search for a match that has ended: matched, or how it ended without one. */

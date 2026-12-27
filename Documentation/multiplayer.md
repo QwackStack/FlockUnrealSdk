@@ -400,7 +400,37 @@ void UMyLobbyWidget::HandleSearchEnded(const FFlockMatchmakingResult& Result)
 Each `FindMatch` returns an `FFlockRequestHandle`. Cancelling it cancels the search on the server (a party's, for every
 member) and completes the call as `Cancelled`; a match that landed while the cancel was on its way gives its seat up
 first. `FFlockMatchmakingOptions::Attributes` passes your own data with a search, keys as written; matching does not use
-it yet.
+it.
+
+### Region and skill
+
+A queue can match players by region ("Same region only") or by skill ("Similar skill only"), set on the queue in the Flock
+dashboard. Send what it matches on with the search:
+
+```cpp
+FFlockMatchmakingOptions Options;
+Options.Region = TEXT("eu-west");
+Options.bSendSkill = true;
+Options.Skill = 1450;
+Options.Pings = { { TEXT("eu-west"), 32 }, { TEXT("us-east"), 95 } };
+Searching = Flock->GetMultiplayerProvider()->FindMatch(TEXT("ranked"), Options, OnFound);
+```
+
+In Blueprint, make a **Flock Matchmaking Options** and pass it to **Flock Find Match** or **Flock Party Find Match**.
+
+| Value | What it is |
+|---|---|
+| `Region` | A name your game chooses, up to 32 characters, letter case included |
+| `Skill`, with `bSendSkill` on | A number on your own scale, from -1,000,000,000 to 1,000,000,000. A queue with teams balances them by it |
+| `Pings` | The round trip your game measured to each region, in milliseconds (0 to 60,000), for up to 32 regions. A queue can count a player whose ping to the match's region is low enough as being in it |
+
+Only what you set is sent. A queue that matches by region needs a `Region` for every player, and one that matches by skill a
+`Skill`: a search without it is refused with `MatchmakingSearchInputRequired`. A value out of range is refused before sending
+(`Validation`).
+
+For a party, the leader's values count for every member. `Members` gives a member their own (a `FFlockMatchRules` by player
+id); what it leaves unset stays the leader's. Options passed by a member's game are not sent, so the leader's game puts them
+in `Members`. Region names in `Pings` must differ by more than letter case.
 
 | Event on the party | Raised when |
 |---|---|
@@ -453,7 +483,7 @@ after initializing again replaces it.
 | `MatchmakingQueueNotFound` | no queue by that name in this game. The list of queues is read once a launch; a queue deleted and made again under the same name is found by its new id |
 | `MatchmakingAlreadyQueued` | a player in the search already searches: the party's search, or a member searching alone |
 | `MatchmakingPartyTooLarge` | the party has more players than the queue takes, or than one of its teams holds |
-| `MatchmakingSearchInputRequired` | the queue matches players by region or skill, and `FindMatch` sends neither: turn off "Same region only" and "Similar skill only" on the queue in the Flock dashboard |
+| `MatchmakingSearchInputRequired` | the queue matches players by region or skill, and a player in the search sent none: see [Region and skill](#region-and-skill) |
 | `MatchmakingNotPartyLeader` | only the leader's game can queue the party; leadership moved before the search went out |
 | `MatchmakingPlayerNotEligible` | a player is outside the queue's allowed segments |
 | `MatchmakingVersionMismatch` | on a "Same game version only" queue, a member's game is on another Game Version, or has not read the party yet: each member's version comes from their game's last party read, so have every member's game call `GetMyParty` once it is running |
