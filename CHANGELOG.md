@@ -5,7 +5,7 @@ All notable changes to this plugin will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## [1.58.2] - Unreleased
+## [1.58.2] - 2026-12-29
 
 An older save can no longer overwrite a newer one, and an analytics request waiting to be sent again stops when the player
 withdraws consent.
