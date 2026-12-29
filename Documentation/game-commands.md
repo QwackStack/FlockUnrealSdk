@@ -116,6 +116,10 @@ Sdk->GetCommandProvider()->FlushPendingWrites([](TFlockResult<int32> Delivered) 
   up at runtime; `Flock.SelfTest`'s commands sweep does exactly that.)
 - **Values keep their type.** An int stays an int and a bool stays a bool on the wire — the builder is
   not a string map.
+- **Data writes go out one at a time**: each waits until the one before it is done or gives up, its retries included, so a
+  callback can take longer while the server is failing. Offline nothing waits: a write, and any still waiting, is kept on the
+  device at once. One still waiting when the player signs out is not sent and fails as `Cancelled`. Online, one still waiting
+  when the game quits is lost, so wait for the last write's callback before quitting.
 - **Data writes queue offline.** An update or achievement unlock made with no connectivity is saved to
   disk, applied optimistically to the cached row, and replayed in order when the connection returns —
   automatically on sign-in, on returning to the foreground, and on reconnect. The queue belongs to the

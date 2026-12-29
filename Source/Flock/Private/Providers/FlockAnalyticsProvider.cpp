@@ -182,6 +182,38 @@ FFlockSessionSnapshot FFlockAnalyticsProvider::GetCurrentSnapshot() const
 	return Deps.Session.IsValid() ? Deps.Session->TakeSnapshot() : FFlockSessionSnapshot();
 }
 
+int32 FFlockAnalyticsProvider::TimesSendingWasStopped = 0;
+
+template <typename T>
+FFlockRetryHandler::FOperation<T> FFlockAnalyticsProvider::UntilConsentIsWithdrawnOrDataErased(
+	FFlockRetryHandler::FOperation<T> Operation, const FString& RunningSessionId) const
+{
+	const TWeakPtr<FFlockSession> WeakSession = Deps.Session;
+	return [StopsBefore = TimesSendingWasStopped, WeakSession, RunningSessionId, Operation = MoveTemp(Operation)](
+		TFunction<void(TFlockResult<T>)> OnResult) -> FFlockRequestHandle
+	{
+		if (TimesSendingWasStopped != StopsBefore)
+		{
+			const TSharedPtr<FFlockSession> Session = WeakSession.Pin();
+			const bool bStillRunning = Session.IsValid() && Session->IsActive()
+				&& Session->GetSessionId().Equals(RunningSessionId, ESearchCase::CaseSensitive);
+			if (!bStillRunning)
+			{
+				OnResult(TFlockResult<T>::Fail(ConsentWithdrawnOrDataErasedError()));
+				return FFlockRequestHandle();
+			}
+		}
+		return Operation(MoveTemp(OnResult));
+	};
+}
+
+FFlockError FFlockAnalyticsProvider::ConsentWithdrawnOrDataErasedError()
+{
+	return FFlockError::MakeWithFix(EFlockErrorType::Cancelled,
+		TEXT("The analytics request was not sent, or not sent again: the player withdrew consent, or their local analytics data was erased"),
+		TEXT("Nothing needs fixing."));
+}
+
 void FFlockAnalyticsProvider::Initialize()
 {
 	if (bInitialized || !Config.bEnabled)
@@ -367,10 +399,14 @@ void FFlockAnalyticsProvider::SetConsent(bool bGranted)
 
 	if (!bGranted)
 	{
+		++TimesSendingWasStopped;
 		// Opting out discards the session and drops what was queued: a player who withdraws consent
 		// should not leave collected data sitting on disk waiting to be sent — and the session they
 		// were in must not be reported either, which is why this is a discard and not an end.
 		DiscardSession();
+		// Its registration may still wait to be sent again and stops then; a session started meanwhile does not wait for that.
+		bRegistrationInFlight = false;
+		RegisteringSessionId.Reset();
 		// With no session running there may still be a record kept for an end the queue could not save: it goes too.
 		if (Deps.Session.IsValid())
 		{
@@ -397,6 +433,7 @@ void FFlockAnalyticsProvider::SetConsent(bool bGranted)
 	}
 	else
 	{
+		DiscardCapturedFaults();
 		// Nothing was collected before consent: the crash marker starts now, and this launch's app_open and first_launch are
 		// recorded now.
 		StartLaunchMarker();
@@ -448,10 +485,10 @@ void FFlockAnalyticsProvider::QueueLogEvent(FFlockLogEventRequest&& Event)
 	const TSharedRef<FFlockAuthSession> SessionRef = AuthSessionRef;
 	const FString Url = AnalyticsUrl(FlockEndpoints::LogEventSingle);
 	Execute<FFlockAnalyticsAck>(
-		[ClientRef, SessionRef, Url, Payload](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
+		UntilConsentIsWithdrawnOrDataErased<FFlockAnalyticsAck>([ClientRef, SessionRef, Url, Payload](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
 		{
 			return ClientRef->PostJsonAcceptingNoContent<FFlockAnalyticsAck>(Url, SessionRef->GetAuthHeaders(), Payload, MoveTemp(OnAttempt));
-		},
+		}),
 		nullptr, TEXT("Log event"));
 }
 
@@ -727,10 +764,10 @@ bool FFlockAnalyticsProvider::QueueAsItIsOrSendOnce(FFlockSpooledAnalyticsEvent&
 	const FString Url = AnalyticsUrl(FlockEndpoints::AnalyticsEvents);
 	const FString Body = FFlockAnalyticsJson::SerializeAnalyticsEvents({ Entry.Event });
 	Execute<FFlockAnalyticsAck>(
-		[ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
+		UntilConsentIsWithdrawnOrDataErased<FFlockAnalyticsAck>([ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
 		{
 			return ClientRef->PostJsonAcceptingNoContent<FFlockAnalyticsAck>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt));
-		},
+		}),
 		nullptr, TEXT("Track event"), /*bIdempotent*/ false);
 	return true;
 }
@@ -863,6 +900,20 @@ void FFlockAnalyticsProvider::QueueRepeatReports(const TArray<FFlockRepeatedExce
 void FFlockAnalyticsProvider::RecordTransaction(const FFlockAnalyticsTransactionRequest& InRequest,
 	TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete)
 {
+	SendTransaction(InRequest, /*bWaitsForConsent*/ false, MoveTemp(OnComplete));
+}
+
+void FFlockAnalyticsProvider::RecordTransactionWithConsent(const FFlockAnalyticsTransactionRequest& InRequest)
+{
+	if (IsCollecting())
+	{
+		SendTransaction(InRequest, /*bWaitsForConsent*/ true, nullptr);
+	}
+}
+
+void FFlockAnalyticsProvider::SendTransaction(const FFlockAnalyticsTransactionRequest& InRequest, bool bWaitsForConsent,
+	TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete)
+{
 	// The backend requires a player id on the body, so this is gated on sign-in (a spec-driven gate,
 	// not one inferred from a 401): a pre-auth call fails here rather than 401'ing on the wire.
 	if (!AuthSessionRef->IsAuthenticated())
@@ -915,12 +966,16 @@ void FFlockAnalyticsProvider::RecordTransaction(const FFlockAnalyticsTransaction
 
 	// Bare route: the response is a free-form object nobody reads, so success is the 2xx. Sent like a purchase: a transaction
 	// the server may already hold is never sent again (only 408 and 429 are), or its revenue would count twice.
-	Execute<FFlockAnalyticsAck>(
+	FFlockRetryHandler::FOperation<FFlockAnalyticsAck> Send =
 		[ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
 		{
 			return ClientRef->PostJsonAcceptingNoContent<FFlockAnalyticsAck>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt));
-		},
-		MoveTemp(OnComplete), TEXT("Record transaction"), /*bIdempotent*/ false);
+		};
+	if (bWaitsForConsent)
+	{
+		Send = UntilConsentIsWithdrawnOrDataErased<FFlockAnalyticsAck>(MoveTemp(Send));
+	}
+	Execute<FFlockAnalyticsAck>(MoveTemp(Send), MoveTemp(OnComplete), TEXT("Record transaction"), /*bIdempotent*/ false);
 }
 
 void FFlockAnalyticsProvider::StartSession(const FString& InPlayerIdOrEmpty,
@@ -960,6 +1015,16 @@ void FFlockAnalyticsProvider::StartSession(const FString& InPlayerIdOrEmpty,
 
 	// This session's record replaces the one an end the queue could not save was kept in, so that end goes out first.
 	DeliverEndsTheQueueCouldNotSave();
+
+	// The game may have withdrawn consent when it heard the earlier session had ended.
+	if (!IsCollecting())
+	{
+		if (OnComplete)
+		{
+			OnComplete(TFlockResult<FString>::Fail(ConsentWithdrawnOrDataErasedError()));
+		}
+		return;
+	}
 
 	const FString LocalId = Deps.Session->Start(InPlayerId);
 
@@ -1031,10 +1096,10 @@ void FFlockAnalyticsProvider::RegisterActiveSession(TFunction<void(TFlockResult<
 	const TWeakPtr<FFlockAnalyticsProvider> WeakSelf = AsShared();
 
 	Execute<FFlockSessionStartResponse>(
-		[ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockSessionStartResponse>)> OnAttempt)
+		UntilConsentIsWithdrawnOrDataErased<FFlockSessionStartResponse>([ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockSessionStartResponse>)> OnAttempt)
 		{
 			return ClientRef->PostJsonRaw<FFlockSessionStartResponse>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt));
-		},
+		}, LocalId),
 		[WeakSelf, LocalId, OnComplete](TFlockResult<FFlockSessionStartResponse> Result)
 		{
 			const TSharedPtr<FFlockAnalyticsProvider> Self = WeakSelf.Pin();
@@ -1042,8 +1107,12 @@ void FFlockAnalyticsProvider::RegisterActiveSession(TFunction<void(TFlockResult<
 			{
 				return;
 			}
-			Self->bRegistrationInFlight = false;
-			Self->RegisteringSessionId.Reset();
+			// Not when consent was withdrawn meanwhile: another session's registration may be on its way by now.
+			if (Self->RegisteringSessionId == LocalId)
+			{
+				Self->bRegistrationInFlight = false;
+				Self->RegisteringSessionId.Reset();
+			}
 
 			// The local session keeps running either way; the server id only affects delivery, and a
 			// failure here is healed by the heartbeat or, failing that, from the spool. A 2xx with no
@@ -1212,6 +1281,7 @@ void FFlockAnalyticsProvider::EndSessionFor(EFlockSessionEndReason Reason, const
 		return;
 	}
 
+	const int32 StopsBefore = TimesSendingWasStopped;
 	bool bSpooled = false;
 	const FFlockSessionSnapshot Snapshot = FinishSession(Reason, EventReason, bSpooled);
 
@@ -1219,6 +1289,16 @@ void FFlockAnalyticsProvider::EndSessionFor(EFlockSessionEndReason Reason, const
 	{
 		// Delivery is the drain's job from here; this end is simply the newest thing in the queue.
 		FlushSessionEnds(MoveTemp(OnComplete));
+		return;
+	}
+
+	// The game withdrew consent or erased the data when it heard that the session had ended.
+	if (TimesSendingWasStopped != StopsBefore)
+	{
+		if (OnComplete)
+		{
+			OnComplete(TFlockResult<FFlockAnalyticsAck>::Fail(ConsentWithdrawnOrDataErasedError()));
+		}
 		return;
 	}
 
@@ -1350,8 +1430,7 @@ void FFlockAnalyticsProvider::SendEndWithoutSpool(const FFlockSessionSnapshot& S
 	{
 		if (OnComplete)
 		{
-			OnComplete(TFlockResult<FFlockAnalyticsAck>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Cancelled,
-				TEXT("The session end was not sent: the player withdrew consent"), TEXT("Nothing needs fixing."))));
+			OnComplete(TFlockResult<FFlockAnalyticsAck>::Fail(ConsentWithdrawnOrDataErasedError()));
 		}
 		return;
 	}
@@ -1368,11 +1447,11 @@ void FFlockAnalyticsProvider::SendEndWithoutSpool(const FFlockSessionSnapshot& S
 	const FString Url = AnalyticsUrl(FlockEndpoints::AnalyticsSessions);
 	const TWeakPtr<FFlockAnalyticsProvider> WeakSelf = AsShared();
 	Execute<FFlockSessionStartResponse>(
-		[ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockSessionStartResponse>)> OnAttempt)
+		UntilConsentIsWithdrawnOrDataErased<FFlockSessionStartResponse>([ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockSessionStartResponse>)> OnAttempt)
 		{
 			return ClientRef->PostJsonRaw<FFlockSessionStartResponse>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt));
-		},
-		[WeakSelf, Snapshot, OnComplete](TFlockResult<FFlockSessionStartResponse> Result)
+		}),
+		[WeakSelf, Snapshot, OnComplete, StopsBefore = TimesSendingWasStopped](TFlockResult<FFlockSessionStartResponse> Result)
 		{
 			const TSharedPtr<FFlockAnalyticsProvider> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
@@ -1390,17 +1469,16 @@ void FFlockAnalyticsProvider::SendEndWithoutSpool(const FFlockSessionSnapshot& S
 				}
 				return;
 			}
-			if (!Self->IsCollecting())
+			// Kept with the end before it is closed: a close that fails is tried again under this id, never registered twice.
+			Self->GiveServerIdToEnd(Snapshot.SessionId, Result.Value.SessionId);
+			if (TimesSendingWasStopped != StopsBefore)
 			{
 				if (OnComplete)
 				{
-					OnComplete(TFlockResult<FFlockAnalyticsAck>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Cancelled,
-						TEXT("The session end was not sent: the player withdrew consent"), TEXT("Nothing needs fixing."))));
+					OnComplete(TFlockResult<FFlockAnalyticsAck>::Fail(ConsentWithdrawnOrDataErasedError()));
 				}
 				return;
 			}
-			// Kept with the end before it is closed: a close that fails is tried again under this id, never registered twice.
-			Self->GiveServerIdToEnd(Snapshot.SessionId, Result.Value.SessionId);
 			FFlockSessionSnapshot Registered = Snapshot;
 			Registered.ServerSessionId = Result.Value.SessionId;
 			Self->PatchSessionEnd(Registered.ServerSessionId, Registered, OnComplete);
@@ -1658,10 +1736,10 @@ void FFlockAnalyticsProvider::PatchSessionEnd(const FString& ServerSessionId,
 	const FString Url = AnalyticsUrl(FlockEndpoints::AnalyticsSessionById(ServerSessionId));
 
 	Execute<FFlockAnalyticsAck>(
-		[ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
+		UntilConsentIsWithdrawnOrDataErased<FFlockAnalyticsAck>([ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
 		{
 			return ClientRef->PatchJsonAcceptingNoContent<FFlockAnalyticsAck>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt));
-		},
+		}),
 		MoveTemp(OnComplete), TEXT("End session"), /*bIdempotent*/ true, /*MaxRetriesOverride*/ -1,
 		/*bAllowAuthRetry*/ true, MoveTemp(IsExpectedFailure));
 }
@@ -1769,11 +1847,11 @@ void FFlockAnalyticsProvider::SendSpooledEnd(const FString& Handle, const FFlock
 		const FString Url = AnalyticsUrl(FlockEndpoints::AnalyticsSessions);
 
 		Execute<FFlockSessionStartResponse>(
-			[ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockSessionStartResponse>)> OnAttempt)
+			UntilConsentIsWithdrawnOrDataErased<FFlockSessionStartResponse>([ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockSessionStartResponse>)> OnAttempt)
 			{
 				return ClientRef->PostJsonRaw<FFlockSessionStartResponse>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt));
-			},
-			[WeakSelf, Handle, Snapshot, Delivered, OnComplete](TFlockResult<FFlockSessionStartResponse> Result)
+			}),
+			[WeakSelf, Handle, Snapshot, Delivered, OnComplete, StopsBefore = TimesSendingWasStopped](TFlockResult<FFlockSessionStartResponse> Result)
 			{
 				const TSharedPtr<FFlockAnalyticsProvider> Self = WeakSelf.Pin();
 				if (!Self.IsValid())
@@ -1800,6 +1878,12 @@ void FFlockAnalyticsProvider::SendSpooledEnd(const FString& Handle, const FFlock
 				// pick up the id we already have rather than open a second server session for the
 				// same play session.
 				Self->Deps.SessionEndCache->Replace(Handle, FFlockAnalyticsJson::SerializeSnapshot(Registered));
+				if (TimesSendingWasStopped != StopsBefore)
+				{
+					// Registered while the end was dropped: closing it would send what the player asked not to.
+					Self->HandleEndFailure(Handle, Snapshot.SessionId, ConsentWithdrawnOrDataErasedError(), Delivered, OnComplete);
+					return;
+				}
 				Self->SendSpooledEnd(Handle, Registered, Delivered, OnComplete);
 			},
 			TEXT("Register spooled session"), /*bIdempotent*/ true, /*MaxRetriesOverride*/ -1,
@@ -1958,10 +2042,10 @@ void FFlockAnalyticsProvider::SendNextBatch(const TSharedRef<FDeliveryPass>& Pas
 	const TWeakPtr<FFlockAnalyticsProvider> WeakSelf = AsShared();
 
 	Execute<FFlockAnalyticsAck>(
-		[ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
+		UntilConsentIsWithdrawnOrDataErased<FFlockAnalyticsAck>([ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
 		{
 			return ClientRef->PostJsonAcceptingNoContent<FFlockAnalyticsAck>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt));
-		},
+		}),
 		[WeakSelf, Pass, SentHandles, SentPayloads, OnComplete](TFlockResult<FFlockAnalyticsAck> Result)
 		{
 			const TSharedPtr<FFlockAnalyticsProvider> Self = WeakSelf.Pin();
@@ -2153,10 +2237,10 @@ void FFlockAnalyticsProvider::SendNextEventBatch(const TSharedRef<FDeliveryPass>
 	// Not idempotent: the server stores every event it is sent, so an ambiguous failure is not retried in place.
 	// The batch stays spooled and the next flush sends it once more.
 	Execute<FFlockAnalyticsAck>(
-		[ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
+		UntilConsentIsWithdrawnOrDataErased<FFlockAnalyticsAck>([ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
 		{
 			return ClientRef->PostJsonAcceptingNoContent<FFlockAnalyticsAck>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt));
-		},
+		}),
 		[WeakSelf, Pass, Handles, Entries, BatchPlayer, OnComplete](TFlockResult<FFlockAnalyticsAck> Result)
 		{
 			const TSharedPtr<FFlockAnalyticsProvider> Self = WeakSelf.Pin();
@@ -2259,6 +2343,8 @@ void FFlockAnalyticsProvider::HandleEventBatchFailure(const TSharedRef<FDelivery
 
 void FFlockAnalyticsProvider::EraseLocalData()
 {
+	++TimesSendingWasStopped;
+	DiscardCapturedFaults();
 	EventsWaitingForSignIn.Reset();
 	EndsTheQueueCouldNotSave.Reset();
 	if (Deps.LogEventCache.IsValid())
@@ -2285,6 +2371,15 @@ void FFlockAnalyticsProvider::EraseLocalData()
 	{
 		Deps.ConsentStore->Clear();
 	}
+}
+
+void FFlockAnalyticsProvider::DiscardCapturedFaults()
+{
+	FFlockCapturedLog Captured;
+	while (LogSink.IsValid() && LogSink->Dequeue(Captured))
+	{
+	}
+	RepeatedExceptions.CollectAll();
 }
 
 void FFlockAnalyticsProvider::DrainLogSink()

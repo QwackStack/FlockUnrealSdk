@@ -163,7 +163,10 @@ private:
 
 		if (State->OuterToken->bCancelled || Result.Error.Type == EFlockErrorType::Cancelled)
 		{
-			State->Finish(TFlockResult<T>::Fail(FFlockError::Make(EFlockErrorType::Cancelled, TEXT("Request cancelled"))));
+			// A call the SDK stopped itself (consent withdrawn, the sign-in ended) keeps the reason and fix it was given.
+			State->Finish(State->OuterToken->bCancelled
+				? TFlockResult<T>::Fail(FFlockError::Make(EFlockErrorType::Cancelled, TEXT("Request cancelled")))
+				: Result);
 			return;
 		}
 

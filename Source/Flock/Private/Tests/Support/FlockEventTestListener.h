@@ -63,7 +63,18 @@ public:
 	void HandleConsentChanged(bool bGranted) { ++ConsentCount; bLastConsent = bGranted; }
 
 	UFUNCTION()
-	void HandleSessionEnded(const FFlockSessionEndedArgs& Args) { ++SessionEndedCount; LastSessionEnded = Args; }
+	void HandleSessionEnded(const FFlockSessionEndedArgs& Args)
+	{
+		++SessionEndedCount;
+		LastSessionEnded = Args;
+		if (WhenSessionEnded)
+		{
+			WhenSessionEnded();
+		}
+	}
+
+	/** What a game does when it hears that a session ended. */
+	TFunction<void()> WhenSessionEnded;
 
 	UFUNCTION()
 	void HandleSessionRegistered(const FString& SessionId, const FString& ServerSessionId)

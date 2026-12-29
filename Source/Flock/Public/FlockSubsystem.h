@@ -366,7 +366,7 @@ public:
 
 	/**
 	 * Grants or withdraws analytics consent, persisted across runs. Withdrawing ends the session and
-	 * drops anything still queued. Raises OnConsentChanged.
+	 * drops anything still queued or waiting to be sent again, except a transaction the game recorded itself. Raises OnConsentChanged.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Flock|Analytics")
 	void SetAnalyticsConsent(bool bGranted);
@@ -385,7 +385,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Flock|Analytics")
 	FFlockSessionSnapshot GetAnalyticsSnapshot() const;
 
-	/** Drops the local spool, the consent decision, and any crash tombstone. */
+	/**
+	 * Drops the local spool, the consent decision, any crash tombstone, and what is waiting to be sent again, except a
+	 * transaction the game recorded itself. A running session goes on.
+	 */
 	UFUNCTION(BlueprintCallable, Category = "Flock|Analytics")
 	void EraseLocalAnalyticsData();
 

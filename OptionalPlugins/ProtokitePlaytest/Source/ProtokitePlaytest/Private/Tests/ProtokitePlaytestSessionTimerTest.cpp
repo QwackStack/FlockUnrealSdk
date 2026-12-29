@@ -11,6 +11,8 @@
 #include "Tests/ProtokitePlaytestSubsystemTestSupport.h"
 #include "Tests/ProtokitePlaytestTestSupport.h"
 
+#include <limits>
+
 using namespace ProtokitePlaytestSubsystemTesting;
 using namespace ProtokitePlaytestFixtures;
 
@@ -533,7 +535,7 @@ bool FProtokitePlaytestSessionTimerCallWithNoLengthTest::RunTest(const FString& 
 	TestFalse(TEXT("A length that is not a number is refused"), Fixture.Playtest->StartSessionTimer());
 	TestFalse(TEXT("Still nothing is counted"), Fixture.Playtest->IsSessionTimerRunningForTesting());
 
-	FScopedSessionLength Infinite(TNumericLimits<float>::Max() * 2.f, /*bAskOnEveryLaunch*/ false, /*bShowSessionTimer*/ true, /*bStartAutomatically*/ false);
+	FScopedSessionLength Infinite(std::numeric_limits<float>::infinity(), /*bAskOnEveryLaunch*/ false, /*bShowSessionTimer*/ true, /*bStartAutomatically*/ false);
 	TestFalse(TEXT("An infinite length is refused"), Fixture.Playtest->StartSessionTimer());
 	TestFalse(TEXT("And nothing is counted"), Fixture.Playtest->IsSessionTimerRunningForTesting());
 	return true;
@@ -546,7 +548,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerNotFiniteTest,
 
 bool FProtokitePlaytestSessionTimerNotFiniteTest::RunTest(const FString& Parameters)
 {
-	const float NotFinite[] = { FMath::Sqrt(-1.f), TNumericLimits<float>::Max() * 2.f };
+	const float NotFinite[] = { FMath::Sqrt(-1.f), std::numeric_limits<float>::infinity() };
 	for (const float Minutes : NotFinite)
 	{
 		FScopedPlaytestSettings Settings(true, UsableUrl);

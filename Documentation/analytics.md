@@ -303,17 +303,19 @@ A flush with nothing queued, one already running, or nobody signed in succeeds w
 ## Consent
 
 **Consent** is a gate, not a filter. With consent withheld there is no session and nothing is collected,
-not even on disk. The decision persists between runs; withdrawing it discards the session outright — it is
-not reported, not queued, and no `OnSessionEnded` is raised — along with anything already queued. Granting
-it opens the session that sign-in could not — so in an opt-in flow, a player who agrees after signing in
-still gets a session.
+not even on disk, except a transaction your game records with `RecordTransaction`, which is sent either way, with the player's
+id. The records a shop purchase makes by itself are not sent without consent, then or later. The decision persists between runs; withdrawing it discards the session outright — it is
+not reported, not queued, and no `OnSessionEnded` is raised — along with anything already queued and
+any request waiting to be sent again, except a transaction your game recorded itself. Granting it opens the session that sign-in could not — so in an
+opt-in flow, a player who agrees after signing in still gets a session. Erasing while consent stands leaves the
+running session going.
 
 ```cpp
 UFlockSubsystem* Sdk = UFlockSubsystem::Get(this);
 
 Sdk->SetAnalyticsConsent(true);            // persists; raises OnConsentChanged
 const bool bOptedIn = Sdk->HasAnalyticsConsent();
-Sdk->EraseLocalAnalyticsData();            // drops the queues, the decision, and any crash marker
+Sdk->EraseLocalAnalyticsData();            // drops the queues, the decision, any crash marker and what waits to be sent again
 ```
 
 Leave **Analytics Require Explicit Consent** off to collect by default (a withdrawal still applies), or tick

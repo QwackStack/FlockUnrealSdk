@@ -206,6 +206,41 @@ bool FFlockRetryCancellationTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ── A call the SDK stopped says why; one the game cancelled says that ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockRetryStoppedCallKeepsItsReasonTest, "Flock.Http.Retry.AStoppedCallKeepsItsReason",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockRetryStoppedCallKeepsItsReasonTest::RunTest(const FString& Parameters)
+{
+	FFlockRetryHandler Handler(FFlockRetryPolicy(), MakeShared<FFlockNullLogger>());
+	const FFlockError Stopped = FFlockError::MakeWithFix(EFlockErrorType::Cancelled, TEXT("the player signed out"), TEXT("sign in again"));
+
+	int32 Attempts = 0;
+	FFlockError Error;
+	Handler.Execute<int32>([&](TFunction<void(TFlockResult<int32>)> Callback) -> FFlockRequestHandle
+	{
+		++Attempts;
+		Callback(TFlockResult<int32>::Fail(Stopped));
+		return FFlockRequestHandle();
+	}, [&Error](TFlockResult<int32> Result) { Error = Result.Error; });
+	TestEqual(TEXT("a stopped call: as cancelled"), static_cast<int32>(Error.Type), static_cast<int32>(EFlockErrorType::Cancelled));
+	TestEqual(TEXT("a stopped call: its own reason"), Error.Message, Stopped.Message);
+	TestEqual(TEXT("a stopped call: its own fix"), Error.Hint, Stopped.Hint);
+	TestEqual(TEXT("a stopped call: not tried again"), Attempts, 1);
+
+	// The counter-case: the game cancelled, so whatever the attempt answers afterwards is not the reason.
+	TFunction<void(TFlockResult<int32>)> Answer;
+	FFlockRequestHandle Handle = Handler.Execute<int32>([&Answer](TFunction<void(TFlockResult<int32>)> Callback) -> FFlockRequestHandle
+	{
+		Answer = MoveTemp(Callback);
+		return FFlockRequestHandle();
+	}, [&Error](TFlockResult<int32> Result) { Error = Result.Error; });
+	Handle.Cancel();
+	Answer(TFlockResult<int32>::Fail(Stopped));
+	TestEqual(TEXT("a call the game cancelled: says so"), Error.Message, FString(TEXT("Request cancelled")));
+	return true;
+}
+
 // ── MaxDelay is the longest wait, jitter included ──
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockRetryJitterNeverPassesMaxDelayTest, "Flock.Http.Retry.JitterNeverPassesMaxDelay",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

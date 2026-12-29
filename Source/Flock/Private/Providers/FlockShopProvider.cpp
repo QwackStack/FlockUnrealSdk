@@ -1218,8 +1218,8 @@ void FFlockShopProvider::RecordPurchaseStatus(const FString& Status, const FFloc
 	// struct's lowercase defaults, so a missed assignment reads as wrong rather than plausible.
 	Request.TransactionType = TEXT("Purchase");
 	Request.Status = Status;
-	// PlayerId/SessionId/CreatedAt left empty — RecordTransaction fills them from the current session.
+	// PlayerId/SessionId/CreatedAt left empty — RecordTransactionWithConsent fills them from the current session.
 
 	// Fire-and-forget: no completion, so the purchase neither waits on nor reacts to the record.
-	AnalyticsPtr->RecordTransaction(Request);
+	AnalyticsPtr->RecordTransactionWithConsent(Request);
 }

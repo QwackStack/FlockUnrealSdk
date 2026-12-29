@@ -28,7 +28,7 @@ enum class EFlockErrorType : uint8
 	Timeout,
 	/** A transport-level failure (DNS, refused, offline) — no HTTP response. */
 	Connection,
-	/** The caller cancelled the request via its FFlockRequestHandle. Never retried. */
+	/** The game cancelled the call, or the SDK stopped it (for example the sign-in ended or Flock shut down); Message says why. Never retried. */
 	Cancelled,
 	/** A store (Google Play, the App Store) did not take the payment; StoreFailureReason says why. Nothing was charged. */
 	Store,
