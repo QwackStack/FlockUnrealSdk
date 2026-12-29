@@ -44,6 +44,7 @@ void FFlockLeaderboardProvider::GetByName(const FString& LeaderboardName,
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FFlockLeaderboard* Memoized = BoardsByName.Find(LeaderboardName))
 	{
 		if (OnComplete)
@@ -66,18 +67,15 @@ void FFlockLeaderboardProvider::GetByName(const FString& LeaderboardName,
 			return ClientRef->Get<FFlockLeaderboard>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch leaderboard"),
-		[WeakSelf, LeaderboardName, OnComplete](TFlockResult<FFlockLeaderboard> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf, LeaderboardName](const FFlockLeaderboard& Read)
 		{
 			if (const TSharedPtr<FFlockLeaderboardProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess && !Result.Value.Id.IsEmpty())
+				if (!Read.Id.IsEmpty())
 				{
-					Self->BoardsByName.Add(LeaderboardName, Result.Value);
+					Self->BoardsByName.Add(LeaderboardName, Read);
 				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
 			}
 		});
 }
@@ -215,8 +213,13 @@ void FFlockLeaderboardProvider::GetAroundMe(const FString& LeaderboardName, int3
 		TEXT("Fetch standings around player"), MoveTemp(OnComplete));
 }
 
-void FFlockLeaderboardProvider::ClearCache()
+void FFlockLeaderboardProvider::ForgetWhatIsInMemory()
 {
 	BoardsByName.Empty();
+}
+
+void FFlockLeaderboardProvider::ClearCache()
+{
+	ForgetWhatIsInMemory();
 	DeleteSnapshotCategory(SnapshotCategory);
 }

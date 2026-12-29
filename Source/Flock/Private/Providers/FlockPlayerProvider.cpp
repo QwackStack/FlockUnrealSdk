@@ -113,14 +113,20 @@ void FFlockPlayerProvider::GetMyDataByTemplate(const FString& PlayerTemplateId, 
 	}
 
 	const FString TemplateId = PlayerTemplateId;
-	GetOrFetchPlayerData(PlayerId,
-		[TemplateId, OnComplete](TFlockResult<TMap<FString, FFlockPlayerData>> Result)
+	// The records kept may be older than this one (made since by the game's server, another device or a command), so a
+	// template missing from them is asked for again.
+	const TMap<FString, FFlockPlayerData>* Kept = PlayerDataByPlayer.Find(PlayerId);
+	const bool bAskAgain = Kept != nullptr && !Kept->Contains(TemplateId) && IsServerReachable();
+	TFunction<void(TFlockResult<TMap<FString, FFlockPlayerData>>)> Answer =
+		[TemplateId, bAskAgain, OnComplete](TFlockResult<TMap<FString, FFlockPlayerData>> Result)
 		{
 			if (!OnComplete)
 			{
 				return;
 			}
-			if (!Result.bSuccess)
+			// With no connection the records kept are the answer: the player has none for this template.
+			const bool bNoConnection = Result.Error.Type == EFlockErrorType::Connection || Result.Error.Type == EFlockErrorType::Timeout;
+			if (!Result.bSuccess && !(bAskAgain && bNoConnection))
 			{
 				OnComplete(TFlockResult<FFlockPlayerData>::Fail(Result.Error));
 				return;
@@ -133,7 +139,13 @@ void FFlockPlayerProvider::GetMyDataByTemplate(const FString& PlayerTemplateId, 
 			// No row for this template yet — Ok with an empty record (empty Id) rather than a failure,
 			// because not having written one is a normal state and not an error the caller can act on.
 			OnComplete(TFlockResult<FFlockPlayerData>::Ok(FFlockPlayerData()));
-		});
+		};
+	if (bAskAgain)
+	{
+		FetchPlayerData(PlayerId, MoveTemp(Answer));
+		return;
+	}
+	GetOrFetchPlayerData(PlayerId, MoveTemp(Answer));
 }
 
 void FFlockPlayerProvider::GetMyDataByTag(const FString& Tag, TFunction<void(TFlockResult<FFlockPlayerData>)> OnComplete)
@@ -192,6 +204,7 @@ void FFlockPlayerProvider::GetWallet(TFunction<void(TFlockResult<FFlockWallet>)>
 
 void FFlockPlayerProvider::GetTemplates(TFunction<void(TFlockResult<TArray<FFlockPlayerTemplateSchema>>)> OnComplete)
 {
+	ForgetAnswersReadOffline();
 	if (bAllTemplatesFetched)
 	{
 		if (OnComplete)
@@ -226,10 +239,14 @@ void FFlockPlayerProvider::GetTemplates(TFunction<void(TFlockResult<TArray<FFloc
 			{
 				return;
 			}
-			if (Result.bSuccess)
+			Self->TemplateListInFlight.Complete(Key, Result);
+		},
+		[WeakSelf](const TArray<FFlockPlayerTemplateSchema>& Read)
+		{
+			if (const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin())
 			{
 				Self->AllTemplateIds.Reset();
-				for (const FFlockPlayerTemplateSchema& Template : Result.Value)
+				for (const FFlockPlayerTemplateSchema& Template : Read)
 				{
 					Self->IndexTemplate(Template);
 					if (!Template.Id.IsEmpty())
@@ -239,7 +256,6 @@ void FFlockPlayerProvider::GetTemplates(TFunction<void(TFlockResult<TArray<FFloc
 				}
 				Self->bAllTemplatesFetched = true;
 			}
-			Self->TemplateListInFlight.Complete(Key, Result);
 		});
 }
 
@@ -249,6 +265,7 @@ void FFlockPlayerProvider::GetTemplateById(const FString& PlayerTemplateId, TFun
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FFlockPlayerTemplateSchema* Cached = TemplatesById.Find(PlayerTemplateId))
 	{
 		if (OnComplete)
@@ -262,6 +279,7 @@ void FFlockPlayerProvider::GetTemplateById(const FString& PlayerTemplateId, TFun
 	const FString Url = MakeUrl(FlockEndpoints::PlayerTemplateById(PlayerTemplateId));
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockPlayerProvider> WeakSelf = AsShared();
+	const int32 ClearsWhenSent = GetClears();
 
 	// Memoize only: a single by-id template read is not worth a snapshot entry — the all-templates
 	// fetch is the one that has to survive an outage.
@@ -270,11 +288,11 @@ void FFlockPlayerProvider::GetTemplateById(const FString& PlayerTemplateId, TFun
 		{
 			return ClientRef->Get<FFlockPlayerTemplateSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
-		[WeakSelf, OnComplete](TFlockResult<FFlockPlayerTemplateSchema> Result)
+		[WeakSelf, ClearsWhenSent, OnComplete](TFlockResult<FFlockPlayerTemplateSchema> Result)
 		{
 			if (const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess)
+				if (Result.bSuccess && Self->GetClears() == ClearsWhenSent)
 				{
 					Self->IndexTemplate(Result.Value);
 				}
@@ -293,6 +311,7 @@ void FFlockPlayerProvider::GetTemplateByName(const FString& Name, TFunction<void
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FString* Id = TemplateIdByName.Find(Name))
 	{
 		if (const FFlockPlayerTemplateSchema* Cached = TemplatesById.Find(*Id))
@@ -309,17 +328,18 @@ void FFlockPlayerProvider::GetTemplateByName(const FString& Name, TFunction<void
 	const FString Url = MakeUrl(FlockEndpoints::PlayerTemplateByName(Name));
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockPlayerProvider> WeakSelf = AsShared();
+	const int32 ClearsWhenSent = GetClears();
 
 	Execute<FFlockPlayerTemplateSchema>(
 		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<FFlockPlayerTemplateSchema>)> OnAttempt)
 		{
 			return ClientRef->Get<FFlockPlayerTemplateSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
-		[WeakSelf, OnComplete](TFlockResult<FFlockPlayerTemplateSchema> Result)
+		[WeakSelf, ClearsWhenSent, OnComplete](TFlockResult<FFlockPlayerTemplateSchema> Result)
 		{
 			if (const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess)
+				if (Result.bSuccess && Self->GetClears() == ClearsWhenSent)
 				{
 					Self->IndexTemplate(Result.Value);
 				}
@@ -509,12 +529,17 @@ void FFlockPlayerProvider::EvictPlayerCacheByRow(const FString& PlayerDataId)
 	}
 }
 
-void FFlockPlayerProvider::ClearCache()
+void FFlockPlayerProvider::ForgetWhatIsInMemory()
 {
 	TemplatesById.Reset();
 	TemplateIdByName.Reset();
 	bAllTemplatesFetched = false;
 	AllTemplateIds.Reset();
+}
+
+void FFlockPlayerProvider::ClearCache()
+{
+	ForgetWhatIsInMemory();
 	ClearPlayerDataCache();
 	DeleteSnapshotCategory(SnapshotCategory);
 }
@@ -578,6 +603,11 @@ void FFlockPlayerProvider::GetOrFetchPlayerData(const FString& PlayerId, TFuncti
 		}
 		return;
 	}
+	FetchPlayerData(PlayerId, MoveTemp(OnComplete));
+}
+
+void FFlockPlayerProvider::FetchPlayerData(const FString& PlayerId, TFunction<void(TFlockResult<TMap<FString, FFlockPlayerData>>)> OnComplete)
+{
 	// Coalesce concurrent asks for the same player: only the first caller kicks off the paged fetch. A read sent under a sign-in
 	// that has ended (the same player signing in again) is not joined: its later pages are refused, so this one goes out afresh.
 	if (const TSharedRef<FPlayerDataRead>* OnItsWay = PlayerDataReads.Find(PlayerId))
@@ -661,7 +691,15 @@ void FFlockPlayerProvider::FinishPlayerDataRead(const FString& PlayerId, const T
 	// An answer sent before a drop or a server row may be older than either, so it goes to its callers but is not kept.
 	if (Result.bSuccess && Read->DropsWhenSent == PlayerDataDrops)
 	{
-		PlayerDataByPlayer.Add(PlayerId, Result.Value);
+		// Records already kept stay as they are: they may hold a write the server has not answered yet.
+		TMap<FString, FFlockPlayerData>& Kept = PlayerDataByPlayer.FindOrAdd(PlayerId);
+		for (const TPair<FString, FFlockPlayerData>& Row : Result.Value)
+		{
+			if (!Kept.Contains(Row.Key))
+			{
+				Kept.Add(Row.Key, Row.Value);
+			}
+		}
 	}
 	TArray<TFunction<void(TFlockResult<TMap<FString, FFlockPlayerData>>)>> Waiters = MoveTemp(Read->Waiters);
 	Read->Waiters.Reset();

@@ -589,6 +589,7 @@ void FFlockNotificationProvider::GetTemplateByName(const FString& TemplateName, 
 	// A locale-specific fetch is not the same record, so only the default-locale lookup is memoized.
 	if (Locale.IsEmpty())
 	{
+		ForgetAnswersReadOffline();
 		if (const FFlockNotificationTemplate* Memoized = TemplatesByName.Find(TemplateName))
 		{
 			if (OnComplete)
@@ -611,18 +612,13 @@ void FFlockNotificationProvider::GetTemplateByName(const FString& TemplateName, 
 			return ClientRef->Get<FFlockNotificationTemplate>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch notification template"),
-		[WeakSelf, TemplateName, Locale, OnComplete](TFlockResult<FFlockNotificationTemplate> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf, TemplateName, Locale](const FFlockNotificationTemplate& Read)
 		{
-			if (const TSharedPtr<FFlockNotificationProvider> Self = WeakSelf.Pin())
+			const TSharedPtr<FFlockNotificationProvider> Self = WeakSelf.Pin();
+			if (Self.IsValid() && Locale.IsEmpty() && !Read.Id.IsEmpty())
 			{
-				if (Result.bSuccess && Locale.IsEmpty() && !Result.Value.Id.IsEmpty())
-				{
-					Self->TemplatesByName.Add(TemplateName, Result.Value);
-				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
+				Self->TemplatesByName.Add(TemplateName, Read);
 			}
 		});
 }
@@ -630,12 +626,6 @@ void FFlockNotificationProvider::GetTemplateByName(const FString& TemplateName, 
 void FFlockNotificationProvider::WithTemplateId(const FString& TemplateName, TFunction<void(const FString&)> Continue,
 	TFunction<void(const FFlockError&)> OnFailure)
 {
-	if (const FFlockNotificationTemplate* Memoized = TemplatesByName.Find(TemplateName))
-	{
-		Continue(Memoized->Id);
-		return;
-	}
-
 	GetTemplateByName(TemplateName, FString(),
 		[Continue, OnFailure, TemplateName](TFlockResult<FFlockNotificationTemplate> Result)
 		{
@@ -927,7 +917,7 @@ void FFlockNotificationProvider::ResolveCancellableScheduleIds(TFunction<void(TF
 		}
 
 		// A refused API key or another game's version refuses every cancel too, so it is handed back.
-		if (Result.Error.IsAboutTheGamesApiKey() || Result.Error.ErrorCode == EFlockErrorCode::GameVersionGameVersionNotFound)
+		if (Result.Error.IsAboutTheGamesKeyOrVersion())
 		{
 			Continue(TFlockResult<TArray<FString>>::Fail(Result.Error));
 			return;
@@ -1179,5 +1169,5 @@ void FFlockNotificationProvider::ClearCache()
 	// player's not-yet-migrated state still lives in that flat directory, and a filename filter is
 	// untrustworthy because Sanitize caps the readable prefix at 64 chars. They are inert — nothing writes
 	// there any more — and PruneOtherVersions culls the whole tree on a game-version change.
-	Store->DeleteScope(Scope);
+	DeleteSnapshotScope(Scope);
 }

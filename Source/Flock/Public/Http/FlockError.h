@@ -147,6 +147,12 @@ struct FLOCK_API FFlockError
 	 */
 	bool IsAboutTheGamesApiKey() const;
 
+	/**
+	 * True for a refusal about the build's API key or Game Version (a `game.` or `game_version.` code, whatever the status). The
+	 * server checks both before it reads the request, so it says nothing about what was sent.
+	 */
+	bool IsAboutTheGamesKeyOrVersion() const;
+
 	/** Permanent 4xx is an authoritative server answer; 408/429 are 4xx but transient by spec. */
 	static bool IsPermanentStatus(int32 InStatusCode);
 
@@ -169,8 +175,10 @@ struct FLOCK_API FFlockError
 	 *    applied the write, so it stays queued and an attempt cap bounds the stall.
 	 *  - **Only a backend-coded 403 is authoritative.** A 401 clears on the next sign-in; a bare 403 is a proxy
 	 *    or WAF, not this backend refusing the write.
-	 *  - **A game version of another game than the API key's is not permanent.** The server refuses it before it
-	 *    reads the write, which goes through once the build has the right version.
+	 *  - **A refusal about the API key or the Game Version is not permanent** (IsAboutTheGamesKeyOrVersion). The server
+	 *    refuses it before it reads the write, which goes through once the build has the right ones.
+	 *  - **A 404 with no code is not permanent.** Every refusal of Flock's carries a code, so something else answered: a
+	 *    proxy, or a wrong API URL.
 	 *  - **Everything else is decided by status**, where a permanent 4xx really is the server's answer.
 	 */
 	static bool IsPermanentFailure(const FFlockError& Error);
@@ -198,6 +206,5 @@ inline EFlockFailedSendAction DecideFailedSendAction(const FFlockError& Error)
 	{
 		return EFlockFailedSendAction::Discard;
 	}
-	const bool bAboutTheBuild = Error.IsAboutTheGamesApiKey() || Error.ErrorCode == EFlockErrorCode::GameVersionGameVersionNotFound;
-	return Error.StatusCode != 0 && !bAboutTheBuild ? EFlockFailedSendAction::RetryCountingAttempt : EFlockFailedSendAction::RetryWithoutCountingAttempt;
+	return Error.StatusCode != 0 && !Error.IsAboutTheGamesKeyOrVersion() ? EFlockFailedSendAction::RetryCountingAttempt : EFlockFailedSendAction::RetryWithoutCountingAttempt;
 }

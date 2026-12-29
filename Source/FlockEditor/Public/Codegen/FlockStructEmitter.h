@@ -59,7 +59,8 @@ public:
 	static FEmitResult BuildAll(const FFlockSchemaSnapshot& Snapshot, UObject* Outer);
 
 	/** Builds and saves the struct assets under a package path. */
-	static FEmitResult Emit(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath, FString& OutError);
+	static FEmitResult Emit(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath, FString& OutError,
+		bool bReplaceUnmarked = false);
 
 	/** "Player Progress" + "Template" -> "PlayerProgressTemplate". Empty name yields "Unnamed<Suffix>". */
 	static FString MakeStructName(const FString& EntityName, const FString& Suffix);

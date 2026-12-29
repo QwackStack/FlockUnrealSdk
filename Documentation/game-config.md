@@ -157,7 +157,8 @@ The C++-only reads are on the same provider: `GetAllPatches`, `GetPatchById`, `G
 - **Reads are cached and snapshot-backed.** A config fetched once is memoized, written to the offline
   snapshot, and served without a network call next launch. Concurrent fetches of the same key are
   coalesced into one request. A signed-in player's resolved values are held for that sign-in and kept on
-  disk per player.
+  disk per player. An answer read from the snapshot is kept in memory only until the server answers again; reads ask
+  it from then on.
 - **Player features are kept in memory per player for the run, never on disk.** The first `Get Player Features` for
   a player fetches; later ones for the same player answer from memory until `ClearCache()` or the next launch, which
   always asks the server again.

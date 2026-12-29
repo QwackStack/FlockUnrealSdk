@@ -64,7 +64,8 @@ jobs:
           # loudly rather than quietly passing, which is the right failure. Done in one pass rather than
           # per code, so the check stays a couple of processes instead of a couple of thousand.
           awk -F'\t' '{
-            n = split($2, parts, /[._]/); member = ""
+            wire = $2; if (wire !~ /[a-z]/) wire = tolower(wire)   # the plan limits' codes are sent in capitals
+            n = split(wire, parts, /[._]/); member = ""
             for (i = 1; i <= n; i++) member = member toupper(substr(parts[i], 1, 1)) substr(parts[i], 2)
             print $1 "\t" $2 "\t" member
           }' /tmp/coded.txt > /tmp/expected.txt

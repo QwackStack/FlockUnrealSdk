@@ -11,7 +11,8 @@ EFlockErrorCode FFlockErrorCodes::Parse(const FString& Code)
 	}
 
 	// "namespace.reason_words" -> split on '.'/'_' -> PascalCase each segment -> concat.
-	FString Normalized = Code.Replace(TEXT("."), TEXT("_"));
+	// The look-up ignores case, so the plan's codes, sent in capitals, are found too.
+	const FString Normalized = Code.Replace(TEXT("."), TEXT("_"));
 	TArray<FString> Parts;
 	Normalized.ParseIntoArray(Parts, TEXT("_"), /*InCullEmpty*/ true);
 

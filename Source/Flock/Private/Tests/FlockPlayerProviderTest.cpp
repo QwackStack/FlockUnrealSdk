@@ -490,4 +490,68 @@ bool FFlockPlayerClearCacheTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ── A record made after the first read is found, and with no connection the read still answers "none" ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockPlayerMyDataMadeLaterTest, "Flock.Player.Provider.ARecordMadeAfterTheFirstRead_IsFound",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockPlayerMyDataMadeLaterTest::RunTest(const FString& Parameters)
+{
+	const auto Page = [](const FString& Rows, int32 Total)
+	{
+		return FString::Printf(TEXT("{\"items\":[%s],\"total\":%d,\"page\":1,\"limit\":100}"), *Rows, Total);
+	};
+	const auto Coins = [](const FFlockPlayerData& Row) { int32 Value = -1; Row.Data.TryGetInt(TEXT("Coins"), Value); return Value; };
+	FFixture Fx;
+	Fx.SignIn();
+	const FString WalletRow = PlayerDataObj(TEXT("pd-1"), TEXT("wallet"), 5);
+	Fx.Fake->On(TEXT("player_data?page=1"), FFlockFakeTransport::Ok(Page(WalletRow, 1)));
+
+	TFlockResult<FFlockPlayerData> Heard;
+	const auto Read = [&Fx, &Heard](const TCHAR* Template)
+	{
+		Heard = TFlockResult<FFlockPlayerData>();
+		Fx.Provider->GetMyDataByTemplate(Template, [&Heard](TFlockResult<FFlockPlayerData> R) { Heard = R; });
+	};
+	Read(TEXT("progress"));
+	TestTrue(TEXT("no record yet: an empty one"), Heard.bSuccess && Heard.Value.Id.IsEmpty());
+	TestEqual(TEXT("one read, as the first one asked the server just now"), Fx.Fake->CountTo(TEXT("player_data")), 1);
+
+	// Made elsewhere since, while a write of this game's changed the wallet kept in memory.
+	FFlockPlayerData Spent;
+	Fx.Provider->GetMyDataByTemplate(TEXT("wallet"), [&Spent](TFlockResult<FFlockPlayerData> R) { Spent = R.Value; });
+	const TSharedRef<FJsonObject> Fewer = MakeShared<FJsonObject>();
+	Fewer->SetNumberField(TEXT("Coins"), 3);
+	Spent.Data = FFlockStructuredData::FromWireData(MakeShared<FJsonValueObject>(Fewer));
+	Fx.Provider->ApplyServerPlayerData(Spent);
+	Fx.Fake->On(TEXT("player_data?page=1"), FFlockFakeTransport::Ok(Page(WalletRow + TEXT(",") + PlayerDataObj(TEXT("pd-2"), TEXT("progress"), 9), 2)));
+	Read(TEXT("progress"));
+	TestTrue(TEXT("the record made since is found"), Heard.bSuccess && Heard.Value.Id == TEXT("pd-2"));
+	TestEqual(TEXT("with one more read"), Fx.Fake->CountTo(TEXT("player_data")), 2);
+	Read(TEXT("progress"));
+	TestEqual(TEXT("and it is kept"), Fx.Fake->CountTo(TEXT("player_data")), 2);
+	Read(TEXT("wallet"));
+	TestEqual(TEXT("a record already kept stays as the game last wrote it"), Coins(Heard.Value), 3);
+
+	// Still missing, and the server cannot be reached: none, as before, not a failure.
+	Fx.Fake->On(TEXT("player_data?page=1"), FFlockFakeTransport::Offline());
+	Read(TEXT("quests"));
+	TestTrue(TEXT("offline, a missing record is still an empty one"), Heard.bSuccess && Heard.Value.Id.IsEmpty());
+	// Known to be offline, it is not asked at all: a game's default retries would hold the answer back for seconds.
+	const int32 Asked = Fx.Fake->CountTo(TEXT("player_data"));
+	Fx.Provider->SetReachabilityProbe([]() { return false; });
+	Read(TEXT("quests"));
+	TestTrue(TEXT("known to be offline, still an empty one"), Heard.bSuccess && Heard.Value.Id.IsEmpty());
+	TestEqual(TEXT("and nothing was sent"), Fx.Fake->CountTo(TEXT("player_data")), Asked);
+	Fx.Provider->SetReachabilityProbe(nullptr);
+	// A refusal is an answer, so the caller hears it.
+	Fx.Fake->On(TEXT("player_data?page=1"), FFlockFakeTransport::Coded(422, TEXT("request.validation_failed")));
+	Read(TEXT("quests"));
+	TestFalse(TEXT("a refused read says so"), Heard.bSuccess);
+	Read(TEXT("wallet"));
+	TestTrue(TEXT("and the records kept are still there"), Heard.bSuccess && Coins(Heard.Value) == 3);
+
+	Cleanup(Fx.Dir);
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS

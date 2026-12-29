@@ -181,7 +181,7 @@ Assets->PreloadWhere(
 ## Caching
 
 **The asset list** is snapshot-cached like every other read, scoped to the game version, so it still
-answers when the network is down.
+answers when the network is down. Once the server answers again, reads ask it.
 
 **Downloaded bytes** have their own binary cache, separate from the snapshot store and living under the
 project's persistent download directory — the location that stays writable on console and mobile. Entries

@@ -57,7 +57,8 @@ namespace
 
 		FString Type;
 		Field->TryGetStringField(TEXT("type"), Type);
-		Type.ToLowerInline();
+		Type = Type.TrimStartAndEnd().ToLower();
+		Type.RemoveFromEnd(TEXT("?")); // An optional field's type ends in one; its value reads the same.
 
 		if (Type == TEXT("object") && Value->Type == EJson::Array)
 		{

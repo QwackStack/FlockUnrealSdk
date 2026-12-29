@@ -1364,4 +1364,29 @@ bool FFlockCommandFlushStopsForAnotherSpellingTest::RunTest(const FString& Param
 	return true;
 }
 
+// ── A 404 no Flock server wrote (a proxy, a wrong address) keeps the write; Flock's own 404 drops it ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandFlushNotFoundTest, "Flock.Command.Provider.FlushDropsOnlyBackendCodedNotFound",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockCommandFlushNotFoundTest::RunTest(const FString& Parameters)
+{
+	const auto QueuedAfter = [](const FFlockHttpResponse& Answer)
+	{
+		FFixture Fx;
+		Fx.SignIn();
+		Fx.bReachable = false;
+		Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), 1), nullptr);
+		Fx.bReachable = true;
+		Fx.Fake->On(TEXT("game_command/update_player_data"), Answer);
+		Fx.Commands->FlushPendingWrites(nullptr);
+		const int32 Queued = Fx.Commands->GetPendingWriteCount();
+		Cleanup(Fx.Dir);
+		return Queued;
+	};
+	TestEqual(TEXT("a page's 404 keeps the write"), QueuedAfter(FFlockFakeTransport::Status(404, TEXT("<html>Not Found</html>"))), 1);
+	TestEqual(TEXT("so does a refused game"), QueuedAfter(FFlockFakeTransport::Coded(404, TEXT("game.game_not_found"))), 1);
+	TestEqual(TEXT("Flock's own drops it"), QueuedAfter(FFlockFakeTransport::Coded(404, TEXT("game_command.player_data_not_found"))), 0);
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS

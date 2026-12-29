@@ -195,8 +195,14 @@ shop_item.shop_not_found
 #                          that does not exist, as when API URL ends in /v1, or a record a route did not find), request.method_not_allowed and
 #                          request.validation_failed (a member missing from the body) measured live 2026-10-15;
 #                          the rest read in the backend's handler.
+# EXTRAS_PAUSED            - 402 when relay credentials are asked for while the studio has an unpaid bill. Sent in capitals, same source.
+# API_CALLS_LIMIT_EXCEEDED, ANALYTICS_EVENTS_LIMIT_EXCEEDED - 429 once the studio's plan is used up for the period. Sent in
+#                          capitals. Read in the backend's code (packages/quota) on 2026-12-29.
 leaderboard.not_found
 analytics.currency_not_found
+API_CALLS_LIMIT_EXCEEDED
+ANALYTICS_EVENTS_LIMIT_EXCEEDED
+EXTRAS_PAUSED
 multiplayer.join_code_unavailable
 multiplayer.already_in_session
 multiplayer.seat_mint_limit

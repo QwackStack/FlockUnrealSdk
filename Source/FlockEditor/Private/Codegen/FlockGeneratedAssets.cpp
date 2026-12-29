@@ -2,6 +2,7 @@
 
 #include "Codegen/FlockGeneratedAssets.h"
 
+#include "Editor.h"
 #include "Algo/Count.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Codegen/FlockCodegenPaths.h"
@@ -75,7 +76,7 @@ bool FFlockGeneratedAssets::IsMarked(const FAssetData& Asset)
 }
 
 UPackage* FFlockGeneratedAssets::OpenPackageFor(const FString& ContentRoot, const FString& AssetName,
-	const UClass* AssetClass, FString& OutProblem)
+	const UClass* AssetClass, FString& OutProblem, bool bReplaceUnmarked)
 {
 	const FString PackageName = FString::Printf(TEXT("%s/%s"), *ContentRoot, *AssetName);
 	UPackage* Package = CreatePackage(*PackageName);
@@ -94,6 +95,16 @@ UPackage* FFlockGeneratedAssets::OpenPackageFor(const FString& ContentRoot, cons
 				"generated in its place. Rename or move it, or set Generated Content Path in Project Settings > Plugins > "
 				"Flock SDK Settings > Codegen to a folder of its own, such as /Game/Flock/Generated."),
 			*Existing->GetPathName(), *Existing->GetClass()->GetName(), *AssetClass->GetName());
+		return nullptr;
+	}
+	if (Existing && !bReplaceUnmarked && !IsMarked(FAssetData(Existing)))
+	{
+		OutProblem = FString::Printf(
+			TEXT("'%s' carries no Flock codegen mark, so it was taken for the game's own: it was left as it is and nothing was "
+				"generated in its place. Rename or move it, or set Generated Content Path in Project Settings > Plugins > Flock SDK "
+				"Settings > Codegen to a folder of its own, such as /Game/Flock/Generated. If a Flock SDK before 1.38.2 generated it, "
+				"delete it. Then sync again."),
+			*Existing->GetPathName());
 		return nullptr;
 	}
 	return Package;
@@ -135,6 +146,12 @@ FFlockGeneratedAssets::FDeleteResult FFlockGeneratedAssets::DeleteUnder(const FS
 	}
 	if (Generated.Num() > 0)
 	{
+		// The undo history remembers the graphs an earlier sync replaced, and what they refer to could then not be deleted. The
+		// engine clears it too when it deletes an asset the history holds.
+		if (GEditor)
+		{
+			GEditor->ResetTransaction(NSLOCTEXT("Flock", "DeleteGeneratedAssets", "Delete Flock's generated assets"));
+		}
 		Result.Deleted = ObjectTools::DeleteAssets(Generated, bShowConfirmation);
 	}
 

@@ -313,7 +313,8 @@ Sdk->GetShopProvider()->RedeemStoreReceipt(ShopItemId,
 - **Catalog reads are cached and snapshot-backed.** Shops and items are memoized in-process and written to
   the offline snapshot, so a returning player with no connection still sees the store. Prices come from
   that snapshot too, so treat a displayed price as advisory until the purchase succeeds — the server is
-  the authority.
+  the authority. An answer read from the snapshot is kept in memory only until the server answers again; reads ask
+  it from then on.
 - **Purchases report themselves to analytics.** Started / Purchased / Failed transactions are dispatched
   alongside the call for revenue metrics. They are fire-and-forget: a failed analytics call never fails a
   purchase, and analytics being disabled, or the player's consent missing or withdrawn, simply skips them.

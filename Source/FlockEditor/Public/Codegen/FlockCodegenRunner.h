@@ -44,6 +44,9 @@ public:
 		/** True when the backend cut a new version under the configured name since the last bake. */
 		bool bBakeStale = false;
 
+		/** True when the last sync's output already matched, so nothing was written. The counts of what was generated stay 0. */
+		bool bAlreadyCurrent = false;
+
 		// ── C++ target only ──
 
 		/** True when this run emitted a generated C++ module rather than Blueprint assets. */
@@ -103,7 +106,9 @@ public:
 	 */
 	static FCleanResult CleanAt(const FString& ContentPath, const FString& GeneratedRoot, bool bShowConfirmation);
 
-	/** Emits from an already-fetched snapshot, for this project. Synchronous, and the half worth testing. */
+	/**
+	 * Emits from an already-fetched snapshot, for this project. Refuses a Game Version that declares nothing, and writes nothing
+	 * when the last sync's output already matches (FFlockCodegenManifest::Compare) and that sync gave no warning. Synchronous, and the half worth testing. */
 	static FRunResult EmitAll(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath,
 		const FString& GeneratedCodeRoot);
 

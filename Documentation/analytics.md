@@ -294,8 +294,8 @@ A flush with nothing queued, one already running, or nobody signed in succeeds w
 - **A send the server answered without accepting counts against the entries it carried.** A gameplay event
   or log entry is dropped after 50 of those. After each one the interval flush waits twice as long, up to 15
   minutes, so a server outage uses up hours of retries rather than minutes.
-- **A refusal of the build's API key, or of a game version that belongs to another game, counts against
-  nothing**: it says nothing about the entries. They are sent once the build has the right version, or once the server
+- **A refusal of the build's API key, or about its Game Version, counts against
+  nothing** (any `game.` or `game_version.` code): it says nothing about the entries. They are sent once the build has the right version, or once the server
   takes the same API key again: a build with a new key keeps its own entries and never sends the old key's.
 - **An entry the server refuses outright is dropped.** When the server refuses a whole batch because of
   what is in it, the entries are sent one at a time, so only the entry it refused is lost.

@@ -52,10 +52,11 @@ bool FFlockRetryHandler::ShouldRetry(const FFlockError& Error, bool bIdempotent)
 	}
 
 	// A 5xx that names a setting stays the same until someone fixes it: the game's payment keys the server cannot read
-	// (503, fixed by the studio), and no address for a payment provider to confirm a payment (503, fixed by whoever runs
-	// the Flock server).
+	// (503, fixed by the studio), and no address for a payment provider to confirm a payment (503) or no key to sign the
+	// player's token with (500), both fixed by whoever runs the Flock server.
 	if (Error.ErrorCode == EFlockErrorCode::PaymentProviderCredentialsUnreadable
-		|| Error.ErrorCode == EFlockErrorCode::ShopRealCurrencySettlementUnavailable)
+		|| Error.ErrorCode == EFlockErrorCode::ShopRealCurrencySettlementUnavailable
+		|| Error.ErrorCode == EFlockErrorCode::PlayerGameJwkNotConfigured)
 	{
 		return false;
 	}

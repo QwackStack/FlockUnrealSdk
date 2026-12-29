@@ -1107,6 +1107,47 @@ bool FFlockNotificationClearCacheKeepsTemplatesTest::RunTest(const FString& Para
 	return true;
 }
 
+// An inbox still on its way when the cache is cleared is not left on the device, and a template read offline is asked for again.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockNotificationClearInFlightTest, "Flock.Notification.Provider.AnswersAcrossAClearOrReadOfflineAreNotKept",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockNotificationClearInFlightTest::RunTest(const FString& Parameters)
+{
+	FString Dir;
+	{
+		FFixture F;
+		Dir = F.Dir;
+		F.SignIn();
+		F.Fake->bDeferred = true;
+		bool bHeard = false;
+		F.Provider->GetNotifications([&](TFlockResult<FFlockNotificationPage> Result) { bHeard = Result.bSuccess; });
+		F.Provider->ClearCache();
+		F.Fake->FlushPending();
+		TestTrue(TEXT("the caller still hears it"), bHeard);
+		F.Fake->bDeferred = false;
+		F.Provider->GetTemplateByName(TEXT("welcome"), FString(), [](TFlockResult<FFlockNotificationTemplate>) {});
+	}
+	FFixture F2(Dir);
+	F2.SignIn();
+	bool bReachable = false;
+	F2.GoOffline();
+	F2.Provider->SetReachabilityProbe([&bReachable]() { return bReachable; });
+	F2.Provider->GetNotifications([&](TFlockResult<FFlockNotificationPage> Result)
+	{
+		TestFalse(TEXT("the cleared inbox was not saved again"), Result.bSuccess);
+	});
+	bool bOffline = false;
+	F2.Provider->GetTemplateByName(TEXT("welcome"), FString(), [&](TFlockResult<FFlockNotificationTemplate> Result) { bOffline = Result.bSuccess; });
+	TestTrue(TEXT("the template is served offline"), bOffline);
+	const int32 Before = F2.Fake->CountTo(TEXT("by-name"));
+	bReachable = true;
+	F2.RouteAll();
+	F2.Provider->GetTemplateByName(TEXT("welcome"), FString(), [](TFlockResult<FFlockNotificationTemplate>) {});
+	TestTrue(TEXT("and asked for again once connected"), F2.Fake->CountTo(TEXT("by-name")) > Before);
+	Cleanup(Dir);
+	return true;
+}
+
 // NF-20: the platform mapping. This is the one piece of sub-feature C that can be covered at all in an
 // automation run — the real call site reads the running platform, which is Windows here forever. Pure and
 // string-in for exactly that reason.
@@ -1577,7 +1618,7 @@ bool FFlockNotificationCancelAllTest::RunTest(const FString& Parameters)
 
 	// The server reports both as pending — that list, not the local one, is what gets cancelled now.
 	F.RouteScheduleList({ TEXT("sch-1"), TEXT("sch-2") });
-	F.RouteCancel(TEXT("sch-2"), FFlockFakeTransport::Status(404, TEXT("{\"detail\":\"gone\"}")));
+	F.RouteCancel(TEXT("sch-2"), FFlockFakeTransport::Coded(404, TEXT("request.not_found")));
 	F.RouteCancel(TEXT("sch-1"), FFlockFakeTransport::Ok(ScheduledBody(/*bCanceled*/ true)));
 
 	bool bDone = false;

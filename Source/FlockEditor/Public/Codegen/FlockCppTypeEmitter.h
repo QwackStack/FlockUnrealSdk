@@ -73,13 +73,18 @@ public:
 	{
 		TArray<FString> Templates;
 		TArray<FString> Configs;
+
+		/** Those, and every name a type of the project or the engine already uses: what a nested struct may not be called. */
+		TSet<FString> Taken;
 	};
 
 	/**
 	 * Every template's and config's struct name, templates first: where two would share one, the later takes
-	 * `_2`, `_3`..., the rule the Blueprint tier follows. Both C++ emitters name structs through this.
+	 * `_2`, `_3`..., the rule the Blueprint tier follows, and so does one whose name a native class or struct outside
+	 * ModuleName has: the header tool refuses two types whose names differ in their first letter alone. Both C++ emitters
+	 * name structs through this.
 	 */
-	static FStructNames MakeStructNames(const FFlockSchemaSnapshot& Snapshot);
+	static FStructNames MakeStructNames(const FFlockSchemaSnapshot& Snapshot, const FString& ModuleName = FString());
 
 	/** Text for between the quotes of a generated `TEXT("...")`: quotes, backslashes and control characters escaped. */
 	static FString ToCppStringContents(const FString& Text);

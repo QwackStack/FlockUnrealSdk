@@ -584,7 +584,7 @@ FFlockFunctionLibraryEmitter::FEmitResult FFlockFunctionLibraryEmitter::BuildLib
 FFlockFunctionLibraryEmitter::FEmitResult FFlockFunctionLibraryEmitter::Emit(
 	const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath,
 	const TMap<FString, UUserDefinedStruct*>& StructsById, const TArray<FFlockEnumLookupSpec>& EnumLookups,
-	FString& OutError)
+	FString& OutError, bool bReplaceUnmarked)
 {
 	FEmitResult Result;
 
@@ -594,7 +594,7 @@ FFlockFunctionLibraryEmitter::FEmitResult FFlockFunctionLibraryEmitter::Emit(
 		return Result;
 	}
 
-	UPackage* Package = FFlockGeneratedAssets::OpenPackageFor(Root, LibraryAssetName, UBlueprint::StaticClass(), OutError);
+	UPackage* Package = FFlockGeneratedAssets::OpenPackageFor(Root, LibraryAssetName, UBlueprint::StaticClass(), OutError, bReplaceUnmarked);
 	if (!Package)
 	{
 		return Result;

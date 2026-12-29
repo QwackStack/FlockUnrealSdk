@@ -8,9 +8,31 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [1.59.0] - 2026-12-29
 
 A player's no now reaches everything it should: a recording being uploaded, one waiting on the device, and analytics an earlier launch
-left behind.
+left behind. What the SDK read while offline no longer outlives the connection's return, and a schema sync writes only what changed.
+
+### Added
+
+- Error codes `ApiCallsLimitExceeded` and `AnalyticsEventsLimitExceeded`, for a studio that has used up its Flock plan for the
+  period, and `ExtrasPaused`, for one whose multiplayer relay is paused over an unpaid bill, each with its own fix. They read `Unknown` before.
+- `FFlockError::IsAboutTheGamesKeyOrVersion()` (C++ only): true for any refusal about the build's API key or Game Version.
 
 ### Changed
+
+- **The drift check (`-run=FlockEditor.FlockCodegen -mode=verify`) also reports output made by another version of the Flock SDK, for another
+  Codegen Target, or changed by hand or missing.** It compared the schema alone. **What you need to do:** after updating the SDK, run
+  Sync Schemas once and commit what it writes, or the check answers `2`.
+- **`FlockCurrencyId` also lists the currencies your `currency`-tagged template holds** under `game_currencies`, so `Add Funds` can grant
+  one no shop item is priced in. **What you need to do:** run Sync Schemas to get them. A new currency goes to the end of the list. A currency whose name makes the same
+  member as another's (`gem` beside `Gem`) takes `_2`, and which of the two has it can move when one is added: check the picks and the C++ code
+  that name either. The two were one entry before.
+- **A sync leaves a struct, enum or Blueprint of your own alone** when it has the name of one codegen writes, and warns. It was replaced
+  before. The first sync after a Flock SDK before 1.38.2 still replaces it, as that SDK marked none of its own assets. **What you need to
+  do:** nothing, unless the warning names an asset a Flock SDK before 1.38.2 generated: delete that one and sync again.
+- A read by template of the player's own data asks the server again when the player had no record of it, instead of answering empty until
+  the next sign-in. The wallet and reads by tag do the same. **What you need to do:** handle a failure there, which a server error now
+  gives (with no connection the answer is still empty), and keep the answer yourself if you read it every frame.
+- While the server answers with a temporary error, a read served from the device's saved copy asks the server again each time. That copy was
+  kept in memory for the rest of the launch. **What you need to do:** nothing.
 
 - **A "Not now" now deletes this player's recordings that were not sent yet** (Protokite Playtest). An answer that does not allow the
   screen to be recorded deletes the recordings of the open session whose upload failed, and those still waiting for a session to
@@ -24,6 +46,30 @@ left behind.
 
 ### Fixed
 
+- **A sync could change which item or currency a Blueprint node had picked.** After a new shop item, currency or achievement, a picked entry of
+  `FlockShopItemId`, `FlockCurrencyId` or `FlockAchievementId` could become its neighbour, so a node bought or granted another one. An entry
+  now stays itself, renamed on the dashboard or not, and new ones go to the end of the list. **What you need to do:** open the nodes and variables where you picked one and
+  check it once: a sync by an earlier SDK may have moved it.
+- **A config, shop, leaderboard, asset or template read while offline stayed in memory after the connection came back**, so the game
+  went on seeing the old values until the next launch. Reads ask the server now once it answers again.
+- An answer still on its way when `ClearCache()` was called was kept, in memory and on disk, a player's notifications included. It
+  still answers its caller, and a read made after that answer asks the server.
+- A player's record made after the first read of their data was not found until the next sign-in.
+- **An optional list, dictionary or object field** (`list?`, `dict?`, `object?`) read as raw JSON text, and the Blueprint target generated it as a
+  data handle. It now reads and generates like the field without the `?`. **What you need to do:** change code that parsed such a field
+  from text. On the Blueprint target, run Sync Schemas, then reconnect the pins of a field that changed type.
+- **Queued saves and analytics events were thrown away** when the server refused the build's API key or Game Version for a reason
+  other than a missing or invalid key or another game's version, or when a 404 with no code came back, as from a proxy. A refusal of the key or
+  version now counts against nothing, and a 404 with no code keeps them for up to 50 answered attempts.
+- A sign-in refused because the game has no signing key on the server is not sent again, and its fix says to ask Flock support. It pointed
+  at a dashboard page that does not exist.
+- The fix for a config id that belongs to no config of the game says so.
+- **A sync against a Game Version with no content deleted the generated code** and reported success. It is refused now, and what the last
+  sync generated is kept.
+- Clean Generated, and a switch of Codegen Target to C++, could leave generated assets behind after two syncs in one editor session. Both
+  now clear the editor's undo history when they delete.
+- A sync that finds nothing changed writes nothing. It saved every generated asset again.
+- A generated C++ struct takes a suffix when a `USTRUCT` or `UCLASS` of the project or the engine already has its name. The project stopped compiling.
 - **Analytics an earlier launch had queued was sent although the player had said no**, or before they answered in a build with Analytics
   Require Explicit Consent on. Nothing queued is sent now without consent; what waits for a first answer is sent once the player agrees.
 - **A recording could still be uploaded after the player said no** (Protokite Playtest). When the first attempt failed, the second went out without

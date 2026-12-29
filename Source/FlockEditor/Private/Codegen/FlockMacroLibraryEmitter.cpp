@@ -843,7 +843,7 @@ FFlockMacroLibraryEmitter::FEmitResult FFlockMacroLibraryEmitter::BuildLibrary(
 }
 
 FFlockMacroLibraryEmitter::FEmitResult FFlockMacroLibraryEmitter::Emit(const FFlockSchemaSnapshot& Snapshot,
-	const FString& ContentPath, const FFlockFunctionLibraryEmitter::FEmitResult& Functions, FString& OutError)
+	const FString& ContentPath, const FFlockFunctionLibraryEmitter::FEmitResult& Functions, FString& OutError, bool bReplaceUnmarked)
 {
 	FEmitResult Result;
 
@@ -853,7 +853,7 @@ FFlockMacroLibraryEmitter::FEmitResult FFlockMacroLibraryEmitter::Emit(const FFl
 		return Result;
 	}
 
-	UPackage* Package = FFlockGeneratedAssets::OpenPackageFor(Root, LibraryAssetName, UBlueprint::StaticClass(), OutError);
+	UPackage* Package = FFlockGeneratedAssets::OpenPackageFor(Root, LibraryAssetName, UBlueprint::StaticClass(), OutError, bReplaceUnmarked);
 	if (!Package)
 	{
 		return Result;

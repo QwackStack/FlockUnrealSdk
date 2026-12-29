@@ -58,6 +58,9 @@ public:
 	 */
 	bool IsLikelyOffline() const;
 
+	/** True from a request that could not reach the server until one is answered: also after IsLikelyOffline has run out. */
+	bool IsWaitingToReachServer() const { return OfflineSinceSeconds >= 0.0; }
+
 	/** Shortens the re-probe window so a test needn't wait it out. */
 	void SetOfflineLatchSecondsForTesting(float InSeconds) { OfflineLatchSeconds = InSeconds; }
 

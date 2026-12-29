@@ -2,12 +2,18 @@
 
 #include "Codegen/FlockCodegenManifest.h"
 
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Codegen/FlockCodegenPaths.h"
+#include "Codegen/FlockCppModuleEmitter.h"
+#include "Codegen/FlockGeneratedAssets.h"
+#include "Codegen/FlockGeneratedFiles.h"
 #include "Codegen/FlockSchemaHasher.h"
 #include "FlockSubsystem.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Misc/SecureHash.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -22,6 +28,9 @@ namespace
 	const TCHAR* const KeyTemplateCount = TEXT("player_template_count");
 	const TCHAR* const KeyConfigCount = TEXT("game_config_count");
 	const TCHAR* const KeyShopCount = TEXT("shop_count");
+	const TCHAR* const KeyTarget = TEXT("target");
+	const TCHAR* const KeyOutputHash = TEXT("output_hash");
+	const TCHAR* const KeyWarningCount = TEXT("warning_count");
 }
 
 FFlockCodegenManifest FFlockCodegenManifest::FromSnapshot(const FFlockSchemaSnapshot& Snapshot)
@@ -47,6 +56,9 @@ FString FFlockCodegenManifest::ToJson() const
 	Object->SetNumberField(KeyTemplateCount, PlayerTemplateCount);
 	Object->SetNumberField(KeyConfigCount, GameConfigCount);
 	Object->SetNumberField(KeyShopCount, ShopCount);
+	Object->SetStringField(KeyTarget, Target);
+	Object->SetStringField(KeyOutputHash, OutputHash);
+	Object->SetNumberField(KeyWarningCount, WarningCount);
 
 	// Pretty-printed on purpose: this file is committed alongside generated code, so a human reads it in
 	// a diff. It is small enough that the formatting costs nothing.
@@ -81,6 +93,9 @@ bool FFlockCodegenManifest::TryParse(const FString& Json, FFlockCodegenManifest&
 	Object->TryGetNumberField(KeyTemplateCount, OutManifest.PlayerTemplateCount);
 	Object->TryGetNumberField(KeyConfigCount, OutManifest.GameConfigCount);
 	Object->TryGetNumberField(KeyShopCount, OutManifest.ShopCount);
+	Object->TryGetStringField(KeyTarget, OutManifest.Target);
+	Object->TryGetStringField(KeyOutputHash, OutManifest.OutputHash);
+	Object->TryGetNumberField(KeyWarningCount, OutManifest.WarningCount);
 	return true;
 }
 
@@ -142,7 +157,84 @@ EFlockCodegenDrift FFlockCodegenManifest::Compare(const FFlockCodegenManifest& S
 	{
 		return EFlockCodegenDrift::ContentChanged;
 	}
+	if (!Stored.SdkVersion.Equals(UFlockSubsystem::SdkVersion, ESearchCase::CaseSensitive))
+	{
+		return EFlockCodegenDrift::SdkVersionChanged;
+	}
 	return EFlockCodegenDrift::Current;
+}
+
+EFlockCodegenDrift FFlockCodegenManifest::Compare(const FFlockCodegenManifest& Stored, const FFlockSchemaSnapshot& Fresh,
+	EFlockCodegenTarget Target, const FString& GeneratedRoot, const FString& ContentPath)
+{
+	const EFlockCodegenDrift Drift = Compare(Stored, Fresh);
+	if (Drift != EFlockCodegenDrift::Current)
+	{
+		return Drift;
+	}
+	if (!Stored.Target.Equals(NameOf(Target), ESearchCase::CaseSensitive))
+	{
+		return EFlockCodegenDrift::TargetChanged;
+	}
+	return Stored.OutputHash.Equals(HashOutput(GeneratedRoot, ContentPath), ESearchCase::CaseSensitive)
+		? EFlockCodegenDrift::Current : EFlockCodegenDrift::OutputChanged;
+}
+
+FString FFlockCodegenManifest::HashOutput(const FString& GeneratedRoot, const FString& ContentPath)
+{
+	// Name, then content, of each: sorted, so the order the disk or the registry lists them in does not matter.
+	TArray<FString> Lines;
+
+	FString ContentRoot;
+	FString PathError;
+	if (FFlockCodegenPaths::TryResolveContentRoot(ContentPath, ContentRoot, PathError))
+	{
+		IAssetRegistry& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+		Registry.ScanPathsSynchronous({ ContentRoot }, /*bForceRescan*/ true);
+		TArray<FAssetData> Assets;
+		Registry.GetAssetsByPath(FName(*ContentRoot), Assets, /*bRecursive*/ true);
+		for (const FAssetData& Asset : Assets)
+		{
+			if (FFlockGeneratedAssets::IsMarked(Asset))
+			{
+				const FString Path = FPackageName::LongPackageNameToFilename(Asset.PackageName.ToString(), FPackageName::GetAssetPackageExtension());
+				Lines.AddUnique(Asset.PackageName.ToString() + TEXT(" ") + LexToString(FMD5Hash::HashFile(*Path)));
+			}
+		}
+	}
+
+	const FString ManifestHeader = FFlockCppModuleEmitter::ModuleNameFromRoot(GeneratedRoot) + TEXT("Manifest.h");
+	TArray<FString> Files;
+	IFileManager::Get().FindFilesRecursive(Files, *GeneratedRoot, TEXT("*"), /*Files*/ true, /*Directories*/ false);
+	for (const FString& File : Files)
+	{
+		if (!FFlockGeneratedFiles::IsGenerated(File))
+		{
+			continue;
+		}
+		FString Text;
+		FFileHelper::LoadFileToString(Text, *File);
+		// Source control may check a file out with other line endings.
+		Text.ReplaceInline(TEXT("\r"), TEXT(""), ESearchCase::CaseSensitive);
+		if (FPaths::GetCleanFilename(File).Equals(ManifestHeader, ESearchCase::IgnoreCase))
+		{
+			// Its time of generation is no part of what was generated.
+			TArray<FString> Rows;
+			Text.ParseIntoArray(Rows, TEXT("\n"), /*InCullEmpty*/ false);
+			Rows.RemoveAll([](const FString& Row) { return Row.Contains(TEXT(" GeneratedAtUtc = ")); });
+			Text = FString::Join(Rows, TEXT("\n"));
+		}
+		const FTCHARToUTF8 Bytes(*Text);
+		Lines.Add(File.RightChop(GeneratedRoot.Len()) + TEXT(" ") + FMD5::HashBytes(reinterpret_cast<const uint8*>(Bytes.Get()), Bytes.Length()));
+	}
+
+	Lines.Sort([](const FString& A, const FString& B) { return A.Compare(B, ESearchCase::CaseSensitive) < 0; });
+	return FMD5::HashAnsiString(*FString::Join(Lines, TEXT("\n")));
+}
+
+FString FFlockCodegenManifest::NameOf(EFlockCodegenTarget Target)
+{
+	return StaticEnum<EFlockCodegenTarget>()->GetNameStringByValue(static_cast<int64>(Target));
 }
 
 FString FFlockCodegenManifest::Describe(EFlockCodegenDrift Drift, const FFlockCodegenManifest& Stored,
@@ -163,6 +255,15 @@ FString FFlockCodegenManifest::Describe(EFlockCodegenDrift Drift, const FFlockCo
 		return FString::Printf(
 			TEXT("The schemas for game_version_id='%s' changed since the code was generated (fields, types, tags, shop items, or currencies). Re-run Flock > Sync Schemas."),
 			*Fresh.GameVersionId);
+	case EFlockCodegenDrift::SdkVersionChanged:
+		return FString::Printf(
+			TEXT("Generated code was made by Flock SDK %s and this is %s, which may generate it differently. Re-run Flock > Sync Schemas."),
+			Stored.SdkVersion.IsEmpty() ? TEXT("of an unknown version") : *Stored.SdkVersion, *UFlockSubsystem::SdkVersion);
+	case EFlockCodegenDrift::TargetChanged:
+		return TEXT("Codegen Target was changed since the code was generated. Re-run Flock > Sync Schemas.");
+	case EFlockCodegenDrift::OutputChanged:
+		return TEXT("A generated file or asset is missing, or was changed since the last sync. Re-run Flock > Sync Schemas to write it again; "
+			"keep changes of your own in files and assets outside the generated folders.");
 	default:
 		return FString();
 	}

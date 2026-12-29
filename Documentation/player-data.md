@@ -94,7 +94,8 @@ Sdk->GetPlayerProvider()->GetWallet([](TFlockResult<FFlockWallet> Wallet)
 
 - **"My data" needs a signed-in player.** `GetMyDataByTemplate` / `ByTag` resolve the current player and
   fail with a Validation error when signed out. The first call paginates *all* of that player's rows and
-  caches them, so asking for a second template afterwards costs nothing.
+  caches them, so asking for a second template afterwards costs nothing. A template with no row in that cache is asked for
+  again each time, so a record made after the first read is found; offline that answer is the empty record.
 - **No row is not an error.** A player who has never written to a template comes back as a success with
   an empty record (empty `Id`), not a failure — check `Id` rather than the result flag.
 - **A ban is always fetched fresh** and is never cached, because it can change server-side at any moment.

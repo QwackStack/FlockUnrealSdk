@@ -87,8 +87,13 @@ namespace
 			{ EFlockErrorCode::GameConfigInvalidTag, TEXT("The backend does not accept that config tag. Pass a value from EFlockConfigTag — Any omits the filter — rather than a hand-typed string.") },
 			{ EFlockErrorCode::GameConfigPlayerNoGameVersion, FString(TEXT("The player has no game version attached. ")) + ResolveGameVersion },
 			{ EFlockErrorCode::GameConfigPlayerNotFound, LeavePlayerIdEmpty },
-			{ EFlockErrorCode::GamePatchGameConfigNotFound, TEXT("The patch points at a config that no longer exists. Re-check the config it patches in the Flock dashboard.") },
+			{ EFlockErrorCode::GamePatchGameConfigNotFound, TEXT("No config of this game has that id. Check the config id passed to the call; Flock Get Config By Name gives the id of one.") },
 			{ EFlockErrorCode::GamePatchPatchNotFound, FString(TEXT("No patch by that id. ")) + AuthorInDashboard },
+
+			// The studio's Flock plan. Sent in capitals, unlike every other code.
+			{ EFlockErrorCode::ApiCallsLimitExceeded, TEXT("The studio has made every API call its Flock plan allows for this period, so the server refuses calls until the period resets, or the plan is raised or an unpaid bill settled in the Flock dashboard. Analytics events are kept and sent again with a growing wait, and saves queued while offline with each later save, sign-in and return to the game; either is dropped after 50 answered attempts.") },
+			{ EFlockErrorCode::AnalyticsEventsLimitExceeded, TEXT("The studio has recorded every analytics event its Flock plan allows for this period, so the server refuses more until the period resets, or the plan is raised or an unpaid bill settled in the Flock dashboard. The queued events are kept and sent again, with a growing wait, for up to 50 answered attempts; other calls are not affected.") },
+			{ EFlockErrorCode::ExtrasPaused, TEXT("The studio has an unpaid Flock bill, so its paid extras, multiplayer relay among them, are paused. Settle the bill in the Flock dashboard, then try again.") },
 
 			// Game version — always an edit-time bake, never a runtime argument.
 			{ EFlockErrorCode::GameVersionGameVersionByNameNotFound, FString(TEXT("No game version by that name. ")) + ResolveGameVersion },
@@ -154,7 +159,7 @@ namespace
 			{ EFlockErrorCode::PlayerDeviceAlreadyRegistered, TEXT("This device already has an account. Call Flock Login With Device with the device id left empty (the id the SDK keeps for this install) or with the same id you registered, instead of registering it again.") },
 			{ EFlockErrorCode::PlayerEmailAlreadyRegistered, TEXT("That email already has an account. Call Flock Login With Email, or Flock Forgot Password if the password is lost.") },
 			{ EFlockErrorCode::PlayerExpiredToken, TEXT("The player's sign-in expired and could not be renewed. Sign the player in again; the SDK renews a sign-in by itself while its saved session is still valid.") },
-			{ EFlockErrorCode::PlayerGameJwkNotConfigured, TEXT("The game has no signing key configured, so nobody can authenticate. Set one up in the Flock dashboard.") },
+			{ EFlockErrorCode::PlayerGameJwkNotConfigured, TEXT("The game has no signing key on the server, so every sign-in, registration and token renewal fails. Nothing in the game fixes it, so the SDK does not send the call again. A game created in the Flock dashboard gets its key then: ask Flock support to issue one for this game.") },
 			{ EFlockErrorCode::PlayerGameVersionIdRequired, FString(TEXT("This route needs a game version. ")) + ResolveGameVersion },
 			{ EFlockErrorCode::PlayerGoogleAccountAlreadyRegistered, TEXT("That Google account is already registered. Call Flock Login With Google instead.") },
 			{ EFlockErrorCode::PlayerInvalidDeviceRegistrationRequest, TEXT("The device registration was rejected. Leave the device id empty to use the one the SDK keeps for this install (Flock Get This Device Id), or pass a stable id of your own — the same string on every launch, or the account cannot be found again.") },

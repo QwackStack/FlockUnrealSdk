@@ -87,7 +87,7 @@ FFlockCppAccessorEmitter::FEmitResult FFlockCppAccessorEmitter::Emit(const FFloc
 	};
 
 	// The type emitter's names, so a `_2` struct is the one each accessor means.
-	const FFlockCppTypeEmitter::FStructNames StructNames = FFlockCppTypeEmitter::MakeStructNames(Snapshot);
+	const FFlockCppTypeEmitter::FStructNames StructNames = FFlockCppTypeEmitter::MakeStructNames(Snapshot, ModuleName);
 
 	// ── Player templates: fetch into the typed struct, write it back ──
 	for (int32 TemplateIndex = 0; TemplateIndex < Snapshot.PlayerTemplates.Num(); ++TemplateIndex)

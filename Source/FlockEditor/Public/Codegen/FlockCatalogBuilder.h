@@ -31,7 +31,8 @@ public:
 	 * Creates or overwrites the catalog asset under the configured generated content path and saves it to
 	 * disk. False with OutError on any step; the package is left untouched on failure.
 	 */
-	static bool Save(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath, FString& OutError);
+	static bool Save(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath, FString& OutError,
+		bool bReplaceUnmarked = false);
 
 	/**
 	 * The top-level declared fields of a template's or config's verbatim `schema`. Nested children are not

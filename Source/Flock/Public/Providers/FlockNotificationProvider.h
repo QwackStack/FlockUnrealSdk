@@ -400,6 +400,8 @@ private:
 	/** Raises OnUnreadCountChanged. Only ever called with a count the server just reported. */
 	void RaiseUnreadCount(int32 Count, int32 ForSignIn) const;
 
+	virtual void ForgetWhatIsInMemory() override { TemplatesByName.Reset(); }
+
 	TSharedRef<FFlockAuthSession> Session;
 
 	/** Weak: the hub is a UObject owned by the subsystem and may be collected before this provider is. */

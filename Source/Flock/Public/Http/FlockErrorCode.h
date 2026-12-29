@@ -213,6 +213,11 @@ enum class EFlockErrorCode : uint8
 	// flock.* — made by this SDK, never sent by the server
 	/** flock.player_already_signed_in: a local player signed in as a player already signed in on this machine. */
 	FlockPlayerAlreadySignedIn,
+
+	// The studio's Flock plan, sent in capitals (API_CALLS_LIMIT_EXCEEDED). Last, so the numbers above stay what they were.
+	ApiCallsLimitExceeded,
+	AnalyticsEventsLimitExceeded,
+	ExtrasPaused,
 };
 
 /** Parses the backend's coded-error string into EFlockErrorCode. */

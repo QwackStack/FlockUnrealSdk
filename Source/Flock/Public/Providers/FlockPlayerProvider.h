@@ -146,6 +146,9 @@ public:
 		};
 	}
 
+protected:
+	virtual void ForgetWhatIsInMemory() override;
+
 private:
 	FString MakeUrl(const FString& Path) const { return FString::Printf(TEXT("%s/%s"), *VersionedApiUrl, *Path); }
 
@@ -175,6 +178,8 @@ private:
 
 	/** Returns the cached per-player row map, or (coalesced) paginates and caches it. */
 	void GetOrFetchPlayerData(const FString& PlayerId, TFunction<void(TFlockResult<TMap<FString, FFlockPlayerData>>)> OnComplete);
+	/** Reads every row of a player from the server (coalesced) and keeps those not kept already. */
+	void FetchPlayerData(const FString& PlayerId, TFunction<void(TFlockResult<TMap<FString, FFlockPlayerData>>)> OnComplete);
 	/** Fetches one page of a player's data and either recurses to the next page or finishes the coalesced fetch. */
 	void FetchPlayerDataPage(const FString& PlayerId, int32 Page, const TSharedRef<TMap<FString, FFlockPlayerData>>& Accumulated,
 		const TSharedRef<FPlayerDataRead>& Read);

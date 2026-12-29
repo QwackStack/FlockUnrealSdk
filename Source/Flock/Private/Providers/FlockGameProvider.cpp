@@ -21,6 +21,7 @@ FFlockGameProvider::FFlockGameProvider(const TSharedRef<FFlockHttpClient>& InCli
 
 void FFlockGameProvider::GetGame(TFunction<void(TFlockResult<FFlockGameSchema>)> OnComplete)
 {
+	ForgetAnswersReadOffline();
 	if (bGameFetched)
 	{
 		if (OnComplete)
@@ -41,25 +42,20 @@ void FFlockGameProvider::GetGame(TFunction<void(TFlockResult<FFlockGameSchema>)>
 			return ClientRef->Get<FFlockGameSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch game"),
-		[WeakSelf, OnComplete](TFlockResult<FFlockGameSchema> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf](const FFlockGameSchema& Read)
 		{
 			if (const TSharedPtr<FFlockGameProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess)
-				{
-					Self->Game = Result.Value;
-					Self->bGameFetched = true;
-				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
+				Self->Game = Read;
+				Self->bGameFetched = true;
 			}
 		});
 }
 
 void FFlockGameProvider::GetGameVersion(TFunction<void(TFlockResult<FFlockGameVersionSchema>)> OnComplete)
 {
+	ForgetAnswersReadOffline();
 	if (bVersionFetched)
 	{
 		if (OnComplete)
@@ -80,19 +76,13 @@ void FFlockGameProvider::GetGameVersion(TFunction<void(TFlockResult<FFlockGameVe
 			return ClientRef->Get<FFlockGameVersionSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch game version"),
-		[WeakSelf, OnComplete](TFlockResult<FFlockGameVersionSchema> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf](const FFlockGameVersionSchema& Read)
 		{
 			if (const TSharedPtr<FFlockGameProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess)
-				{
-					Self->GameVersion = Result.Value;
-					Self->bVersionFetched = true;
-				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
+				Self->GameVersion = Read;
+				Self->bVersionFetched = true;
 			}
 		});
 }
@@ -103,6 +93,7 @@ void FFlockGameProvider::GetGameVersionByName(const FString& Name, TFunction<voi
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FFlockGameVersionSchema* Cached = VersionsByName.Find(Name))
 	{
 		if (OnComplete)
@@ -126,28 +117,27 @@ void FFlockGameProvider::GetGameVersionByName(const FString& Name, TFunction<voi
 			return ClientRef->Get<FFlockGameVersionSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch game version by name"),
-		[WeakSelf, Name, OnComplete](TFlockResult<FFlockGameVersionSchema> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf, Name](const FFlockGameVersionSchema& Read)
 		{
 			if (const TSharedPtr<FFlockGameProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess)
-				{
-					Self->VersionsByName.Add(Name, Result.Value);
-				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
+				Self->VersionsByName.Add(Name, Read);
 			}
 		});
 }
 
-void FFlockGameProvider::ClearCache()
+void FFlockGameProvider::ForgetWhatIsInMemory()
 {
 	bGameFetched = false;
 	Game = FFlockGameSchema();
 	bVersionFetched = false;
 	GameVersion = FFlockGameVersionSchema();
 	VersionsByName.Reset();
+}
+
+void FFlockGameProvider::ClearCache()
+{
+	ForgetWhatIsInMemory();
 	DeleteSnapshotCategory(SnapshotCategory);
 }

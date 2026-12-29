@@ -108,8 +108,9 @@ namespace
 			return ExitCouldNotRun;
 		}
 
+		const UFlockConfig* Settings = GetDefault<UFlockConfig>();
 		const EFlockCodegenDrift Drift = bHasManifest
-			? FFlockCodegenManifest::Compare(Stored, Fetched.Value)
+			? FFlockCodegenManifest::Compare(Stored, Fetched.Value, Settings->CodegenTarget, GeneratedRoot, Settings->GeneratedContentPath)
 			: EFlockCodegenDrift::NeverGenerated;
 
 		const FString Summary = FFlockCodegenManifest::Describe(Drift, Stored, Fetched.Value);

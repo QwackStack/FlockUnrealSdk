@@ -133,6 +133,9 @@ public:
 	/** Drops the binary cache, the in-process index, and the asset snapshot category. */
 	void ClearCache();
 
+protected:
+	virtual void ForgetWhatIsInMemory() override;
+
 private:
 	FString MakeUrl(const FString& Path) const { return FString::Printf(TEXT("%s/%s"), *VersionedApiUrl, *Path); }
 
