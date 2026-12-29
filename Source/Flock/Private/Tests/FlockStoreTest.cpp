@@ -373,6 +373,24 @@ bool FFlockStoreDeliveredTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+FLOCK_STORE_TEST(FFlockStoreRefundedTest, "APurchaseSinceRefundedIsFinishedInTheStoreAndNotReportedCompleted")
+bool FFlockStoreRefundedTest::RunTest(const FString& Parameters)
+{
+	// The server answers a repeat of a refunded purchase with its first delivery's rewards and the status it has now.
+	AddExpectedError(TEXT("was refunded"), EAutomationExpectedErrorFlags::Contains, 1);
+	FFixture F(FFlockFakeTransport::Ok(Delivered.Replace(TEXT("\"paid\""), TEXT("\"refunded\""))));
+	F.Store->OnBuy = [&F](const FString& ProductId) { F.Store->PayFromTheDialog(ProductId, TEXT("token-1")); };
+	F.SignIn(TEXT("player-a"));
+	F.Connect();
+	const TAnswer<TFlockResult<FFlockPurchaseResult>> Answer = F.Buy(TEXT("gems"));
+	TestEqual(TEXT("Finished, so the store stops handing it back"), F.Store->Count(TEXT("finish:token-1")), 1);
+	TestEqual(TEXT("Not reported completed"), F.Completed.Num(), 0);
+	TestEqual(TEXT("Nor as not delivered"), F.NotDelivered.Num(), 0);
+	TestTrue(TEXT("The call is answered with the status"), Answer.IsSet() && Answer->IsSuccess() && !Answer->Value.IsPaid()
+		&& Answer->Value.Status == FlockPurchaseStatuses::Refunded);
+	return true;
+}
+
 FLOCK_STORE_TEST(FFlockStoreRefusedTest, "AFlockRefusalStaysUnfinishedAndTheCallFailsWithTheCode")
 bool FFlockStoreRefusedTest::RunTest(const FString& Parameters)
 {
@@ -955,6 +973,22 @@ bool FFlockStorePriceTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Not found in the store"), Missing.IsSuccess() && !Missing.Value.bFoundInTheStore);
 	TestFalse(TEXT("An item with no product id is refused"), F.Connected->GetPrice(TEXT("shield")).IsSuccess());
 	TestFalse(TEXT("An unknown item is refused"), F.Connected->GetPrice(TEXT("nothing")).IsSuccess());
+	return true;
+}
+
+FLOCK_STORE_TEST(FFlockStoreRestoreRefundedTest, "RestoreLeavesOutAPurchaseSinceRefunded")
+bool FFlockStoreRestoreRefundedTest::RunTest(const FString& Parameters)
+{
+	AddExpectedError(TEXT("was refunded"), EAutomationExpectedErrorFlags::Contains, 1);
+	FFixture F(FFlockFakeTransport::Ok(Delivered.Replace(TEXT("\"paid\""), TEXT("\"refunded\""))));
+	F.Store->Own(Sword, TEXT("token-sword"));
+	F.SignIn(TEXT("player-a"));
+	F.Connect();
+	const TAnswer<TFlockResult<FFlockStoreRestore>> Answer;
+	F.Connected->Restore(Answer.Into());
+	TestTrue(TEXT("Restored"), Answer.IsSet() && Answer->IsSuccess());
+	TestEqual(TEXT("The player no longer holds it"), Answer.IsSet() ? Answer->Value.Restored.Num() : -1, 0);
+	TestEqual(TEXT("And no failure to fix"), Answer.IsSet() ? Answer->Value.NotDelivered.Num() : -1, 0);
 	return true;
 }
 

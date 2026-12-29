@@ -3,6 +3,19 @@
 #include "Multiplayer/FlockRepeatingCalls.h"
 #include "HAL/PlatformTime.h"
 
+void FFlockRepeatingCall::SetIntervalSeconds(double Seconds)
+{
+	if (!(Seconds > 0.0) || Seconds == IntervalSeconds)
+	{
+		return;
+	}
+	IntervalSeconds = Seconds;
+	if (!bWaitingForAnswer)
+	{
+		DueAt = FMath::Min(DueAt, Shared->Now() + FFlockRepeatingCalls::JitteredWait(Seconds, Shared->NextRoll()));
+	}
+}
+
 FFlockRepeatingCalls::FFlockRepeatingCalls(TFunction<int32()> InCurrentSignInNumber, const TSharedRef<IFlockLogger>& InLogger,
 	TFunction<double()> InNextRoll, TFunction<double()> InNow)
 	: Shared(MakeShared<FFlockRepeatingCallsShared>())

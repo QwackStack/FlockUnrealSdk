@@ -219,7 +219,8 @@ player the store's own price for the product, in their currency and with their t
 holds each id exactly as set in the dashboard, and is empty for an item with no product id. Use `FindStoreProductId`
 rather than the map's own `Find`: a map of strings ignores letter case, and a store does not. `Type` is one of
 `FlockShopItemTypes` (the *Flock Shop Item Type* nodes): in a store, set up a `FlockShopItemTypes::CurrencyPack` or
-`FlockShopItemTypes::Consumable` item as a consumable product and a `FlockShopItemTypes::Standard` item as a one-time product. Store names and item kinds are strings rather than enums, for the same
+`FlockShopItemTypes::Consumable` item as a consumable product and a `FlockShopItemTypes::Standard` item as a one-time product. Flock delivers one unit of a one-time or consumable product per purchase; it does not
+deliver subscriptions. Store names and item kinds are strings rather than enums, for the same
 reason as a reward's `Type`.
 
 ### Redeeming a store purchase

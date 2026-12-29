@@ -30,7 +30,7 @@ enum class EFlockErrorType : uint8
 	Connection,
 	/** The game cancelled the call, or the SDK stopped it (for example the sign-in ended or Flock shut down); Message says why. Never retried. */
 	Cancelled,
-	/** A store (Google Play, the App Store) did not take the payment; StoreFailureReason says why. Nothing was charged. */
+	/** A store (Google Play, the App Store) did not take the payment; StoreFailureReason says why. Nothing was charged; a web checkout's page may still be paid (bOutcomeUnknown). */
 	Store,
 };
 

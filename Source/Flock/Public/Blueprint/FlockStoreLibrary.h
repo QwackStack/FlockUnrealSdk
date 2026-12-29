@@ -17,7 +17,8 @@ class UFlockSubsystem;
  *
  * Buying is the Flock Purchase node: once a store is connected it buys a real-money item through it. Its failure pin's Error
  * carries Store Failure Reason (compare it with the Flock Store Failure Reason nodes) and Outcome Unknown (the purchase may
- * have been paid: read the wallet and inventory before buying again).
+ * have been paid: read the wallet and inventory before buying again). A web checkout's Payment Declined and Expired set it too,
+ * as the page may still be paid, and the item can be bought again at once.
  */
 UCLASS()
 class FLOCK_API UFlockStoreLibrary : public UBlueprintFunctionLibrary

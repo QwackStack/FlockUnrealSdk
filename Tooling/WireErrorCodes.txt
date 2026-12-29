@@ -55,6 +55,7 @@ game.game_not_found
 game.missing_studio_id
 game_command.achievement_not_found
 game_command.currency_not_found
+game_command.currency_server_only
 game_command.invalid_amount
 game_command.not_a_wallet
 game_command.not_an_achievement_record

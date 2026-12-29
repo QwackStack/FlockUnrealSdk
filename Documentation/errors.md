@@ -145,7 +145,7 @@ may send, and only for a call that is safe to send twice. What is left for you:
 |---|---|---|
 | `EFlockErrorType::Connection` | No answer came: the request could not reach the server, or the connection dropped after it went out, so the server may have done it | A read backed by the offline cache serves its last good copy instead. A money call that may have gone out ends with `bOutcomeUnknown` set: follow [After a money call whose outcome is unknown](#after-a-money-call-whose-outcome-is-unknown), never offer it again on this answer. `AddGameFunds` refused before sending (no connection, `bOutcomeUnknown` false) may be offered again once the device is online. Any other change that is not queued: make it again once the device is online, if it still applies |
 | `EFlockErrorType::Auth` after a refresh | The session is gone | Send the player back to sign-in, after checking `StatusCode` and `ErrorCode` (below) |
-| `EFlockErrorType::Store` | The platform's store (Google Play, the App Store) did not take a real-money payment, or a web checkout's payment gateway declined it or let it expire; nothing was charged | `StoreFailureReason` says why and `Hint` what to do. Offer the item again if the player wants it: see [Real-money purchases](real-money-purchases.md) |
+| `EFlockErrorType::Store` | The platform's store (Google Play, the App Store) did not take a real-money payment, or a web checkout's payment gateway declined it or let it expire; nothing was charged, but a web checkout's page may still be paid (`bOutcomeUnknown` set) | `StoreFailureReason` says why and `Hint` what to do. Offer the item again if the player wants it: see [Real-money purchases](real-money-purchases.md) |
 | `EFlockErrorType::Cancelled` | `Message` says why, for example: you cancelled the call; the sign-in it was made under ended; the player withdrew analytics consent or their local analytics data was erased; the store was disconnected; or Flock shut down. An earlier try may have reached the server | After a change of player, make the call again for the player now signed in, if it still applies. Otherwise follow `Hint`. After a cancelled money call, whoever cancelled it, read the wallet and inventory before offering it again. A cancelled call is never answered from the offline cache |
 | A money call that failed (a purchase, a store redemption, a web checkout, a consume, a funds grant) | It may have been done anyway | Check `bOutcomeUnknown`: when it is set, follow [After a money call whose outcome is unknown](#after-a-money-call-whose-outcome-is-unknown) |
 | A 5xx naming a setting someone has to fix | The game's payment keys the server cannot read (`PaymentProviderCredentialsUnreadable`), or a Flock server with no address for a payment provider to confirm a payment (`ShopRealCurrencySettlementUnavailable`), or a game with no signing key on the server (`PlayerGameJwkNotConfigured`: no player can sign in) | Fix the setting, or ask Flock support for the signing key: it is never retried, and it stays the same until the setting is fixed |
@@ -194,7 +194,9 @@ depends on how the item was paid for:
   keeps the purchase unfinished and hands it back, and Flock answers a repeat with what it delivered the first time.
 - **A web checkout (Windows, Mac and Linux):** the payment page may still be paid. Read the player's open checkouts
   (`UFlockStore::Restore`, or `GetPurchases(FlockPurchaseStatuses::Pending, ...)`) before offering it again; a checkout
-  paid meanwhile is delivered by Flock, so read the wallet and inventory too.
+  paid meanwhile is delivered by Flock, so read the wallet and inventory too. When `StoreFailureReason` is `PaymentDeclined` or
+  `Expired`, offer it again at once instead: `OnPurchaseCompleted` reports the old checkout if it is
+  paid within the next hour while the player stays signed in.
 
 See [Real-money purchases](real-money-purchases.md#how-the-call-ends) for every way a store purchase ends.
 

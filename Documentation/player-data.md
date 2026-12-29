@@ -86,8 +86,8 @@ Sdk->GetPlayerProvider()->GetWallet([](TFlockResult<FFlockWallet> Wallet)
   current with the wallet it answers; `ClearCache()` reads it afresh. A money call whose outcome is unknown drops the
   cached rows, so the next read asks the server.
 - **No wallet is a failure** (`Validation`): the server makes a player's wallet when the player registers, from the Game
-  Version's currency template, so a player who registered before that template existed, or under another Game Version,
-  has none.
+  Version's currency template, and moves it to a new Game Version when the player signs in there. So a player who registered
+  under another Game Version gets theirs by signing in again, and one who registered before any currency template existed has none.
 - In Blueprint, ask the wallet with *Wallet Balance Of*, *Wallet Holds* and *Can Afford* (under *Flock | Shop*).
 
 ## Things worth knowing

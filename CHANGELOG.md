@@ -21,6 +21,9 @@ left behind. What the SDK read while offline no longer outlives the connection's
   `NotAnOption`, the same in every Text Language. `Message` is written for the player and changes with the language.
 - Error codes `ApiCallsLimitExceeded` and `AnalyticsEventsLimitExceeded`, for a studio that has used up its Flock plan for the
   period, and `ExtrasPaused`, for one whose multiplayer relay is paused over an unpaid bill, each with its own fix. They read `Unknown` before.
+- Error code `GameCommandCurrencyServerOnly`, for a game that lets only the server change currency, with its fix. It read `Unknown` before.
+- `FFlockErrorHints::NoWalletInThisVersion()` (C++ only): the fix shown for a player with no wallet.
+- `FFlockRepeatingCall::SetIntervalSeconds()` (C++ only) changes how often a repeating call is sent.
 - `FFlockError::IsAboutTheGamesKeyOrVersion()` (C++ only): true for any refusal about the build's API key or Game Version.
 
 ### Changed
@@ -49,6 +52,12 @@ left behind. What the SDK read while offline no longer outlives the connection's
 - While the server answers with a temporary error, a read served from the device's saved copy asks the server again each time. That copy was
   kept in memory for the rest of the launch. **What you need to do:** nothing.
 
+- **A web checkout that was declined or expired now sets `bOutcomeUnknown`** beside its `StoreFailureReason`, as its page may still be paid.
+  **What you need to do:** if your game checks `bOutcomeUnknown` before `StoreFailureReason`, look at the reason first: `PaymentDeclined` and `Expired`
+  can be offered again at once.
+- **A web checkout no purchase call waits for is read once a minute**, and so is one waited for longer than an hour. Each was read every 3 seconds for as long as
+  it stayed open, which can be seven days. A checkout found at a sign-in is so reported within about a minute of its payment. **What you need to
+  do:** nothing.
 - **A "Not now" now deletes this player's recordings that were not sent yet** (Protokite Playtest). An answer that does not allow the
   screen to be recorded deletes the recordings of the open session whose upload failed, and those still waiting for a session to
   start. They were kept before, to be sent later. A recording of a session your game has ended stays: that player agreed
@@ -61,6 +70,15 @@ left behind. What the SDK read while offline no longer outlives the connection's
 
 ### Fixed
 
+- **A web checkout paid after a declined card was never reported.** The SDK stopped looking at the first decline or expiry, while the payment page still took another
+  card. The purchase call still fails at once; the checkout is now read for another hour, while the player stays signed in, and `OnPurchaseCompleted` reports it if it is paid.
+- A web checkout paid and refunded between two reads said that nothing had been delivered, and the wallet kept in memory still showed what the refund took. Both are right now.
+- `OnPurchaseCompleted` could reach the next player when the sign-in changed just as a checkout found at a sign-in was paid.
+- **A store purchase refunded in Flock raised `OnPurchaseCompleted` when the store handed it back**, and `Restore` listed its item under `Restored`. It is now finished
+  in the store and logged, with no event, and left out of `Restored`. The purchase call still completes, with `Status` `refunded`.
+- Fixes in the error texts: Google Play connected without a key file, the Google Play Android Developer API, a wrong package name or bundle id, an account token set by
+  the game's own store code, the three days Google Play keeps an unfinished purchase, a player with no wallet, a currency missing from Real Currencies, and where a player
+  who lost their seat in a session goes next.
 - **A sync could change which item or currency a Blueprint node had picked.** After a new shop item, currency or achievement, a picked entry of
   `FlockShopItemId`, `FlockCurrencyId` or `FlockAchievementId` could become its neighbour, so a node bought or granted another one. An entry
   now stays itself, renamed on the dashboard or not, and new ones go to the end of the list. **What you need to do:** open the nodes and variables where you picked one and

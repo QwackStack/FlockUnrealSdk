@@ -36,6 +36,9 @@ public:
 	double GetIntervalSeconds() const { return IntervalSeconds; }
 	bool IsWaitingForAnswer() const { return bWaitingForAnswer; }
 
+	/** Repeats at another interval from now on: a shorter one brings the next request forward, a longer one starts after it. */
+	void SetIntervalSeconds(double Seconds);
+
 	/** False once stopped, or once the sign-in it started under has ended. */
 	bool IsRunning() const { return !bStopped && SignInNumber == Shared->CurrentSignInNumber(); }
 
@@ -107,11 +110,11 @@ public:
 				return;
 			}
 			Sending->bWaitingForAnswer = true;
-			const double Wait = JitteredWait(Sending->IntervalSeconds, SharedState->NextRoll());
+			const double Roll = SharedState->NextRoll();
 			const TSharedRef<FFlockRepeatingCall> Answering = Sending.ToSharedRef();
-			Sending->InFlight = Send([Answering, SharedState, Wait, UseAnswer, StoppedByFailure](TFlockResult<T> Result)
+			Sending->InFlight = Send([Answering, SharedState, Roll, UseAnswer, StoppedByFailure](TFlockResult<T> Result)
 			{
-				double NextWait = Wait;
+				double RetryAfter = 0.0;
 				// Stopped, or its sign-in ended, while the answer was on its way: nothing is used.
 				if (Answering->IsRunning())
 				{
@@ -124,12 +127,9 @@ public:
 					}
 					else if (IsWorthAnotherTry(Result.Error))
 					{
-						if (Result.Error.bHasRetryAfter && Result.Error.RetryAfterSeconds > NextWait)
-						{
-							NextWait = Result.Error.RetryAfterSeconds;
-						}
+						RetryAfter = Result.Error.bHasRetryAfter ? Result.Error.RetryAfterSeconds : 0.0;
 						SharedState->Logger->LogDebug(FString::Printf(TEXT("%s failed, trying again in %.1f s: %s"),
-							*Answering->Name, NextWait, *Result.Error.Message));
+							*Answering->Name, FMath::Max(JitteredWait(Answering->IntervalSeconds, Roll), RetryAfter), *Result.Error.Message));
 					}
 					else
 					{
@@ -141,7 +141,8 @@ public:
 					}
 				}
 				Answering->bWaitingForAnswer = false;
-				Answering->DueAt = SharedState->Now() + NextWait;
+				// The interval as the answer left it.
+				Answering->DueAt = SharedState->Now() + FMath::Max(JitteredWait(Answering->IntervalSeconds, Roll), RetryAfter);
 			});
 		};
 		Call->DueAt = Shared->Now() + JitteredWait(IntervalSeconds, Shared->NextRoll());

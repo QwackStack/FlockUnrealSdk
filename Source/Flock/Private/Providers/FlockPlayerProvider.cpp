@@ -193,7 +193,7 @@ void FFlockPlayerProvider::GetWallet(TFunction<void(TFlockResult<FFlockWallet>)>
 		{
 			OnComplete(TFlockResult<FFlockWallet>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Validation,
 				TEXT("The signed-in player has no wallet in this Game Version"),
-				TEXT("The server makes a player's wallet when the player registers, from the Game Version's currency template, so a player who registered before that template existed, or under another Game Version, has none. Create the currency template first, then register the player under this build's Game Version."))));
+				FFlockErrorHints::NoWalletInThisVersion())));
 			return;
 		}
 		OnComplete(TFlockResult<FFlockWallet>::Ok(FFlockWallet::From(Result.Value)));

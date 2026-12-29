@@ -152,7 +152,7 @@ private:
 
 /**
  * Buys an item for a player (empty player id = the signed-in player). Kept by the game instance until its pin fires, so a
- * purchase that waits (a web checkout's payment, up to an hour) still answers when the Blueprint that called it is gone.
+ * purchase that waits (a web checkout's payment, an hour or longer) still answers when the Blueprint that called it is gone.
  *
  * The success pin carries the whole purchase result, not just the inventory row: break it for Inventory,
  * Granted and Wallet. An item that grants its contents outright leaves Inventory empty — check its Id

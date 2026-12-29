@@ -218,6 +218,9 @@ enum class EFlockErrorCode : uint8
 	ApiCallsLimitExceeded,
 	AnalyticsEventsLimitExceeded,
 	ExtrasPaused,
+
+	/** game_command.currency_server_only: this game lets only the server change currency. */
+	GameCommandCurrencyServerOnly,
 };
 
 /** Parses the backend's coded-error string into EFlockErrorCode. */

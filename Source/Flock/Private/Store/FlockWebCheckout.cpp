@@ -125,6 +125,11 @@ void FFlockWebCheckout::Purchase(const FFlockShopItem& Item, TFunction<void(TFlo
 		const TSharedRef<FWatch> Watch = Self->WatchCheckout(Opened.Value.PurchaseId, Item.Id, &Item, /*bOpenedHere*/ true);
 		Watch->OnDone = Done;
 		Watch->BuyingNumber = Number;
+		Watch->ReadOftenUntil = Self->Now() + AnHourInSeconds;
+		if (Watch->Call.IsValid())
+		{
+			Watch->Call->SetIntervalSeconds(Self->SecondsBetweenReads(*Watch));
+		}
 		FString WhyNot;
 		if (!Self->OpenPaymentPage(Opened.Value.PaymentUrl, WhyNot))
 		{
@@ -194,7 +199,7 @@ TSharedRef<FFlockWebCheckout::FWatch> FFlockWebCheckout::WatchCheckout(const FSt
 	}
 	TWeakPtr<FFlockWebCheckout> WeakSelf = AsShared();
 	const TWeakPtr<FWatch> WeakWatch = Watch;
-	Watch->Call = Calls->GetRepeatingCalls().Start<FFlockPlayerPurchase>(TEXT("Web checkout ") + PurchaseId, Settings.CheckEverySeconds,
+	Watch->Call = Calls->GetRepeatingCalls().Start<FFlockPlayerPurchase>(TEXT("Web checkout ") + PurchaseId, SecondsBetweenReads(*Watch),
 		[WeakSelf, WeakWatch](TFunction<void(TFlockResult<FFlockPlayerPurchase>)> OnAttempt) -> FFlockRequestHandle
 		{
 			const TSharedPtr<FFlockWebCheckout> Self = WeakSelf.Pin();
@@ -206,6 +211,11 @@ TSharedRef<FFlockWebCheckout::FWatch> FFlockWebCheckout::WatchCheckout(const FSt
 				OnAttempt(TFlockResult<FFlockPlayerPurchase>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Cancelled,
 					TEXT("Flock shut down while the web checkout was read"), TEXT("Connect again once Flock has initialized."))));
 				return FFlockRequestHandle();
+			}
+			// Read less often once its call was answered or has waited for an hour.
+			if (Watched->Call.IsValid())
+			{
+				Watched->Call->SetIntervalSeconds(Self->SecondsBetweenReads(*Watched));
 			}
 			// Opened here and still within the time the server takes to save it: a not found means "not saved yet".
 			const bool bMayNotBeSavedYet = Watched->OpenedAt >= 0.0 && Self->Now() - Watched->OpenedAt < NewCheckoutSavedWithinSeconds;
@@ -254,47 +264,74 @@ void FFlockWebCheckout::HandleRead(const TSharedRef<FWatch>& Watch, const FFlock
 	const bool bFailed = Purchase.Status.Equals(FlockPurchaseStatuses::Failed, ESearchCase::CaseSensitive);
 	const bool bExpired = Purchase.Status.Equals(FlockPurchaseStatuses::Expired, ESearchCase::CaseSensitive);
 	const bool bRefunded = Purchase.Status.Equals(FlockPurchaseStatuses::Refunded, ESearchCase::CaseSensitive);
-	if (!Purchase.IsPaid() && !bFailed && !bExpired && !bRefunded)
+	if (bFailed || bExpired)
+	{
+		HandleUnpaid(Watch, Purchase.Status);
+		return;
+	}
+	if (!Purchase.IsPaid() && !bRefunded)
 	{
 		return;
 	}
-	if (Watch->Call.IsValid())
-	{
-		Watch->Call->Stop();
-	}
-	Forget(Watch);
-	Ended.Add(Watch->PurchaseId);
+	EndReads(Watch);
 	if (Purchase.IsPaid())
 	{
 		HandlePaid(Watch, Purchase);
 		return;
 	}
-	const FString Reason = bFailed ? FString(FlockStoreFailureReasons::PaymentDeclined)
-		: bExpired ? FString(FlockStoreFailureReasons::Expired)
-		: FString(FlockStoreFailureReasons::Unknown);
+	// Paid and taken back between two reads: a wallet read meanwhile shows what the refund took.
+	ForgetPlayerData();
 	if (const TFunction<void(TFlockResult<FFlockPurchaseResult>)> Answer = Take(Watch))
 	{
-		FFlockError Error = Ending(EFlockErrorType::Store,
-			FString::Printf(TEXT("The web checkout ended as %s, so nothing was bought"), *Purchase.Status), FixFor(Reason));
-		Error.StoreFailureReason = Reason;
+		FFlockError Error = Ending(EFlockErrorType::Store, TEXT("The web checkout was paid and then refunded, so the player does not have the item"),
+			TEXT("Flock took back what it had delivered: read the wallet and inventory again to show what the player holds. Buy again to open a new checkout, if the player wants the item."));
+		Error.StoreFailureReason = FlockStoreFailureReasons::Unknown;
 		Answer(TFlockResult<FFlockPurchaseResult>::Fail(Error));
 	}
+}
+
+void FFlockWebCheckout::HandleUnpaid(const TSharedRef<FWatch>& Watch, const FString& Status)
+{
+	if (Watch->ReadUntil < 0.0)
+	{
+		Watch->ReadUntil = Now() + AnHourInSeconds;
+	}
+	else if (Now() >= Watch->ReadUntil)
+	{
+		// Paid later than this nobody hears of it, so the next read of the wallet is the server's.
+		EndReads(Watch);
+		ForgetPlayerData();
+	}
+	// The call is answered at once, and the item can be bought again; the reads go on without it.
+	const TFunction<void(TFlockResult<FFlockPurchaseResult>)> Answer = Take(Watch);
+	if (!Answer)
+	{
+		return;
+	}
+	if (Watch->Call.IsValid())
+	{
+		Watch->Call->SetIntervalSeconds(SecondsBetweenReads(*Watch));
+	}
+	ForgetPlayerData();
+	const bool bDeclined = Status.Equals(FlockPurchaseStatuses::Failed, ESearchCase::CaseSensitive);
+	FFlockError Error = bDeclined
+		? Ending(EFlockErrorType::Store, TEXT("The payment gateway declined the web checkout's payment"),
+			TEXT("The payment page may still take another card: Flock delivers the item if it does, and OnPurchaseCompleted reports it for the next hour, while the player stays signed in and the game runs. Ask the player to close that page before buying again."))
+		: Ending(EFlockErrorType::Store, TEXT("The web checkout ended without being paid"),
+			TEXT("Let the player buy again: that opens a new checkout. If a payment for this one still arrives, Flock delivers the item, and OnPurchaseCompleted reports it for the next hour, while the player stays signed in and the game runs."));
+	Error.StoreFailureReason = bDeclined ? FlockStoreFailureReasons::PaymentDeclined : FlockStoreFailureReasons::Expired;
+	Error.bOutcomeUnknown = true;
+	Answer(TFlockResult<FFlockPurchaseResult>::Fail(Error));
 }
 
 void FFlockWebCheckout::HandleStopped(const TSharedRef<FWatch>& Watch, const FFlockError& Failure)
 {
 	// The reads stopped on a failure that is not the checkout's end (a sign-in refused, a proxy's 403, a checkout Flock did not
-	// keep): the page may still be paid, so the checkout is not marked ended (a restore or the next sign-in reads it again) and
-	// the wait ends with its outcome unknown.
+	// keep): the page may still be paid, so the checkout is not marked ended (a restore or the next sign-in reads one still
+	// pending again) and the wait ends with its outcome unknown.
 	Forget(Watch);
 	// Whether it was paid is unknown, so the cached wallet is no longer known to be the server's.
-	if (UFlockSubsystem* Sdk = Flock.Get())
-	{
-		if (FFlockShopProvider* Shop = Sdk->GetShopProvider())
-		{
-			Shop->ForgetPlayerDataAfterPayment();
-		}
-	}
+	ForgetPlayerData();
 	if (const TFunction<void(TFlockResult<FFlockPurchaseResult>)> Answer = Take(Watch))
 	{
 		const bool bNotKept = Failure.ErrorCode == EFlockErrorCode::ShopPurchaseNotFound && Watch->OpenedAt >= 0.0;
@@ -312,17 +349,20 @@ void FFlockWebCheckout::HandleStopped(const TSharedRef<FWatch>& Watch, const FFl
 		Unknown.bOutcomeUnknown = true;
 		Answer(TFlockResult<FFlockPurchaseResult>::Fail(Unknown));
 	}
+	else if (UFlockSubsystem* Sdk = Flock.Get())
+	{
+		// No call waits to be told, so the log is.
+		Sdk->GetLogger().LogWarning(FString::Printf(TEXT("The web checkout '%s' could no longer be read (%s), so OnPurchaseCompleted does not report it if it is paid. Read the wallet and inventory again to show what the player holds."),
+			*Watch->PurchaseId, *Failure.Message));
+	}
 }
 
 void FFlockWebCheckout::HandlePaid(const TSharedRef<FWatch>& Watch, const FFlockPlayerPurchase& Purchase)
 {
 	UFlockSubsystem* Sdk = Flock.Get();
 	FFlockShopProvider* Shop = Sdk != nullptr ? Sdk->GetShopProvider() : nullptr;
-	if (Shop != nullptr)
-	{
-		// Paid outside a call that answers with the wallet: the next read of the player's data asks the server.
-		Shop->ForgetPlayerDataAfterPayment();
-	}
+	// Paid outside a call that answers with the wallet.
+	ForgetPlayerData();
 	FFlockPurchaseResult Result;
 	Result.PurchaseId = Purchase.Id;
 	Result.ItemType = Purchase.ItemType;
@@ -347,10 +387,12 @@ void FFlockWebCheckout::HandlePaid(const TSharedRef<FWatch>& Watch, const FFlock
 	// A checkout found at a sign-in names its item by id alone: read it for the event.
 	TWeakPtr<FFlockWebCheckout> WeakSelf = AsShared();
 	const FString ShopItemId = Watch->ShopItemId;
-	Shop->GetItem(ShopItemId, [WeakSelf, ShopItemId, Result, Answer](TFlockResult<FFlockShopItem> Read)
+	const int32 SignIn = Watch->SignIn;
+	Shop->GetItem(ShopItemId, [WeakSelf, ShopItemId, SignIn, Result, Answer](TFlockResult<FFlockShopItem> Read)
 	{
 		const TSharedPtr<FFlockWebCheckout> Self = WeakSelf.Pin();
-		if (Self.IsValid() && !Self->bDisposed)
+		// Another player who signed in meanwhile did not buy it.
+		if (Self.IsValid() && !Self->bDisposed && Self->CurrentSignIn() == SignIn)
 		{
 			FFlockShopItem Item;
 			// An answer that names another item, or none, is not this item.
@@ -374,6 +416,31 @@ void FFlockWebCheckout::HandlePaid(const TSharedRef<FWatch>& Watch, const FFlock
 			Answer(TFlockResult<FFlockPurchaseResult>::Ok(Result));
 		}
 	});
+}
+
+void FFlockWebCheckout::EndReads(const TSharedRef<FWatch>& Watch)
+{
+	if (Watch->Call.IsValid())
+	{
+		Watch->Call->Stop();
+	}
+	Forget(Watch);
+	Ended.Add(Watch->PurchaseId);
+}
+
+double FFlockWebCheckout::SecondsBetweenReads(const FWatch& Watch) const
+{
+	const bool bOften = Watch.OnDone && Now() < Watch.ReadOftenUntil;
+	return bOften ? Settings.CheckEverySeconds : FMath::Max(Settings.CheckEverySeconds, SeldomCheckEverySeconds);
+}
+
+void FFlockWebCheckout::ForgetPlayerData() const
+{
+	UFlockSubsystem* Sdk = Flock.Get();
+	if (FFlockShopProvider* Shop = Sdk != nullptr ? Sdk->GetShopProvider() : nullptr)
+	{
+		Shop->ForgetPlayerDataAfterPayment();
+	}
 }
 
 void FFlockWebCheckout::Forget(const TSharedRef<FWatch>& Watch)
@@ -558,19 +625,6 @@ void FFlockWebCheckout::Dispose()
 }
 
 // ── Helpers ──
-
-FString FFlockWebCheckout::FixFor(const FString& Reason)
-{
-	if (Reason.Equals(FlockStoreFailureReasons::PaymentDeclined, ESearchCase::CaseSensitive))
-	{
-		return TEXT("Nothing was charged: the payment gateway declined the payment. Buy again to open a new checkout, where the player can pay another way.");
-	}
-	if (Reason.Equals(FlockStoreFailureReasons::Expired, ESearchCase::CaseSensitive))
-	{
-		return TEXT("Nothing was charged: the checkout was not paid within the hour it stays open, or the gateway cancelled it. Buy again to open a new one.");
-	}
-	return TEXT("Nothing was delivered by this checkout. Read the player's purchases with FFlockShopProvider::GetPurchases to see where it got to, and buy again if it was not paid.");
-}
 
 int32 FFlockWebCheckout::CurrentSignIn() const
 {

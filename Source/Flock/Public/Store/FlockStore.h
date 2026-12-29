@@ -21,7 +21,7 @@ namespace FlockStoreFailureReasons
 {
 	/** The player closed the store's purchase dialog. Nothing was charged. */
 	inline constexpr const TCHAR* Cancelled = TEXT("cancelled");
-	/** The store, or a web checkout's payment gateway, declined the player's payment. Nothing was charged. */
+	/** The store, or a web checkout's payment gateway, declined the player's payment. Nothing was charged; a web checkout's page may still take another card (bOutcomeUnknown). */
 	inline constexpr const TCHAR* PaymentDeclined = TEXT("payment_declined");
 	/** This store account already owns the one-time item. */
 	inline constexpr const TCHAR* AlreadyOwned = TEXT("already_owned");
@@ -33,7 +33,7 @@ namespace FlockStoreFailureReasons
 	inline constexpr const TCHAR* StoreUnavailable = TEXT("store_unavailable");
 	/** The player is not signed in to the store on this device. */
 	inline constexpr const TCHAR* NotSignedInToTheStore = TEXT("not_signed_in_to_the_store");
-	/** A web checkout closed unpaid: not paid within the hour it stays open, or cancelled by the gateway. Nothing was charged. */
+	/** A web checkout closed unpaid: not paid within the hour it stays open, or cancelled by the gateway. A payment that still arrives is delivered (bOutcomeUnknown). */
 	inline constexpr const TCHAR* Expired = TEXT("expired");
 	/** Any other reason; the error's Message carries the store's own words. */
 	inline constexpr const TCHAR* Unknown = TEXT("unknown");
@@ -63,7 +63,7 @@ struct FLOCK_API FFlockStoreOptions
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Flock")
 	FString CancelUrl;
 
-	/** On a web checkout, about how often a checkout waiting for its payment is read, in seconds (each wait varies by a quarter either way); 3 when zero, less, or not a number. */
+	/** On a web checkout, about how often a checkout a purchase call waits for is read, in seconds (each wait varies by a quarter either way); 3 when zero, less, or not a number. One no call waits for, or waited for longer than an hour, is read once a minute at most. */
 	UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Flock")
 	float CheckEverySeconds = 0.f;
 
@@ -388,9 +388,11 @@ public:
 	 * did not take the payment; a payment the store waits for completes with Status pending, and OnPurchaseCompleted follows
 	 * once paid. On a web checkout: reads the item, opens a checkout, opens its payment page and completes once it is paid,
 	 * with PurchaseId, ItemType, Status and Granted (no Inventory or Wallet: read them after). A payment the gateway declines
-	 * fails Store (PaymentDeclined); a page the player closes keeps the call waiting until the checkout expires after its hour
-	 * (Expired); reads that stop on another failure end with bOutcomeUnknown, as it may still be paid. Never sent again after
-	 * an answer that did not come, so it never opens two checkouts.
+	 * fails Store (PaymentDeclined); a page the player closes keeps the call waiting until the checkout expires, after its hour or
+	 * once the gateway confirms it was not paid (Expired). Both set bOutcomeUnknown, as the page may still be paid: the checkout is read for another hour, and
+	 * OnPurchaseCompleted reports it if it is. Reads that stop on another failure end with bOutcomeUnknown too. A purchase the
+	 * store hands back that was refunded since completes with Status refunded and raises no event. Never sent again after an
+	 * answer that did not come, so it never opens two checkouts.
 	 */
 	void Purchase(const FString& ShopItemId, TFunction<void(TFlockResult<FFlockPurchaseResult>)> OnComplete);
 
@@ -515,6 +517,8 @@ private:
 	void SendForAnItemNoLongerSold(const FFlockStoreOrder& Order, const FString& ShopItemId);
 	void RaiseNotDelivered(const FFlockShopItem* Item, const FString& ProductId, const FFlockError& Error);
 	/** Reports a delivered purchase: OnPurchaseCompleted, then Flock's events hub (UFlockEvents::OnStorePurchaseCompleted). */
+	/** Whether Flock answered with a purchase since refunded, which is then logged. */
+	bool WasRefunded(const FFlockShopItem& Item, const FFlockPurchaseResult& Result) const;
 	void ReportCompleted(const FFlockShopItem& Item, const FFlockPurchaseResult& Result);
 
 	/** Refuses the calls of a connection no longer usable: disconnected (by the game, or by the SDK shutting down). */
