@@ -331,7 +331,7 @@ protected:
 	static FFlockError SignInEndedError()
 	{
 		return FFlockError::Make(EFlockErrorType::Cancelled,
-			TEXT("The player signed out or another player signed in, so the request was not sent"));
+			TEXT("The player's sign-in changed or ended after this request was made (a sign-out, a new sign-in, an expired sign-in or Flock shutting down), so it was not sent, or not sent again"));
 	}
 
 	// ── Snapshot-backed fetches ──

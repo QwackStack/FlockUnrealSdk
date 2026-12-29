@@ -313,7 +313,7 @@ private:
 
 	/**
 	 * Fires one purchase-transaction record and returns immediately (fire-and-forget) — the purchase
-	 * never waits on or reacts to it. A no-op when the analytics provider is absent (analytics disabled).
+	 * never waits on or reacts to it. A no-op when the analytics provider is absent (analytics disabled) or without consent.
 	 */
 	void RecordPurchaseStatus(const FString& Status, const FFlockShopItem& Item);
 

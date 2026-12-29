@@ -323,6 +323,7 @@ public:
 private:
 	/** Records store_purchase for the store's own dialog. */
 	friend class UFlockStore;
+	friend class FFlockShopProvider;
 
 	/** One delivery pass over a spool: the log entries or the gameplay events. */
 	struct FDeliveryPass
@@ -374,6 +375,9 @@ private:
 	void HandleQuit();
 
 	void DrainLogSink();
+
+	/** Forgets the faults captured and the repeats counted and not reported yet: consent was withheld then, or they were erased. */
+	void DiscardCapturedFaults();
 
 	/** Reports the crash marker and spools the live session of every launch that had ended, then deletes those launches. */
 	void ReportWhatEndedLaunchesLeft();
@@ -506,6 +510,29 @@ private:
 	 */
 	TFunction<bool(const FFlockError&)> SignedOutFailurePredicate() const;
 
+	/**
+	 * The records the shop makes of a purchase by itself. Unlike RecordTransaction they need consent: without it none is sent,
+	 * then or later, and one waiting to be sent again stops when consent is withdrawn or local data erased.
+	 *
+	 * Surface: analytics — read on Dashboards → Game Metrics.
+	 */
+	void RecordTransactionWithConsent(const FFlockAnalyticsTransactionRequest& Request);
+
+	void SendTransaction(const FFlockAnalyticsTransactionRequest& InRequest, bool bWaitsForConsent,
+		TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete);
+
+	/**
+	 * Every request but a transaction the game records itself (consent does not gate those) goes through this: once consent is withdrawn or local
+	 * data erased, no later attempt of it is sent. RunningSessionId is for the registration of the running session, which
+	 * an erase leaves running: it goes on for as long as that session does.
+	 */
+	template <typename T>
+	FFlockRetryHandler::FOperation<T> UntilConsentIsWithdrawnOrDataErased(FFlockRetryHandler::FOperation<T> Operation,
+		const FString& RunningSessionId = FString()) const;
+
+	/** The failure of a request that was not sent because of the above. */
+	static FFlockError ConsentWithdrawnOrDataErasedError();
+
 	/** Closes the session and clears what it left behind locally: live record and crash tombstone. */
 	void StopSessionLocally();
 
@@ -611,4 +638,10 @@ private:
 	/** The local id of the session whose registration is on its way; its end is not registered again meanwhile. */
 	FString RegisteringSessionId;
 	bool bConsent = false;
+
+	/**
+	 * Counts the withdrawals of consent and the erasures. One count for the whole process, as the answer is one for the device:
+	 * a request from before the SDK was shut down and started again stops too.
+	 */
+	static int32 TimesSendingWasStopped;
 };

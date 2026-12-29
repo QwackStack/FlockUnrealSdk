@@ -133,7 +133,8 @@ public:
 	/**
 	 * Replays queued commands oldest-first, reporting how many were delivered. Stops at the first transient
 	 * failure (the rest stay queued); drops an entry the server permanently rejected. Single-flight: a
-	 * second call while one is running completes immediately with the count so far, which is zero.
+	 * second call while one is running completes immediately with the count so far, which is zero. So does one made
+	 * while an older save is still being sent: the queue then goes out by itself once that save is done.
 	 */
 	void FlushPendingWrites(TFunction<void(TFlockResult<int32>)> OnComplete = nullptr);
 
@@ -161,10 +162,46 @@ private:
 	 * queued, it persists, overlays the cached row and answers Ok with that row (online, a flush is started); otherwise it
 	 * posts. A write sent past a queued one would reach the server first, and the queued one's replay would then undo it.
 	 * Never used by AddGameFunds.
+	 *
+	 * One live write of a player at a time: each waits until the one before it has nothing more to send, retries included, or
+	 * an older one sent again would land after a newer one and undo it. Offline nothing waits: it is saved in the queue at once.
 	 */
 	void SendQueueable(const FString& Path, const FString& PayloadJson, const FString& Context,
 		const FString& PlayerDataId, const FFlockCommandData& OptimisticFields,
 		TFunction<void(TFlockResult<FFlockPlayerData>)> OnComplete);
+
+	/** The live writes of one player. */
+	struct FLiveWrites
+	{
+		FString PlayerId;
+		/** One is being sent, or waits to be sent again. */
+		bool bSending = false;
+		bool bStarting = false;
+		/** Oldest first; each sends or queues one write. */
+		TArray<TFunction<void()>> Waiting;
+	};
+
+	/** The sending or queueing half of SendQueueable, run at the write's turn. */
+	void SendQueueableInTurn(const TSharedRef<FLiveWrites>& Writes, const FString& Path, const FString& PayloadJson, const FString& Context,
+		const FString& PlayerDataId, const FFlockCommandData& OptimisticFields,
+		TFunction<void(TFlockResult<FFlockPlayerData>)> OnComplete);
+
+	/** Runs the waiting writes whose turn it is: the next one once nothing is being sent, and any that goes into the queue. */
+	static void StartLiveWrites(const TWeakPtr<FFlockCommandProvider>& Provider, const TSharedRef<FLiveWrites>& Writes);
+
+	/** Whether a write made now goes into the queue: offline, or behind older ones queued already. */
+	bool GoesIntoTheQueue();
+
+	/** Whether a live write of the signed-in player is still being sent, so the queue, which is newer, waits for it. */
+	bool IsALiveWriteBeingSent() const;
+
+	bool HasQueuedWriteTo(const FString& PlayerDataId) const;
+
+	/** Lays the writes still queued for a row over its cached copy, oldest first: a server answer older than they are lacks them. */
+	void OverlayQueuedWrites(const FString& PlayerDataId);
+
+	/** Fails a call whose sign-in ended while it read the row it writes to, so it never goes out as the next player. */
+	bool FailIfSignInEnded(int32 SignInNumber, const TFunction<void(TFlockResult<FFlockPlayerData>)>& OnComplete) const;
 
 	/** Persists the write and returns the optimistically-updated cached row (an empty row when uncached). */
 	FFlockPlayerData EnqueueWrite(const FString& Path, const FString& PayloadJson, const FString& Context,
@@ -228,6 +265,10 @@ private:
 	FString QueuePlayerId;
 
 	bool bFlushInFlight = false;
+	FString FlushPlayerId;
+
+	/** Those of the player who wrote last; another player gets their own, so their writes never wait for the last one's. */
+	TSharedPtr<FLiveWrites> LiveWrites;
 	bool bWasReachable = true;
 
 	static const TCHAR* const PendingWritesKey;

@@ -5,7 +5,47 @@ All notable changes to this plugin will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## [1.58.1] - Unreleased
+## [1.58.2] - Unreleased
+
+An older save can no longer overwrite a newer one, and an analytics request waiting to be sent again stops when the player
+withdraws consent.
+
+### Fixed
+
+- **An older save sent again after a failure could overwrite a newer one.** A player's saves (`UpdatePlayerData`,
+  `UpdatePlayerDataField`, `UnlockAchievement`) now go out one at a time: each waits until the one before it is done, its retries
+  included. A save that was refused does not hold back the next. One still waiting when the player signs out or signs in again
+  is not sent and fails as `Cancelled`. One made offline, or still waiting when
+  the connection drops, is saved on the device at once and sent after the one before it.
+- A save waiting to be sent again no longer goes out with the next player's sign-in when the player changes. It fails as `Cancelled`,
+  or stays queued for its own player when it came from the queue.
+- `UnlockAchievement` and `AddGameFunds` send nothing, and fail as `Cancelled`, when the player signs out or changes while the player's
+  record is being read. They could go out with the next player's sign-in, as could a grant sent again after the server refused it for a moment.
+- While several saves of one record were queued, the answer to the first hid the newer ones from the game's reads until they were sent.
+- Queued saves are sent as soon as the player is signed in again. A flush running during the sign-in left them waiting for the next save
+  or reconnect.
+- A save made right after `ClearPendingWrites` no longer lands before a queued one that was being sent again.
+- **An analytics request waiting to be sent again still went out after the player withdrew consent or their local data was
+  erased.** `SetAnalyticsConsent(false)` and `EraseLocalAnalyticsData()` emptied the queues, but not a request the server had just
+  failed to answer: it was sent again a moment later. Both now stop it, for events, logs, session ends and session
+  registrations. Erasing leaves a running session going, so its registration is still sent. Transactions recorded with
+  `RecordTransaction` are unchanged: consent does not gate them.
+- **The records a shop purchase makes by itself were sent without consent**, with the player's id. They are now not
+  sent without it, then or later, and one still being sent stops when it is withdrawn or the local data erased. The purchase itself is unaffected.
+- **A session end was sent after its local data was erased**, when its session's registration was answered only afterwards.
+- A restarted session no longer starts when the game withdraws consent in its `OnSessionEnded` handler.
+- **A session end the queue could not hold was sent although the game erased the data** in its `OnSessionEnded` handler.
+- A session started right after consent was withdrawn and given again is registered at once. It waited for the withdrawn session's
+  registration to give up, and then for the next heartbeat.
+- **Captured errors were sent although they happened without consent.** Errors and Blueprint exceptions captured while consent was
+  withheld went out once it was given, and some captured before `EraseLocalAnalyticsData()` went out after it. Both are now forgotten.
+- **A call the SDK stopped while it waited to be sent again now says why.** It failed with "Request cancelled" whatever the cause.
+  It now names it, for example that the sign-in ended or the player withdrew consent. The error type is still `Cancelled`, and what a call the
+  game cancels says is unchanged.
+- The Protokite Playtest plugin did not compile on Unreal Engine 5.8 with current compilers, because of one of its tests.
+- The analytics documentation said nothing is collected without consent. A transaction recorded with `RecordTransaction` is, and it now says so.
+
+## [1.58.1] - 2026-12-27
 
 Saves and events waiting on the device survive a build with another game's version.
 

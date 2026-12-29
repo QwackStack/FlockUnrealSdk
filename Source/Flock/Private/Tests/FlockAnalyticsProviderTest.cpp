@@ -2,10 +2,12 @@
 
 #include "Misc/AutomationTest.h"
 #include "Misc/FlockEngineCompat.h"
+#include "Providers/FlockShopProvider.h"
 
 #if WITH_AUTOMATION_TESTS
 
 #include "Tests/Support/FlockAnalyticsProviderFixture.h"
+#include "Tests/Support/FlockTestRetries.h"
 
 
 using namespace FlockAnalyticsProviderTestHelpers;
@@ -931,6 +933,21 @@ bool FFlockAnalyticsConsentDiscardTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("and nothing was sent"), Fix.Fake->Requests.Num(), CallsBefore);
 	TestEqual(TEXT("no OnSessionEnded"), Listener->SessionEndedCount, 0);
 	TestEqual(TEXT("the queued events went too"), Fix.Provider->GetPendingEventCount(), 0);
+
+	// Withdrawn by the game when it hears that the session it is replacing has ended: the new one must not start.
+	{
+		FFixture Restart;
+		Restart.Provider->Initialize();
+		Restart.Provider->StartSession(TEXT("p-1"));
+		UFlockEventTestListener* Withdraws = NewObject<UFlockEventTestListener>();
+		Withdraws->WhenSessionEnded = [&Restart]() { Restart.Provider->SetConsent(false); };
+		Restart.Events->OnSessionEnded.AddDynamic(Withdraws, &UFlockEventTestListener::HandleSessionEnded);
+
+		Restart.Provider->StartSession(TEXT("p-1"));
+		TestEqual(TEXT("the earlier session ended"), Withdraws->SessionEndedCount, 1);
+		TestFalse(TEXT("no session starts once consent is withdrawn"), Restart.Provider->HasActiveSession());
+		TestEqual(TEXT("and none is registered"), Restart.CountMethod(TEXT("POST"), TEXT("analytics/sessions")), 1);
+	}
 	return true;
 }
 
@@ -2578,6 +2595,339 @@ bool FFlockAnalyticsTransactionIsSentOnceTest::RunTest(const FString& Parameters
 	};
 	TestEqual(TEXT("A 500 (the server may have stored it) is not sent again"), Attempts(FFlockFakeTransport::Status(500, TEXT(""))), 1);
 	TestEqual(TEXT("A 429 (the server provably did not) is retried"), Attempts(FFlockFakeTransport::Status(429, TEXT(""))), 3);
+	return true;
+}
+
+// ── A fault captured without consent, or before the local data was erased, is never reported ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsCapturedFaultsForgottenTest, "Flock.Analytics.Provider.CapturedFaultsAreForgottenWithTheLocalData",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsCapturedFaultsForgottenTest::RunTest(const FString& Parameters)
+{
+	FFlockAnalyticsConfig Config;
+	Config.EventBufferFlushIntervalSeconds = 0.f; // hold the spool for inspection
+	Config.bAutoStartSession = false;
+
+	// What the player does between a fault being captured and the frame that would report it.
+	const TCHAR* Cases[] = { TEXT("nothing happens"), TEXT("local data is erased"), TEXT("consent was withheld") };
+	for (int32 Case = 0; Case < 3; ++Case)
+	{
+		FFixture Fix(Config);
+		Fix.EnableLogSink(Config);
+		double Now = 1000.0;
+		Fix.Provider->SetClockForTesting([&Now]() { return Now; });
+		Fix.Provider->Initialize();
+		FFlockLogSink* Sink = Fix.Provider->GetLogSinkForTesting();
+		if (!TestNotNull(TEXT("sink is live"), Sink))
+		{
+			return false;
+		}
+		const auto Capture = [Sink](int32 Times)
+		{
+			for (int32 Index = 0; Index < Times; ++Index)
+			{
+				Sink->Serialize(TEXT("fault to forget"), ELogVerbosity::Error, FName(TEXT("LogGame")));
+			}
+		};
+		const auto Reports = [&Fix]()
+		{
+			return Fix.AllSpooled().FilterByPredicate([](const FFlockLogEventRequest& Event) { return Event.Message.Contains(TEXT("fault to forget")); }).Num();
+		};
+
+		// The first is reported, its repeat counted, and the last still waits for the next frame.
+		if (Case != 2)
+		{
+			Capture(2);
+			Fix.Provider->TickForTesting(0.1f);
+			TestEqual(TEXT("one report, one repeat counted"), Reports(), 1);
+		}
+		else
+		{
+			Fix.Provider->SetConsent(false);
+		}
+		Capture(1);
+		if (Case == 1)
+		{
+			Fix.Provider->EraseLocalData();
+		}
+		else if (Case == 2)
+		{
+			Fix.Provider->SetConsent(true);
+		}
+		Now += 61.0;
+		Fix.Provider->TickForTesting(0.1f);
+		Now += 61.0;
+		Fix.Provider->TickForTesting(0.1f);
+		if (Case == 0)
+		{
+			TestTrue(TEXT("Reports when nothing happens"), Reports() > 1);
+		}
+		else
+		{
+			TestEqual(FString::Printf(TEXT("Reports when %s"), Cases[Case]), Reports(), 0);
+		}
+		Fix.Provider->Shutdown();
+	}
+	return true;
+}
+
+// ── A request waiting to be sent again is not sent once the player withdrew consent or erased their data ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsStoppedRetriesTest, "Flock.Analytics.Provider.NothingIsSentAgainOnceConsentIsWithdrawnOrDataErased",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsStoppedRetriesTest::RunTest(const FString& Parameters)
+{
+	/** What the player does between the first try, which the server refuses for now, and the next one. */
+	enum class EWhileItWaits { Nothing, WithdrawsConsent, ErasesLocalData, WithdrawsAndGivesConsentAgain, WithdrawsAfterTheSdkStartedAgain };
+	const TPair<EWhileItWaits, const TCHAR*> Actions[] = {
+		{ EWhileItWaits::Nothing, TEXT("nothing happens") },
+		{ EWhileItWaits::WithdrawsConsent, TEXT("consent is withdrawn") },
+		{ EWhileItWaits::ErasesLocalData, TEXT("local data is erased") },
+		{ EWhileItWaits::WithdrawsAndGivesConsentAgain, TEXT("consent is withdrawn and given again") },
+		{ EWhileItWaits::WithdrawsAfterTheSdkStartedAgain, TEXT("consent is withdrawn after the SDK started again") } };
+
+	FFlockRetryPolicy OneRetry;
+	OneRetry.MaxRetries = 1;
+	OneRetry.InitialDelaySeconds = 1.f;
+	OneRetry.bUseJitter = false;
+	FFlockAnalyticsConfig Config;
+	Config.bAutoStartSession = false;
+	// The periodic flush would send what stays queued again, which is not the retry counted here.
+	Config.EventBufferFlushIntervalSeconds = 0.f;
+
+	auto Rebuild = [&OneRetry, &Config](FFixture& Fix)
+	{
+		Fix.Provider = MakeShared<FFlockAnalyticsProvider>(Fix.Client, OneRetry, MakeShared<FFlockNullLogger>(),
+			Fix.Session, Fix.Events, TEXT("http://x/v1"), Fix.Same(Config), Fix.Deps, TEXT("gv-1"), TEXT("0.7.0"));
+		Fix.Provider->Initialize();
+	};
+	auto Act = [&Config](FFixture& Fix, EWhileItWaits Action)
+	{
+		switch (Action)
+		{
+		case EWhileItWaits::WithdrawsConsent:
+			Fix.Provider->SetConsent(false);
+			break;
+		case EWhileItWaits::ErasesLocalData:
+			Fix.Provider->EraseLocalData();
+			break;
+		case EWhileItWaits::WithdrawsAndGivesConsentAgain:
+			Fix.Provider->SetConsent(false);
+			Fix.Provider->SetConsent(true);
+			break;
+		case EWhileItWaits::WithdrawsAfterTheSdkStartedAgain:
+		{
+			Fix.Provider->Shutdown();
+			Fix.Provider.Reset();
+			FFixture Next(Config, Fix.Dir);
+			Next.Provider->SetConsent(false);
+			break;
+		}
+		default:
+			break;
+		}
+	};
+
+	const FFlockHttpResponse Unavailable = FFlockFakeTransport::Status(503, TEXT(""));
+	const FFlockHttpResponse RateLimited = FFlockFakeTransport::Status(429, TEXT(""));
+
+	// Erased by the game when it hears of the end: with no queue that end is not sent.
+	for (const bool bErases : { true, false })
+	{
+		FFixture Ended(Config);
+		Ended.Deps.SessionEndCache.Reset();
+		Rebuild(Ended);
+		Ended.Provider->StartSession(TEXT("p-fixture"));
+		UFlockEventTestListener* Erases = NewObject<UFlockEventTestListener>();
+		Erases->WhenSessionEnded = [&Ended, bErases]()
+		{
+			if (bErases)
+			{
+				Ended.Provider->EraseLocalData();
+			}
+		};
+		Ended.Events->OnSessionEnded.AddDynamic(Erases, &UFlockEventTestListener::HandleSessionEnded);
+		int32 Answers = 0;
+		Ended.Provider->EndSession(EFlockSessionEndReason::Manual, [&Answers](TFlockResult<FFlockAnalyticsAck>) { ++Answers; });
+		TestEqual(bErases ? TEXT("an end erased in its own handler is not sent") : TEXT("an end is sent"),
+			Ended.CountMethod(TEXT("PATCH"), TEXT("analytics/sessions")), bErases ? 0 : 1);
+		TestEqual(TEXT("ending the session is answered once"), Answers, 1);
+	}
+
+	// Consent given again while the withdrawn session's registration waits: the new session's goes out at once, and is tried again.
+	{
+		FFixture Again(Config);
+		Again.OnRegistration(FFlockFakeTransport::Status(503, TEXT("")));
+		Rebuild(Again);
+		Again.Provider->StartSession(TEXT("p-fixture"));
+		Again.Provider->SetConsent(false);
+		Again.Provider->SetConsent(true);
+		if (!Again.Provider->HasActiveSession())
+		{
+			Again.Provider->StartSession(TEXT("p-fixture"));
+		}
+		TestEqual(TEXT("the new session is registered at once"), Again.CountMethod(TEXT("POST"), TEXT("analytics/sessions")), 2);
+		FlockTestRetries::Pump();
+		TestEqual(TEXT("and only its registration is tried again"), Again.CountMethod(TEXT("POST"), TEXT("analytics/sessions")), 3);
+	}
+
+	for (const TPair<EWhileItWaits, const TCHAR*>& Action : Actions)
+	{
+		// Starts a request whose first try fails, lets the player act, and counts what went out once every wait is over.
+		auto Requests = [&](const TCHAR* Method, const TCHAR* Fragment, TFunctionRef<void(FFixture&)> SetUp, TFunctionRef<void(FFixture&)> Send)
+		{
+			FFixture Fix(Config);
+			SetUp(Fix);
+			Rebuild(Fix);
+			Send(Fix);
+			const int32 FirstTry = Fix.CountMethod(Method, Fragment);
+			TestEqual(FString::Printf(TEXT("%s %s: one try before %s"), Method, Fragment, Action.Value), FirstTry, 1);
+			Act(Fix, Action.Key);
+			FlockTestRetries::Pump();
+			return Fix.CountMethod(Method, Fragment);
+		};
+		const int32 Expected = Action.Key == EWhileItWaits::Nothing ? 2 : 1;
+		auto What = [&Action](const TCHAR* Request) { return FString::Printf(TEXT("%s, when %s"), Request, Action.Value); };
+		auto StartAndEnd = [](FFixture& Fix)
+		{
+			Fix.Provider->StartSession(TEXT("p-fixture"));
+			Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
+		};
+
+		TestEqual(What(TEXT("Queued log events")), Requests(TEXT("POST"), TEXT("log_event"),
+			[&](FFixture& Fix) { Fix.Fake->On(TEXT("log_event"), Unavailable); },
+			[](FFixture& Fix) { Fix.Provider->LogEvent(TEXT("queued")); Fix.Provider->Flush(); }), Expected);
+
+		TestEqual(What(TEXT("A log event with no queue")), Requests(TEXT("POST"), TEXT("log_event"),
+			[&](FFixture& Fix) { Fix.Fake->On(TEXT("log_event"), Unavailable); Fix.Deps.LogEventCache.Reset(); },
+			[](FFixture& Fix) { Fix.Provider->LogEvent(TEXT("sent at once")); }), Expected);
+
+		TestEqual(What(TEXT("Queued gameplay events")), Requests(TEXT("POST"), TEXT("analytics/events"),
+			[&](FFixture& Fix) { Fix.Fake->On(TEXT("analytics/events"), RateLimited); },
+			[](FFixture& Fix) { Fix.Provider->TrackEvent(TEXT("level_done")); Fix.Provider->Flush(); }), Expected);
+
+		TestEqual(What(TEXT("A gameplay event with no queue")), Requests(TEXT("POST"), TEXT("analytics/events"),
+			[&](FFixture& Fix) { Fix.Fake->On(TEXT("analytics/events"), RateLimited); Fix.Deps.AnalyticsEventCache.Reset(); },
+			[](FFixture& Fix) { Fix.Provider->TrackEvent(TEXT("level_done")); }), Expected);
+
+		TestEqual(What(TEXT("A queued session end")), Requests(TEXT("PATCH"), TEXT("analytics/sessions/srv-1"),
+			[&](FFixture& Fix) { Fix.OnClose(TEXT("srv-1"), Unavailable); }, StartAndEnd), Expected);
+
+		TestEqual(What(TEXT("A session end with no queue")), Requests(TEXT("PATCH"), TEXT("analytics/sessions/srv-1"),
+			[&](FFixture& Fix) { Fix.OnClose(TEXT("srv-1"), Unavailable); Fix.Deps.SessionEndCache.Reset(); }, StartAndEnd), Expected);
+
+		// Ended while its registration waits: what it would register is a session the player no longer wants kept.
+		if (Action.Key != EWhileItWaits::Nothing)
+		{
+			TestEqual(What(TEXT("The registration of a session that ended")), Requests(TEXT("POST"), TEXT("analytics/sessions"),
+				[&](FFixture& Fix) { Fix.OnRegistration(Unavailable); }, StartAndEnd), 1);
+		}
+
+		// An end whose session never registered: the end registers it first, and that is tried again too.
+		for (const bool bQueued : { true, false })
+		{
+			TestEqual(What(bQueued ? TEXT("A queued end's registration") : TEXT("An unqueued end's registration")),
+				Requests(TEXT("POST"), TEXT("analytics/sessions"),
+					[&](FFixture& Fix)
+					{
+						Fix.OnRegistration(FFlockFakeTransport::Status(400, TEXT("")));
+						if (!bQueued)
+						{
+							Fix.Deps.SessionEndCache.Reset();
+						}
+					},
+					[&](FFixture& Fix)
+					{
+						Fix.Provider->StartSession(TEXT("p-fixture"));
+						Fix.Fake->Requests.Reset();
+						Fix.OnRegistration(Unavailable);
+						Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
+					}), Expected);
+		}
+
+		// Only what was already being sent stops: what is recorded afterwards goes out.
+		if (Action.Key == EWhileItWaits::ErasesLocalData || Action.Key == EWhileItWaits::WithdrawsAndGivesConsentAgain)
+		{
+			FFixture Fix(Config);
+			Fix.Fake->On(TEXT("log_event"), Unavailable);
+			Rebuild(Fix);
+			Fix.Provider->LogEvent(TEXT("recorded before"));
+			int32 Answers = 0;
+			FString Reason;
+			Fix.Provider->Flush([&Answers, &Reason](TFlockResult<FFlockAnalyticsAck> Result) { ++Answers; Reason = Result.Error.Message; });
+			Act(Fix, Action.Key);
+			FlockTestRetries::Pump();
+			TestEqual(What(TEXT("Answers to the stopped flush")), Answers, 1);
+			TestTrue(What(TEXT("The stopped flush says why")), Reason.Contains(TEXT("was not sent, or not sent again: the player withdrew consent, or their local analytics data was erased")));
+
+			Fix.Fake->On(TEXT("log_event"), FFlockFakeTransport::Ok(TEXT("{}")));
+			Fix.Fake->Requests.Reset();
+			Fix.Provider->LogEvent(TEXT("recorded afterwards"));
+			Fix.Provider->TrackEvent(TEXT("level_done"));
+			Fix.Provider->Flush();
+			TestEqual(What(TEXT("Log events recorded afterwards")), Fix.Fake->CountTo(TEXT("log_event")), 1);
+			TestEqual(What(TEXT("Gameplay events recorded afterwards")), Fix.Fake->CountTo(TEXT("analytics/events")), 1);
+		}
+
+		// Erasing stops nothing here: the session goes on, so its registration is not something recorded before the erase.
+		if (Action.Key != EWhileItWaits::WithdrawsAndGivesConsentAgain && Action.Key != EWhileItWaits::WithdrawsAfterTheSdkStartedAgain)
+		{
+			TestEqual(What(TEXT("The registration of a running session")), Requests(TEXT("POST"), TEXT("analytics/sessions"),
+				[&](FFixture& Fix) { Fix.OnRegistration(Unavailable); },
+				[](FFixture& Fix) { Fix.Provider->StartSession(TEXT("p-fixture")); }),
+				Action.Key == EWhileItWaits::WithdrawsConsent ? 1 : 2);
+		}
+
+		// Consent does not gate a purchase record, so nothing the player does about analytics stops it.
+		TestEqual(What(TEXT("A transaction")), Requests(TEXT("POST"), TEXT("analytics/transactions"),
+			[&](FFixture& Fix) { Fix.Fake->On(TEXT("analytics/transactions"), RateLimited); },
+			[](FFixture& Fix)
+			{
+				FFlockAnalyticsTransactionRequest Request;
+				Request.Amount = 5.0;
+				Fix.Provider->RecordTransaction(Request, nullptr);
+			}), 2);
+
+		// The records the shop makes by itself, Started and Purchased, need consent.
+		{
+			FFixture Fix(Config);
+			Fix.Fake->On(TEXT("analytics/transactions"), RateLimited);
+			Fix.Fake->On(TEXT("shop_item/item-1"), FFlockFakeTransport::Ok(TEXT("{\"id\":\"item-1\",\"name\":\"Gold Pack\",\"type\":\"currency_pack\",\"price\":100,\"currency\":\"USD\"}")));
+			Fix.Fake->On(TEXT("shop/transaction"), FFlockFakeTransport::Ok(TEXT("{\"purchase_id\":\"pur-1\",\"item_type\":\"currency_pack\"}")));
+			Rebuild(Fix);
+			const TSharedRef<FFlockShopProvider> Shop = MakeShared<FFlockShopProvider>(Fix.Client, FFlockRetryPolicy(), MakeShared<FFlockNullLogger>(),
+				Fix.Session, TEXT("http://x/v1"), MakeShared<FFlockSnapshotStore>(Fix.Dir, MakeShared<FFlockNullLogger>(), TEXT("9.9.9")), TEXT("gv-1"));
+			Shop->SetAnalyticsProvider(Fix.Provider);
+			Shop->Purchase(TEXT("item-1"), FString(), nullptr);
+			TestEqual(What(TEXT("A shop's own transactions, first tries")), Fix.Fake->CountTo(TEXT("analytics/transactions")), 2);
+			Act(Fix, Action.Key);
+			FlockTestRetries::Pump();
+			TestEqual(What(TEXT("A shop's own transactions")), Fix.Fake->CountTo(TEXT("analytics/transactions")), 2 * Expected);
+		}
+
+		// An ended session's registration answered only after the player acted: its end does not follow.
+		for (const bool bQueued : { true, false })
+		{
+			FFixture Fix(Config);
+			if (!bQueued)
+			{
+				Fix.Deps.SessionEndCache.Reset();
+			}
+			Fix.OnRegistration(FFlockFakeTransport::Status(400, TEXT("")));
+			Rebuild(Fix);
+			Fix.Provider->StartSession(TEXT("p-fixture"));
+			Fix.OnRegistration(FFlockFakeTransport::Ok(TEXT("{\"session_id\":\"srv-1\"}")));
+			Fix.Fake->bDeferred = true;
+			Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
+			Act(Fix, Action.Key);
+			Fix.Fake->bDeferred = false;
+			Fix.Fake->FlushPending();
+			FlockTestRetries::Pump();
+			const int32 Ends = Fix.CountMethod(TEXT("PATCH"), TEXT("analytics/sessions/srv-1"));
+			TestEqual(What(bQueued ? TEXT("A queued end whose registration was on its way") : TEXT("An unqueued end whose registration was on its way")),
+				Ends, Action.Key == EWhileItWaits::Nothing ? 1 : 0);
+		}
+	}
 	return true;
 }
 

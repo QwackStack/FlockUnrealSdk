@@ -916,6 +916,17 @@ bool FFlockShopPurchaseTelemetryTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("one purchase POST"), Fx.Fake->CountTo(TEXT("shop/transaction")), 1);
 	TestEqual(TEXT("Started + Purchased recorded"), Fx.Fake->CountTo(TEXT("analytics/transactions")), 2);
 
+	// Without consent the purchase goes through and records nothing; a transaction the game records itself is still sent.
+	Fx.Analytics->SetConsent(false);
+	bDone = false;
+	Fx.Provider->Purchase(TEXT("item-1"), FString(), [&](TFlockResult<FFlockPurchaseResult> R) { bDone = R.bSuccess; });
+	TestTrue(TEXT("purchase succeeds without consent"), bDone);
+	TestEqual(TEXT("nothing more recorded without consent"), Fx.Fake->CountTo(TEXT("analytics/transactions")), 2);
+	FFlockAnalyticsTransactionRequest Own;
+	Own.Amount = 5.0;
+	Fx.Analytics->RecordTransaction(Own);
+	TestEqual(TEXT("the game's own transaction is sent without consent"), Fx.Fake->CountTo(TEXT("analytics/transactions")), 3);
+
 	Cleanup(Fx.Dir);
 	return true;
 }

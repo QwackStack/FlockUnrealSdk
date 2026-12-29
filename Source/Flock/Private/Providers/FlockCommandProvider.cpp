@@ -143,12 +143,13 @@ void FFlockCommandProvider::UnlockAchievement(const FString& AchievementName,
 	}
 
 	const FString Name = AchievementName;
+	const int32 SignInNumber = Session->GetSignInNumber();
 	const TWeakPtr<FFlockCommandProvider> WeakSelf = AsShared();
 	Players->GetMyDataByTag(TEXT("achievement"),
-		[WeakSelf, Name, OnComplete](TFlockResult<FFlockPlayerData> RowResult)
+		[WeakSelf, Name, SignInNumber, OnComplete](TFlockResult<FFlockPlayerData> RowResult)
 		{
 			const TSharedPtr<FFlockCommandProvider> Self = WeakSelf.Pin();
-			if (!Self.IsValid())
+			if (!Self.IsValid() || Self->FailIfSignInEnded(SignInNumber, OnComplete))
 			{
 				return;
 			}
@@ -200,12 +201,13 @@ void FFlockCommandProvider::AddGameFunds(const FString& Currency, int32 Amount,
 	}
 
 	const FString CurrencyCopy = Currency;
+	const int32 SignInNumber = Session->GetSignInNumber();
 	const TWeakPtr<FFlockCommandProvider> WeakSelf = AsShared();
 	Players->GetTemplateByTag(TEXT("currency"),
-		[WeakSelf, CurrencyCopy, Amount, OnComplete](TFlockResult<FFlockPlayerTemplateSchema> TemplateResult)
+		[WeakSelf, CurrencyCopy, Amount, SignInNumber, OnComplete](TFlockResult<FFlockPlayerTemplateSchema> TemplateResult)
 		{
 			const TSharedPtr<FFlockCommandProvider> Self = WeakSelf.Pin();
-			if (!Self.IsValid())
+			if (!Self.IsValid() || Self->FailIfSignInEnded(SignInNumber, OnComplete))
 			{
 				return;
 			}
@@ -242,12 +244,13 @@ void FFlockCommandProvider::AddGameFunds(const FString& Currency, int32 Amount, 
 	}
 
 	const FString CurrencyCopy = Currency;
+	const int32 SignInNumber = Session->GetSignInNumber();
 	const TWeakPtr<FFlockCommandProvider> WeakSelf = AsShared();
 	Players->GetMyDataByTemplate(CurrencyTemplateId,
-		[WeakSelf, CurrencyCopy, Amount, OnComplete](TFlockResult<FFlockPlayerData> WalletResult)
+		[WeakSelf, CurrencyCopy, Amount, SignInNumber, OnComplete](TFlockResult<FFlockPlayerData> WalletResult)
 		{
 			const TSharedPtr<FFlockCommandProvider> Self = WeakSelf.Pin();
-			if (!Self.IsValid())
+			if (!Self.IsValid() || Self->FailIfSignInEnded(SignInNumber, OnComplete))
 			{
 				return;
 			}
@@ -309,7 +312,8 @@ void FFlockCommandProvider::FlushPendingWrites(TFunction<void(TFlockResult<int32
 	}
 
 	EnsureQueueLoaded();
-	if (PendingWrites.Num() == 0 || !IsServerReachable())
+	// While a live write is still being sent the queue waits for it: it is older, and its end starts the flush.
+	if (PendingWrites.Num() == 0 || !IsServerReachable() || IsALiveWriteBeingSent())
 	{
 		if (OnComplete)
 		{
@@ -319,6 +323,7 @@ void FFlockCommandProvider::FlushPendingWrites(TFunction<void(TFlockResult<int32
 	}
 
 	bFlushInFlight = true;
+	FlushPlayerId = QueuePlayerId;
 	FlushNext(MakeShared<int32>(0), MoveTemp(OnComplete));
 }
 
@@ -344,10 +349,11 @@ void FFlockCommandProvider::FlushNext(const TSharedRef<int32>& Delivered, TFunct
 	}
 
 	const FFlockPendingCommand Head = PendingWrites[0];
+	const int32 SignInNumber = Session->GetSignInNumber();
 	const TWeakPtr<FFlockCommandProvider> WeakSelf = AsShared();
 
 	PostCommand(Head.Path, Head.PayloadJson, Head.Context, /*bIdempotent*/ true,
-		[WeakSelf, Head, Delivered, OnComplete](TFlockResult<FFlockPlayerData> Result)
+		[WeakSelf, Head, SignInNumber, Delivered, OnComplete](TFlockResult<FFlockPlayerData> Result)
 		{
 			const TSharedPtr<FFlockCommandProvider> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
@@ -368,6 +374,8 @@ void FFlockCommandProvider::FlushNext(const TSharedRef<int32>& Delivered, TFunct
 			if (bPlayerSwitched || !Self->HeadStillIs(Head))
 			{
 				Self->FinishFlush(*Delivered, OnComplete);
+				// What is queued now waited behind this flush: its own trigger found this one running.
+				Self->TriggerFlush();
 				return;
 			}
 
@@ -375,6 +383,8 @@ void FFlockCommandProvider::FlushNext(const TSharedRef<int32>& Delivered, TFunct
 			{
 				Self->PendingWrites.RemoveAt(0);
 				Self->PersistQueue();
+				// The server's row has only this write: the ones still queued behind it stay laid over it.
+				Self->OverlayQueuedWrites(Result.Value.Id);
 				*Delivered += 1;
 				Self->FlushNextWhileSignedIn(Delivered, OnComplete);
 				return;
@@ -407,6 +417,11 @@ void FFlockCommandProvider::FlushNext(const TSharedRef<int32>& Delivered, TFunct
 					TEXT("Pending-write flush halted at '%s' (attempt %d of %d), will retry next flush: %s"),
 					*Head.Context, Attempts, MaxReplayAttempts, *Result.Error.Message));
 				Self->FinishFlush(*Delivered, OnComplete);
+				if (Self->Session->GetSignInNumber() != SignInNumber)
+				{
+					// Stopped because the same player signed in again, and that sign-in's trigger found this flush running.
+					Self->TriggerFlush();
+				}
 				return;
 			}
 
@@ -482,6 +497,11 @@ void FFlockCommandProvider::HandleTick(float DeltaSeconds)
 	{
 		TriggerFlush();
 	}
+	else if (!bReachable && LiveWrites.IsValid())
+	{
+		// The writes waiting their turn go into the queue, so none is lost if the game closes before then.
+		StartLiveWrites(AsShared(), LiveWrites.ToSharedRef());
+	}
 	bWasReachable = bReachable;
 }
 
@@ -522,6 +542,10 @@ void FFlockCommandProvider::PostCommand(const FString& Path, const FString& Payl
 				if (Result.bSuccess)
 				{
 					Self->ApplyToPlayerCache(Result.Value);
+					if (!Self->bFlushInFlight)
+					{
+						Self->OverlayQueuedWrites(Result.Value.Id);
+					}
 				}
 			}
 			if (OnComplete)
@@ -529,25 +553,91 @@ void FFlockCommandProvider::PostCommand(const FString& Path, const FString& Payl
 				OnComplete(Result);
 			}
 		};
+	// Never sent again as whoever signed in next: the server would refuse it, or take it for the wrong player.
 	if (!bMovesMoney)
 	{
-		Execute<FFlockPlayerData>(MoveTemp(Send), MoveTemp(Done), Context, bIdempotent);
+		Execute<FFlockPlayerData>(ForTheCurrentSignInOnly<FFlockPlayerData>(MoveTemp(Send)), MoveTemp(Done), Context, bIdempotent);
 		return;
 	}
 	// A fund grant that got no answer may have landed: the call ends unknown and the cached wallet is dropped.
 	FMoneyCall Rules;
 	Rules.ForgetPlayersData = FFlockPlayerProvider::ClearsPlayerDataCacheOf(PlayerProvider);
 	Rules.FixWhenUnknown = TEXT("The funds may have been added: no answer said whether they were. Read the player's wallet before adding them again; a new AddGameFunds call adds them again.");
-	ExecuteMoneyCall<FFlockPlayerData>(MoveTemp(Send), MoveTemp(Done), Context, bIdempotent, MoveTemp(Rules));
+	ExecuteMoneyCall<FFlockPlayerData>(ForTheCurrentSignInOnly<FFlockPlayerData>(MoveTemp(Send)), MoveTemp(Done), Context, bIdempotent, MoveTemp(Rules));
 }
 
 void FFlockCommandProvider::SendQueueable(const FString& Path, const FString& PayloadJson, const FString& Context,
 	const FString& PlayerDataId, const FFlockCommandData& OptimisticFields,
 	TFunction<void(TFlockResult<FFlockPlayerData>)> OnComplete)
 {
+	const int32 SignInNumber = Session->GetSignInNumber();
+	const FString PlayerId = Session->GetPlayerId();
+	if (!LiveWrites.IsValid() || !LiveWrites->PlayerId.Equals(PlayerId, ESearchCase::CaseSensitive))
+	{
+		LiveWrites = MakeShared<FLiveWrites>();
+		LiveWrites->PlayerId = PlayerId;
+	}
+	const TSharedRef<FLiveWrites> Writes = LiveWrites.ToSharedRef();
+	const TWeakPtr<FFlockCommandProvider> WeakSelf = AsShared();
+	Writes->Waiting.Add([WeakSelf, Writes, SignInNumber, Path, PayloadJson, Context, PlayerDataId, OptimisticFields, OnComplete = MoveTemp(OnComplete)]()
+	{
+		const TSharedPtr<FFlockCommandProvider> Self = WeakSelf.Pin();
+		if (Self.IsValid() && Self->Session->GetSignInNumber() == SignInNumber)
+		{
+			Self->SendQueueableInTurn(Writes, Path, PayloadJson, Context, PlayerDataId, OptimisticFields, OnComplete);
+		}
+		else if (OnComplete)
+		{
+			OnComplete(TFlockResult<FFlockPlayerData>::Fail(SignInEndedError()));
+		}
+	});
+	StartLiveWrites(WeakSelf, Writes);
+}
+
+void FFlockCommandProvider::StartLiveWrites(const TWeakPtr<FFlockCommandProvider>& Provider, const TSharedRef<FLiveWrites>& Writes)
+{
+	// A loop, not each write starting the next: many that end at once, at a sign-out, would each end inside the last one.
+	if (Writes->bStarting)
+	{
+		return;
+	}
+	Writes->bStarting = true;
+	while (Writes->Waiting.Num() > 0)
+	{
+		if (Writes->bSending)
+		{
+			const TSharedPtr<FFlockCommandProvider> Self = Provider.Pin();
+			if (!Self.IsValid() || !Self->Session->GetPlayerId().Equals(Writes->PlayerId, ESearchCase::CaseSensitive) || !Self->GoesIntoTheQueue())
+			{
+				break;
+			}
+		}
+		const TFunction<void()> Next = Writes->Waiting[0];
+		Writes->Waiting.RemoveAt(0);
+		Next();
+	}
+	Writes->bStarting = false;
+}
+
+bool FFlockCommandProvider::GoesIntoTheQueue()
+{
+	EnsureQueueLoaded();
+	// A write being replayed counts although the game cleared the queue under it: it may still be sent again.
+	return !IsServerReachable() || PendingWrites.Num() > 0 || (bFlushInFlight && IsTheQueuesPlayer(FlushPlayerId));
+}
+
+bool FFlockCommandProvider::IsALiveWriteBeingSent() const
+{
+	return LiveWrites.IsValid() && LiveWrites->bSending && LiveWrites->PlayerId.Equals(Session->GetPlayerId(), ESearchCase::CaseSensitive);
+}
+
+void FFlockCommandProvider::SendQueueableInTurn(const TSharedRef<FLiveWrites>& Writes, const FString& Path, const FString& PayloadJson,
+	const FString& Context, const FString& PlayerDataId, const FFlockCommandData& OptimisticFields,
+	TFunction<void(TFlockResult<FFlockPlayerData>)> OnComplete)
+{
 	EnsureQueueLoaded();
 	const bool bReachable = IsServerReachable();
-	if (!bReachable || PendingWrites.Num() > 0)
+	if (GoesIntoTheQueue())
 	{
 		// With nobody signed in it would be queued for no player, answered as done and never sent: refused instead, as the
 		// server refuses it online.
@@ -573,7 +663,23 @@ void FFlockCommandProvider::SendQueueable(const FString& Path, const FString& Pa
 		return;
 	}
 
-	PostCommand(Path, PayloadJson, Context, /*bIdempotent*/ true, MoveTemp(OnComplete));
+	Writes->bSending = true;
+	const TWeakPtr<FFlockCommandProvider> WeakSelf = AsShared();
+	PostCommand(Path, PayloadJson, Context, /*bIdempotent*/ true, [WeakSelf, Writes, OnComplete](TFlockResult<FFlockPlayerData> Result)
+	{
+		if (OnComplete)
+		{
+			OnComplete(MoveTemp(Result));
+		}
+		Writes->bSending = false;
+		StartLiveWrites(WeakSelf, Writes);
+		// What went into the queue meanwhile waited for this one.
+		const TSharedPtr<FFlockCommandProvider> Self = WeakSelf.Pin();
+		if (Self.IsValid() && !Writes->bSending)
+		{
+			Self->TriggerFlush();
+		}
+	});
 }
 
 FFlockPlayerData FFlockCommandProvider::EnqueueWrite(const FString& Path, const FString& PayloadJson,
@@ -684,16 +790,9 @@ void FFlockCommandProvider::ApplyToPlayerCache(const FFlockPlayerData& Row)
 
 void FFlockCommandProvider::EvictOptimisticRow(const FString& PlayerDataId)
 {
-	if (PlayerDataId.IsEmpty())
+	if (PlayerDataId.IsEmpty() || HasQueuedWriteTo(PlayerDataId))
 	{
-		return;
-	}
-	for (const FFlockPendingCommand& Pending : PendingWrites)
-	{
-		if (Pending.PlayerDataId == PlayerDataId)
-		{
-			return; // another queued write still overlays this row — its optimistic value must survive.
-		}
+		return; // another queued write still overlays this row — its optimistic value must survive.
 	}
 	if (const TSharedPtr<FFlockPlayerProvider> Players = PlayerProvider.Pin())
 	{
@@ -701,6 +800,57 @@ void FFlockCommandProvider::EvictOptimisticRow(const FString& PlayerDataId)
 	}
 }
 
+
+bool FFlockCommandProvider::HasQueuedWriteTo(const FString& PlayerDataId) const
+{
+	return PendingWrites.ContainsByPredicate([&PlayerDataId](const FFlockPendingCommand& Pending) { return Pending.PlayerDataId == PlayerDataId; });
+}
+
+void FFlockCommandProvider::OverlayQueuedWrites(const FString& PlayerDataId)
+{
+	const TSharedPtr<FFlockPlayerProvider> Players = PlayerProvider.Pin();
+	FFlockPlayerData Row;
+	EnsureQueueLoaded();
+	if (!Players.IsValid() || !HasQueuedWriteTo(PlayerDataId) || !Players->TryGetCachedRow(PlayerDataId, Row))
+	{
+		return;
+	}
+	for (const FFlockPendingCommand& Pending : PendingWrites)
+	{
+		TSharedPtr<FJsonObject> Body;
+		if (Pending.PlayerDataId != PlayerDataId || !FFlockJsonUtils::TryParseObject(Pending.PayloadJson, Body) || !Body.IsValid())
+		{
+			continue;
+		}
+		// An unlock has neither: the server decides what it writes.
+		const TSharedPtr<FJsonObject>* Data = nullptr;
+		FString Key;
+		if (Body->TryGetObjectField(TEXT("data"), Data))
+		{
+			Row.Data.OverlayFields(Data->ToSharedRef());
+		}
+		else if (Body->TryGetStringField(TEXT("key"), Key))
+		{
+			const TSharedRef<FJsonObject> Field = MakeShared<FJsonObject>();
+			Field->SetField(Key, Body->TryGetField(TEXT("value")));
+			Row.Data.OverlayFields(Field);
+		}
+	}
+	Players->ApplyServerPlayerData(Row);
+}
+
+bool FFlockCommandProvider::FailIfSignInEnded(int32 SignInNumber, const TFunction<void(TFlockResult<FFlockPlayerData>)>& OnComplete) const
+{
+	if (Session->GetSignInNumber() == SignInNumber)
+	{
+		return false;
+	}
+	if (OnComplete)
+	{
+		OnComplete(TFlockResult<FFlockPlayerData>::Fail(SignInEndedError()));
+	}
+	return true;
+}
 
 bool FFlockCommandProvider::HeadStillIs(const FFlockPendingCommand& Entry) const
 {

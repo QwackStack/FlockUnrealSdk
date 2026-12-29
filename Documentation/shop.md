@@ -316,7 +316,7 @@ Sdk->GetShopProvider()->RedeemStoreReceipt(ShopItemId,
   the authority.
 - **Purchases report themselves to analytics.** Started / Purchased / Failed transactions are dispatched
   alongside the call for revenue metrics. They are fire-and-forget: a failed analytics call never fails a
-  purchase, and analytics being disabled simply skips them.
+  purchase, and analytics being disabled, or the player's consent missing or withdrawn, simply skips them.
 - **`ClearCache()`** drops the in-process caches and the shop snapshot category, so the next read hits the
   backend. C++ only.
 - **The wallet sells a standard item again on every purchase.** Only a store sells it once, so check ownership

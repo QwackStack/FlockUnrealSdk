@@ -429,6 +429,303 @@ bool FFlockCommandOnlineSaveQueuesBehindTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ── Saves made while an earlier one is still being sent, or waits to be sent again, go out after it ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandSavesInOrderTest, "Flock.Command.Provider.SavesGoOutOneAtATime",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockCommandSavesInOrderTest::RunTest(const FString& Parameters)
+{
+	const FFlockHttpResponse Unavailable = FFlockFakeTransport::Status(503, TEXT(""));
+	const FFlockHttpResponse Taken = FFlockFakeTransport::Ok(PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 1));
+	auto Save = [](FFixture& Fx, int32 Coins, TArray<FString>& Answers)
+	{
+		Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), Coins), [&Answers, Coins](TFlockResult<FFlockPlayerData> R)
+		{
+			Answers.Add(FString::Printf(TEXT("%d %s"), Coins, R.bSuccess ? TEXT("saved") : *UEnum::GetValueAsString(R.Error.Type)));
+		});
+	};
+	auto Sent = [](const FFixture& Fx)
+	{
+		FString Order;
+		for (const FFlockHttpRequest& Request : Fx.Fake->Requests)
+		{
+			for (int32 Coins = 1; Coins <= 9; ++Coins)
+			{
+				Order += Request.JsonBody.Contains(FString::Printf(TEXT("\"coins\":%d"), Coins)) ? FString::FromInt(Coins) : FString();
+			}
+		}
+		return Order;
+	};
+
+	{
+		FFixture Fx(WithRetries());
+		Fx.SignIn();
+		Fx.Fake->On(TEXT("game_command"), Unavailable);
+		TArray<FString> Answers;
+		Save(Fx, 1, Answers);
+		Save(Fx, 2, Answers);
+		Save(Fx, 3, Answers);
+		TestEqual(TEXT("Only the first goes out while it waits to be sent again"), Sent(Fx), FString(TEXT("1")));
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		FlockTestRetries::Pump();
+		TestEqual(TEXT("In the order the game made them, the retry included"), Sent(Fx), FString(TEXT("1123")));
+		TestEqual(TEXT("Each is answered once"), FString::Join(Answers, TEXT(", ")), FString(TEXT("1 saved, 2 saved, 3 saved")));
+		Cleanup(Fx.Dir);
+	}
+	{
+		FFixture Fx;
+		Fx.SignIn();
+		Fx.Fake->On(TEXT("game_command"), FFlockFakeTransport::Status(422, TEXT("")));
+		Fx.Fake->bDeferred = true;
+		TArray<FString> Answers;
+		Save(Fx, 1, Answers);
+		Save(Fx, 2, Answers);
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		Fx.Fake->DeliverNext();
+		TestEqual(TEXT("A save after one that was refused is still sent"), Sent(Fx), FString(TEXT("12")));
+		Fx.Fake->DeliverNext();
+		TestEqual(TEXT("Both are answered"), Answers.Num(), 2);
+		Cleanup(Fx.Dir);
+	}
+	{
+		// The same player signs in again while their queued save waits to be sent again.
+		FFixture Fx(WithRetries());
+		Fx.SignIn();
+		Fx.bReachable = false;
+		TArray<FString> Answers;
+		Save(Fx, 1, Answers);
+		Fx.bReachable = true;
+		Fx.Fake->On(TEXT("game_command"), Unavailable);
+		Fx.Commands->FlushPendingWrites();
+		Fx.Session->ClearTokens();
+		Fx.SignIn();
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		FlockTestRetries::Pump();
+		TestEqual(TEXT("The queue is sent without another trigger"), Sent(Fx), FString(TEXT("11")));
+		TestEqual(TEXT("And empty"), Fx.Commands->GetPendingWriteCount(), 0);
+		Cleanup(Fx.Dir);
+	}
+	{
+		// The queue is cleared while its save waits to be sent again, and the game saves.
+		FFixture Fx(WithRetries());
+		Fx.SignIn();
+		Fx.bReachable = false;
+		TArray<FString> Answers;
+		Save(Fx, 1, Answers);
+		Fx.bReachable = true;
+		Fx.Fake->On(TEXT("game_command"), Unavailable);
+		Fx.Commands->FlushPendingWrites();
+		Fx.Commands->ClearPendingWrites();
+		Save(Fx, 2, Answers);
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		FlockTestRetries::Pump();
+		TestEqual(TEXT("The new save goes out last"), Sent(Fx), FString(TEXT("112")));
+		TestEqual(TEXT("And the queue is empty"), Fx.Commands->GetPendingWriteCount(), 0);
+		Cleanup(Fx.Dir);
+	}
+	{
+		// A save of one field, answered after a save of another was queued: a read sees both.
+		FFixture Fx;
+		Fx.SignIn();
+		Fx.PrimePlayerCache();
+		Fx.Fake->On(TEXT("game_command"), FFlockFakeTransport::Ok(PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 500)));
+		Fx.Fake->bDeferred = true;
+		Fx.Commands->UpdatePlayerDataField(TEXT("pd-1"), TEXT("coins"), 500, nullptr);
+		Fx.bReachable = false;
+		Fx.Commands->UpdatePlayerDataField(TEXT("pd-1"), TEXT("level"), 2, nullptr);
+		Fx.Fake->DeliverNext();
+		FFlockPlayerData Row;
+		int32 Level = 0;
+		TestTrue(TEXT("The row is cached"), Fx.Players->TryGetCachedRow(TEXT("pd-1"), Row));
+		TestTrue(TEXT("The queued save shows"), Row.Data.TryGetInt(TEXT("Level"), Level) && Level == 2);
+		TestEqual(TEXT("And so does the older one's answer"), Fx.CachedCoins(), 500);
+		Cleanup(Fx.Dir);
+	}
+	{
+		// Two saves are queued, the first is taken and the second is not yet: a read still sees the second.
+		FFixture Fx;
+		Fx.SignIn();
+		Fx.PrimePlayerCache();
+		Fx.bReachable = false;
+		TArray<FString> Answers;
+		Save(Fx, 1, Answers);
+		Save(Fx, 2, Answers);
+		Fx.bReachable = true;
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		Fx.Fake->bDeferred = true;
+		Fx.Commands->FlushPendingWrites();
+		Fx.Fake->DeliverNext();
+		TestEqual(TEXT("Precondition: one is left"), Fx.Commands->GetPendingWriteCount(), 1);
+		TestEqual(TEXT("The save still queued shows"), Fx.CachedCoins(), 2);
+		Cleanup(Fx.Dir);
+	}
+	{
+		// A grant refused for a moment (429), then the player changes before it is sent again.
+		FFixture Fx(WithRetries());
+		Fx.SignIn(TEXT("player-a"));
+		Fx.PrimePlayerCache();
+		Fx.Fake->On(TEXT("game_command"), FFlockFakeTransport::Status(429, TEXT("")));
+		int32 Answers = 0;
+		Fx.Commands->AddGameFunds(TEXT("coins"), 5, TEXT("tmpl-1"), [&Answers](TFlockResult<FFlockPlayerData> R) { Answers += R.bSuccess ? 100 : 1; });
+		TestEqual(TEXT("Precondition: the grant was sent once"), Fx.Fake->CountTo(TEXT("game_command")), 1);
+		Fx.Session->ClearTokens();
+		Fx.SignIn(TEXT("player-b"));
+		FlockTestRetries::Pump();
+		TestEqual(TEXT("A grant is not sent again as the next player"), Fx.Fake->CountTo(TEXT("game_command")), 1);
+		TestEqual(TEXT("And fails once"), Answers, 1);
+		Cleanup(Fx.Dir);
+	}
+	for (const bool bGrant : { true, false })
+	{
+		// The player changes while the row to write to is read.
+		FFixture Fx;
+		Fx.SignIn(TEXT("player-a"));
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		Fx.Fake->On(TEXT("player_template"), FFlockFakeTransport::Ok(Enveloped(FString::Printf(TEXT("[%s,%s]"),
+			*TemplateObj(TEXT("tmpl-1"), TEXT("a"), TEXT("achievement")), *TemplateObj(TEXT("tmpl-2"), TEXT("c"), TEXT("currency"))))));
+		Fx.Fake->On(TEXT("v1/player_data"), FFlockFakeTransport::Ok(FString::Printf(TEXT("{\"items\":[%s,%s],\"total\":2,\"page\":1,\"limit\":100}"),
+			*PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 1), *PlayerDataObj(TEXT("pd-2"), TEXT("tmpl-2"), TEXT("player-a"), 1))));
+		Fx.Fake->bDeferred = true;
+		TArray<EFlockErrorType> Failures;
+		const auto Done = [&Failures](TFlockResult<FFlockPlayerData> R) { Failures.Add(R.bSuccess ? EFlockErrorType::None : R.Error.Type); };
+		if (bGrant)
+		{
+			Fx.Commands->AddGameFunds(TEXT("coins"), 5, Done);
+		}
+		else
+		{
+			Fx.Commands->UnlockAchievement(TEXT("FirstWin"), Done);
+		}
+		TestTrue(TEXT("Precondition: a read is on its way"), Fx.Fake->Requests.Num() > 0);
+		Fx.Session->ClearTokens();
+		Fx.SignIn(TEXT("player-b"));
+		Fx.Fake->bDeferred = false;
+		Fx.Fake->FlushPending();
+		TestEqual(TEXT("Nothing is sent as the next player"), Fx.Fake->CountTo(TEXT("game_command")), 0);
+		TestTrue(TEXT("And the call says its sign-in ended"), Failures.Num() == 1 && Failures[0] == EFlockErrorType::Cancelled);
+		Cleanup(Fx.Dir);
+	}
+	for (const bool bWaitsToBeSentAgain : { true, false })
+	{
+		FFixture Fx(WithRetries());
+		Fx.SignIn(TEXT("player-a"));
+		Fx.Fake->On(TEXT("game_command"), bWaitsToBeSentAgain ? Unavailable : Taken);
+		Fx.Fake->bDeferred = !bWaitsToBeSentAgain;
+		TArray<FString> Answers;
+		Save(Fx, 1, Answers);
+		Save(Fx, 2, Answers);
+		Fx.Session->ClearTokens();
+		Fx.SignIn(TEXT("player-b"));
+		Fx.Fake->bDeferred = false;
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		Save(Fx, 9, Answers);
+		TestEqual(TEXT("The next player's save does not wait for the last player's"), Sent(Fx), FString(TEXT("19")));
+		Fx.Fake->FlushPending();
+		FlockTestRetries::Pump();
+		TestEqual(TEXT("Nothing more of the last player's goes out as the next one"), Sent(Fx), FString(TEXT("19")));
+		TestEqual(TEXT("And each call is answered"), Answers.Num(), 3);
+		Cleanup(Fx.Dir);
+	}
+	{
+		FFixture Fx;
+		Fx.SignIn();
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		Fx.Fake->bDeferred = true;
+		TArray<FString> Answers;
+		for (int32 Index = 0; Index < 3000; ++Index)
+		{
+			Save(Fx, 1, Answers);
+		}
+		Fx.Session->ClearTokens();
+		Fx.Fake->FlushPending();
+		TestEqual(TEXT("Many saves waiting at a sign-out are all answered"), Answers.Num(), 3000);
+		TestEqual(TEXT("And none is sent"), Fx.Fake->Requests.Num(), 1);
+		Cleanup(Fx.Dir);
+	}
+	{
+		FFixture Fx(WithRetries());
+		Fx.SignIn(TEXT("player-a"));
+		Fx.bReachable = false;
+		TArray<FString> Answers;
+		Save(Fx, 1, Answers);
+		Fx.bReachable = true;
+		Fx.Fake->On(TEXT("game_command"), Unavailable);
+		Fx.Commands->FlushPendingWrites();
+		TestEqual(TEXT("Precondition: the queued save was sent once"), Sent(Fx), FString(TEXT("1")));
+		Fx.Session->ClearTokens();
+		Fx.SignIn(TEXT("player-b"));
+		FlockTestRetries::Pump();
+		TestEqual(TEXT("A queued save waiting to be sent again is not sent as the next player"), Sent(Fx), FString(TEXT("1")));
+		Fx.Session->ClearTokens();
+		Fx.SignIn(TEXT("player-a"));
+		TestEqual(TEXT("And stays queued for its own"), Fx.Commands->GetPendingWriteCount(), 1);
+		Cleanup(Fx.Dir);
+	}
+	{
+		FFixture Fx;
+		Fx.SignIn();
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		Fx.Fake->bDeferred = true;
+		TArray<FString> Answers;
+		Save(Fx, 1, Answers);
+		Save(Fx, 2, Answers);
+		Fx.bReachable = false;
+		Fx.Fake->DeliverNext();
+		TestEqual(TEXT("The connection dropped meanwhile: the waiting save is queued"), Fx.Commands->GetPendingWriteCount(), 1);
+		TestEqual(TEXT("And not sent"), Sent(Fx), FString(TEXT("1")));
+		Cleanup(Fx.Dir);
+	}
+	{
+		FFixture Fx;
+		Fx.SignIn();
+		Fx.PrimePlayerCache();
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		const int32 Reads = Fx.Fake->Requests.Num();
+		Fx.Fake->bDeferred = true;
+		TArray<FString> Answers;
+		Save(Fx, 1, Answers);
+		Save(Fx, 2, Answers);
+		TestEqual(TEXT("Precondition: online, the second waits its turn"), Fx.Commands->GetPendingWriteCount(), 0);
+		Fx.bReachable = false;
+		Save(Fx, 3, Answers);
+		TestEqual(TEXT("A save made offline is queued at once, after the one that waited"), FString::Join(Answers, TEXT(", ")), FString(TEXT("2 saved, 3 saved")));
+		{
+			FFixture Relaunched(NoRetry(), Fx.Dir);
+			Relaunched.SignIn();
+			TestEqual(TEXT("Both are on the device"), Relaunched.Commands->GetPendingWriteCount(), 2);
+		}
+		Fx.bReachable = true;
+		Fx.Commands->FlushPendingWrites();
+		Save(Fx, 4, Answers);
+		TestEqual(TEXT("The queue waits for the save still being sent"), Fx.Fake->Requests.Num() - Reads, 1);
+		TestEqual(TEXT("The newest save is what a read sees"), Fx.CachedCoins(), 4);
+		Fx.Fake->DeliverNext();
+		TestEqual(TEXT("Its answer does not hide the newer ones"), Fx.CachedCoins(), 4);
+		Fx.Fake->bDeferred = false;
+		Fx.Fake->FlushPending();
+		TestEqual(TEXT("All go out in the order they were made"), Sent(Fx), FString(TEXT("1234")));
+		TestEqual(TEXT("Nothing is left queued"), Fx.Commands->GetPendingWriteCount(), 0);
+		TestEqual(TEXT("Each is answered once"), Answers.Num(), 4);
+		Cleanup(Fx.Dir);
+	}
+	{
+		FFixture Fx;
+		Fx.SignIn();
+		Fx.Fake->On(TEXT("game_command"), Taken);
+		Fx.Fake->bDeferred = true;
+		TArray<FString> Answers;
+		Save(Fx, 1, Answers);
+		Save(Fx, 2, Answers);
+		Fx.Commands->Initialize();
+		Fx.bReachable = false;
+		Fx.Commands->GetPumpForTesting().TickForTesting(0.1f);
+		TestEqual(TEXT("A waiting save is on the device as soon as the connection drops"), Fx.Commands->GetPendingWriteCount(), 1);
+		TestEqual(TEXT("While the first is still being sent"), Answers.Num(), 1);
+		Cleanup(Fx.Dir);
+	}
+	return true;
+}
+
 // ── A player-data write reports the leaderboards that turned its score away, and the cached row never keeps them ──
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandLeaderboardRefusalsTest, "Flock.Command.Provider.AWriteReportsTheLeaderboardsThatRefusedIt",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -1056,6 +1353,8 @@ bool FFlockCommandFlushStopsForAnotherSpellingTest::RunTest(const FString& Param
 	TestEqual(TEXT("Precondition: the first write is on its way"), Fx.Fake->Requests.Num(), 1);
 	// Ids are compared letter for letter, so this is another player, whose sign-in must not send player-a's second write.
 	Fx.Session->ClearTokens();
+	// Where file names ignore case both would read one folder; ids the server makes never differ only in case.
+	IFileManager::Get().DeleteDirectory(*Fx.Dir, false, true);
 	Fx.SignIn(TEXT("PLAYER-A"));
 	Fx.Fake->FlushPending();
 	Fx.Fake->FlushPending();
