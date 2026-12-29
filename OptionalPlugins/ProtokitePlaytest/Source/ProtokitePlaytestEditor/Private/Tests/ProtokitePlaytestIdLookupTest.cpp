@@ -7,6 +7,7 @@
 #include "Config/FlockConfig.h"
 #include "FlockLogger.h"
 #include "Http/FlockHttpClient.h"
+#include "Misc/FlockEngineCompat.h"
 #include "ProtokitePlaytestIdLookup.h"
 #include "ProtokitePlaytestSettings.h"
 #include "Tests/Support/FlockFakeTransport.h"
@@ -58,7 +59,7 @@ namespace
 	{
 		Test.TestEqual(What + TEXT(": answered once"), Lookup.Answers, 1);
 		Test.TestEqual(What, static_cast<int32>(Lookup.Answer.Result), static_cast<int32>(Expected));
-		Test.TestEqualSensitive(*(What + TEXT(": the version")), Lookup.Answer.VersionId, VersionId);
+		Test.TestTrue(*(What + TEXT(": the version is ") + VersionId), Lookup.Answer.VersionId.Equals(VersionId, ESearchCase::CaseSensitive));
 		Test.TestEqual(What + TEXT(": a reason exactly when it is not found"), Lookup.Answer.Why.IsEmpty(), Expected == EResult::Found);
 	}
 }

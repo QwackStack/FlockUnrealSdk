@@ -4,6 +4,7 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Misc/FlockEngineCompat.h"
 #include "ProtokitePlaytestStatus.h"
 #include "Tests/ProtokitePlaytestSubsystemTestSupport.h"
 #include "Tests/ProtokitePlaytestTestSupport.h"
