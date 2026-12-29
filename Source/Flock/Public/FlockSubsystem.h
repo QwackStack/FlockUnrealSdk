@@ -386,7 +386,7 @@ public:
 	FFlockSessionSnapshot GetAnalyticsSnapshot() const;
 
 	/**
-	 * Drops the local spool, the consent decision, any crash tombstone, and what is waiting to be sent again, except a
+	 * Drops the local spool, the consent decision, any crash tombstone, what earlier launches left, and what is waiting to be sent again, except a
 	 * transaction the game recorded itself. A running session goes on.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Flock|Analytics")

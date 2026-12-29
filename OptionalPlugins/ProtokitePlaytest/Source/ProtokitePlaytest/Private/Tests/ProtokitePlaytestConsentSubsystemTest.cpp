@@ -435,4 +435,35 @@ bool FProtokitePlaytestConsentEarlierRecordingsChangeOfMindTest::RunTest(const F
 	return true;
 }
 
+/**
+ * A refusal the disk would not keep still holds for the launch, in a build that asks and in one that does not. The
+ * counter-case is a yes, which a build that does not ask goes on collecting under.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestConsentUnsavedRefusalTest,
+	"Protokite.Playtest.Consent.ARefusalThatCannotBeSavedIsStillFollowed",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestConsentUnsavedRefusalTest::RunTest(const FString& Parameters)
+{
+	using EChoice = EProtokitePlaytestConsentChoice;
+	for (const bool bBuildAsks : { true, false })
+	{
+		for (const EChoice Answer : { EChoice::Nothing, EChoice::PlayDataOnly, EChoice::VideoOnly, EChoice::VideoAndPlayData })
+		{
+			FScopedPlaytestSettings Settings(true, UsableUrl, bBuildAsks);
+			FPlaytestFixture Fixture;
+			Fixture.StartFlock();
+			ExpectPlaytestStatus(*this, TEXT("Precondition: collecting"), Fixture.Playtest->GetStatus(), EProtokitePlaytestStatus::Ready);
+			// A folder where the file goes: nothing can be saved there.
+			IFileManager::Get().Delete(*Fixture.ConsentFilePath);
+			IFileManager::Get().MakeDirectory(*Fixture.ConsentFilePath);
+			TestFalse(TEXT("Precondition: the answer cannot be saved"), Fixture.Playtest->SetPlaytestConsent(Answer));
+			const bool bCollects = !bBuildAsks && Answer == EChoice::VideoAndPlayData;
+			TestEqual(FString::Printf(TEXT("Still collecting, answer %d, a build that asks: %d"), static_cast<int32>(Answer), bBuildAsks ? 1 : 0),
+				Fixture.Playtest->GetStatus() == EProtokitePlaytestStatus::Ready, bCollects);
+		}
+	}
+	return true;
+}
+
 #endif

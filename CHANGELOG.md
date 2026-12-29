@@ -5,6 +5,46 @@ All notable changes to this plugin will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.59.0] - 2026-12-29
+
+A player's no now reaches everything it should: a recording being uploaded, one waiting on the device, and analytics an earlier launch
+left behind.
+
+### Changed
+
+- **A "Not now" now deletes this player's recordings that were not sent yet** (Protokite Playtest). An answer that does not allow the
+  screen to be recorded deletes the recordings of the open session whose upload failed, and those still waiting for a session to
+  start. They were kept before, to be sent later. A recording of a session your game has ended stays: that player agreed
+  to it, and the next answer is the next player's.
+  **What you need to do:** nothing. On a machine several players share, call `EndPlaytestSession` before the next player is asked, so their
+  answer does not delete the last player's recording.
+- `OnRecordingUploadChanged` answers `Kept` when an upload of this player's recording fails after they said no, with `WhyNot` saying that
+  the recording is deleted. An upload stopped by the next player's no keeps the last player's file, and `WhyNot` says the answer no
+  longer allows it. **What you need to do:** nothing, unless your game tells the player the recording is kept to send later: show `WhyNot`.
+
+### Fixed
+
+- **Analytics an earlier launch had queued was sent although the player had said no**, or before they answered in a build with Analytics
+  Require Explicit Consent on. Nothing queued is sent now without consent; what waits for a first answer is sent once the player agrees.
+- **A recording could still be uploaded after the player said no** (Protokite Playtest). When the first attempt failed, the second went out without
+  looking at the player's answer. The answer is now looked at before every link and every attempt. Recordings an earlier launch
+  left stop being sent once the answer is that nothing may be collected, once the question is put again in a build that asks, and once
+  the game closes. A file already on its way when the player answers may still arrive.
+- A recording stopped by a no was uploaded when the player said yes before its file was finished (Protokite Playtest). It is now deleted.
+- A no that could not be saved on the device was not followed in a build with Ask The Player For Playtest Consent off (Protokite Playtest).
+  Nothing is collected for the rest of that launch now.
+- **After a test video, or with Record Video In Play In Editor on, the playtest went on recording a player who said no** (Protokite Playtest,
+  Development builds). "Not now" stops the
+  playtest's recording again.
+- A test video no longer cuts the playtest's own recording at the test's length (Protokite Playtest, Development builds).
+- **An analytics answer that changed nothing at that moment was not saved.** A player who agreed while analytics was already collecting was
+  not collected from by a later build with Analytics Require Explicit Consent on, and one who said no again after
+  `EraseLocalAnalyticsData()` was collected from by the next launch.
+  **What you need to do:** call `SetAnalyticsConsent` only with the player's own answer, as every answer is now kept.
+- `EraseLocalAnalyticsData()` and `SetAnalyticsConsent(false)` missed analytics an earlier launch had left when the disk refused to move it, and the
+  next launch sent it. Both now delete what every ended launch of the game left (a first no in a build that asks included), and what earlier SDK versions kept for all games, and none of
+  it is reported. A copy of the game still running keeps its own.
+
 ## [1.58.2] - 2026-12-29
 
 An older save can no longer overwrite a newer one, and an analytics request waiting to be sent again stops when the player

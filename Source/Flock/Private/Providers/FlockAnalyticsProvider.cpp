@@ -386,17 +386,15 @@ void FFlockAnalyticsProvider::ReportSurvivingTermination(const FString& MarkerPa
 
 void FFlockAnalyticsProvider::SetConsent(bool bGranted)
 {
-	if (bConsent == bGranted)
-	{
-		return;
-	}
-	bConsent = bGranted;
-
+	// Kept even when it changes nothing now: a later build may ask first, or collect by default, and goes by the player's answer.
 	if (Deps.ConsentStore.IsValid())
 	{
 		Deps.ConsentStore->Save(bGranted);
 	}
+	const bool bChanged = bConsent != bGranted;
+	bConsent = bGranted;
 
+	// A no that turns nothing off still deletes: an earlier build may have collected without asking.
 	if (!bGranted)
 	{
 		++TimesSendingWasStopped;
@@ -424,6 +422,10 @@ void FFlockAnalyticsProvider::SetConsent(bool bGranted)
 		{
 			Deps.AnalyticsEventCache->Clear();
 		}
+		if (Deps.Launches.IsValid())
+		{
+			Deps.Launches->DeleteWhatEndedLaunchesLeft();
+		}
 		EventsWaitingForSignIn.Reset();
 		EndsTheQueueCouldNotSave.Reset();
 		if (Deps.TerminationTracker.IsValid())
@@ -431,7 +433,7 @@ void FFlockAnalyticsProvider::SetConsent(bool bGranted)
 			Deps.TerminationTracker->StopTracking();
 		}
 	}
-	else
+	else if (bChanged)
 	{
 		DiscardCapturedFaults();
 		// Nothing was collected before consent: the crash marker starts now, and this launch's app_open and first_launch are
@@ -440,14 +442,14 @@ void FFlockAnalyticsProvider::SetConsent(bool bGranted)
 		RecordLaunchEvents();
 	}
 
-	if (bGranted && Config.bAutoStartSession && !KnownPlayerId.IsEmpty() && !HasActiveSession())
+	if (bGranted && bChanged && Config.bAutoStartSession && !KnownPlayerId.IsEmpty() && !HasActiveSession())
 	{
 		// The opt-in flow: the player signed in while collection was gated, so no session could open
 		// then. This is the moment it can.
 		StartSession(KnownPlayerId);
 	}
 
-	if (UFlockEvents* EventsPtr = Events.Get())
+	if (UFlockEvents* EventsPtr = bChanged ? Events.Get() : nullptr)
 	{
 		EventsPtr->InvokeConsentChanged(bGranted);
 	}
@@ -1746,7 +1748,8 @@ void FFlockAnalyticsProvider::PatchSessionEnd(const FString& ServerSessionId,
 
 void FFlockAnalyticsProvider::FlushSessionEnds(TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete)
 {
-	if (!Deps.SessionEndCache.IsValid() || Deps.SessionEndCache->PendingCount() == 0 || bEndFlushInFlight)
+	// Without consent nothing goes: an earlier launch, or another copy of the game, may have queued before the player's no.
+	if (!IsCollecting() || !Deps.SessionEndCache.IsValid() || Deps.SessionEndCache->PendingCount() == 0 || bEndFlushInFlight)
 	{
 		if (OnComplete)
 		{
@@ -1970,7 +1973,7 @@ void FFlockAnalyticsProvider::Flush(TFunction<void(TFlockResult<FFlockAnalyticsA
 
 void FFlockAnalyticsProvider::FlushLogEvents(TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete)
 {
-	if (!Deps.LogEventCache.IsValid() || Deps.LogEventCache->PendingCount() == 0)
+	if (!IsCollecting() || !Deps.LogEventCache.IsValid() || Deps.LogEventCache->PendingCount() == 0)
 	{
 		if (OnComplete)
 		{
@@ -2124,7 +2127,7 @@ void FFlockAnalyticsProvider::FlushAnalyticsEvents(TFunction<void(TFlockResult<F
 {
 	// Nothing goes while nobody is signed in. A held event has no player to send, and a previous player's events can
 	// wait for the next sign-in, which flushes — scanning the spool every interval only to skip it would not.
-	if (!Deps.AnalyticsEventCache.IsValid() || Deps.AnalyticsEventCache->PendingCount() == 0 || bEventsFlushInFlight
+	if (!IsCollecting() || !Deps.AnalyticsEventCache.IsValid() || Deps.AnalyticsEventCache->PendingCount() == 0 || bEventsFlushInFlight
 		|| !AuthSessionRef->IsAuthenticated())
 	{
 		if (OnComplete)
@@ -2358,6 +2361,10 @@ void FFlockAnalyticsProvider::EraseLocalData()
 	if (Deps.AnalyticsEventCache.IsValid())
 	{
 		Deps.AnalyticsEventCache->Clear();
+	}
+	if (Deps.Launches.IsValid())
+	{
+		Deps.Launches->DeleteWhatEndedLaunchesLeft();
 	}
 	if (Deps.Session.IsValid())
 	{

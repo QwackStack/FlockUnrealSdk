@@ -119,7 +119,8 @@ public:
 
 	/**
 	 * Granting starts a session when a player is known and auto-start is on. Revoking ends the
-	 * session and drops the spool — a player who opts out should not leave queued data behind.
+	 * session and drops the spool and what earlier launches left — a player who opts out should not leave queued data behind.
+	 * Every answer is saved, and every no deletes, one that turns nothing off included.
 	 * Raises UFlockEvents::OnConsentChanged when the value actually changes.
 	 */
 	void SetConsent(bool bGranted);
@@ -290,7 +291,7 @@ public:
 	 */
 	void Flush(TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete = nullptr);
 
-	/** Drops the spool, the consent decision, and any tombstone — the "erase my data" path. */
+	/** Drops the spool, the consent decision, any tombstone, and what earlier launches left — the "erase my data" path. */
 	void EraseLocalData();
 
 	int32 GetPendingEventCount() const;

@@ -152,7 +152,8 @@ public:
 	/**
 	 * Records the player's answer, for a game that asks in its own screens rather than letting the plugin ask. It is
 	 * kept on this machine and used by every later launch, and takes effect at once: choosing nothing stops a recording
-	 * that is running and leaves the build collecting nothing at all.
+	 * that is running and leaves the build collecting nothing at all. An answer without the screen also deletes the open
+	 * session's recordings not sent yet, and any still waiting for a session.
 	 *
 	 * NotAnswered forgets the answer, which is how a game offers "ask me again". Returns whether the answer was saved.
 	 */
@@ -226,10 +227,11 @@ public:
 
 	/**
 	 * Raised on the game thread each time a playtest recording's upload changes: Started as it begins, then Uploaded (the
-	 * file is deleted) or Kept (it stays on disk for a later chance, WhyNot says why). Also Kept, with no Started before
+	 * file is deleted) or Kept (it did not go: it stays on disk for a later chance, or
+	 * was deleted because the player said no; WhyNot says why). Also Kept, with no Started before
 	 * it, when an upload cannot begin: no session to send it to yet, or the Flock SDK not running. Raised for this
 	 * launch's recordings and for those an earlier launch left (bFromAnEarlierLaunch). Not raised while the game is
-	 * closing, for a recording deleted because the player's answer no longer allows it, or for a test video, which is
+	 * closing, for a recording deleted before its upload began because the player's answer no longer allows it, or for a test video, which is
 	 * never uploaded.
 	 */
 	UPROPERTY(BlueprintAssignable, Category = "Protokite|Playtest")
@@ -300,7 +302,7 @@ public:
 	 * **Opening the form does not do this on its own** (owner, 2026-09-16): capture runs until the player asks for it to
 	 * stop, or a length or size limit ends it. Returns false, and changes nothing, when no recording is capturing.
 	 *
-	 * Uploading is not waited for. A recording that does not make it stays on disk and a later launch pushes it, so
+	 * Uploading is not waited for. A recording that does not make it stays on disk, unless the player says no first, and a later launch pushes it, so
 	 * nothing is lost by the game closing meanwhile.
 	 */
 	bool StopVideoRecordingAndUploadIt();
@@ -533,8 +535,16 @@ private:
 	/** The engine's frame counter, or the testing reader's answer. */
 	uint64 GetEngineFrameNumber() const;
 
-	/** Whether anything asks for a video recording now: the playtest, a test video, or Record Video In Play In Editor. */
-	bool IsVideoRecordingWanted() const;
+	/** Whether what asked for the recording in progress still wants it: the playtest for its own, a test video's asker for a test video. */
+	bool IsVideoRecordingInProgressStillWanted() const;
+
+	/**
+	 * The player said no to the screen being recorded: this player's recordings are never sent again and are deleted, one
+	 * being made once its file is finished, one being uploaded once that attempt has answered. This player's are the open session's and those waiting for a session. A
+	 * recording of a session the game has ended is the last player's, who agreed to it, and stays.
+	 */
+	void TakeBackThisPlayersRecordings();
+	void DeleteRecordingTakenBack(const TSharedRef<FProtokitePlaytestRecordingRun>& Run);
 
 	/** Whether Record Video In Play In Editor is on and this game instance is playing in the editor. */
 	bool IsRecordVideoInPlayInEditorOn() const;
@@ -691,7 +701,7 @@ private:
 	void HandleVideoFrame(float FrameSeconds);
 	void HandleVideoBackgroundChanged(bool bBackgrounded);
 
-	/** Logs what became of the finished recording and forgets it. The one writer of FinishedVideoRecordingPath. */
+	/** Logs what became of the finished recording and forgets it. */
 	void ApplyFinishedVideoRecording();
 
 	/** Stops a recording and waits for its file, for a subsystem shutting down. */
@@ -890,6 +900,12 @@ private:
 
 	/** Those of them that finished while no session was open, waiting for the next session started. */
 	TArray<TSharedRef<FProtokitePlaytestRecordingRun>> RecordingRunsWaitingForASession;
+
+	/** Those of them being uploaded. One the player takes back meanwhile leaves this list, which stops its next attempt. */
+	TArray<TSharedRef<FProtokitePlaytestRecordingRun>> RecordingRunsBeingUploaded;
+
+	/** The player said no while the playtest's recording was being made: it is deleted once its file is finished. */
+	bool bRecordingInProgressTakenBack = false;
 
 	/** Set once this launch has begun sending forms earlier launches kept, so it is begun exactly once. */
 	bool bStartedSendingKeptForms = false;

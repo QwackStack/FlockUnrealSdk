@@ -306,7 +306,10 @@ A flush with nothing queued, one already running, or nobody signed in succeeds w
 not even on disk, except a transaction your game records with `RecordTransaction`, which is sent either way, with the player's
 id. The records a shop purchase makes by itself are not sent without consent, then or later. The decision persists between runs; withdrawing it discards the session outright — it is
 not reported, not queued, and no `OnSessionEnded` is raised — along with anything already queued and
-any request waiting to be sent again, except a transaction your game recorded itself. Granting it opens the session that sign-in could not — so in an
+any request waiting to be sent again, except a transaction your game recorded itself. It also deletes what earlier launches of the
+game left on the device, as erasing does. Every answer is saved, and every no deletes, one that changes nothing at that moment included. While there is no consent, nothing
+queued is sent. `SetAnalyticsConsent` does nothing before the SDK is ready or with **Analytics Enabled** off: call it once
+`OnInitialized` has been raised. Granting it opens the session that sign-in could not — so in an
 opt-in flow, a player who agrees after signing in still gets a session. Erasing while consent stands leaves the
 running session going.
 
@@ -315,7 +318,7 @@ UFlockSubsystem* Sdk = UFlockSubsystem::Get(this);
 
 Sdk->SetAnalyticsConsent(true);            // persists; raises OnConsentChanged
 const bool bOptedIn = Sdk->HasAnalyticsConsent();
-Sdk->EraseLocalAnalyticsData();            // drops the queues, the decision, any crash marker and what waits to be sent again
+Sdk->EraseLocalAnalyticsData();            // drops the queues, the decision, any crash marker, what waits to be sent again and what earlier launches left
 ```
 
 Leave **Analytics Require Explicit Consent** off to collect by default (a withdrawal still applies), or tick

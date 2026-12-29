@@ -86,7 +86,7 @@ with two answers:
 | Answer | What the playtest then collects |
 |---|---|
 | Yes, help the developers | Everything the playtest turns on |
-| Not now | Nothing at all: no recording, nothing sent, and no session for the launch -- exactly what this build does with **Enable Playtesting** off. The answer is kept like any other, so the player is not asked again unless your game asks (below) |
+| Not now | Nothing at all: no recording, nothing sent, and no session for the launch -- exactly what this build does with **Enable Playtesting** off. The answer is kept like any other, so the player is not asked again unless your game asks (below). It also deletes the open session's recordings not sent yet, and any still waiting for a session ([below](#when-the-player-says-no-after-recording)) |
 
 A **What's collected?** link under the question opens a pop-up over it that explains what is recorded and collected,
 who gets it, and what *Not now* means; **Back** shuts it. No answer is taken while the pop-up is open, nor in the half
@@ -98,7 +98,7 @@ record either (below).
 different question, asked by your game in your game's words about your game's analytics; neither answer moves the other.
 The playtest's answer is kept in `Saved/ProtokitePlaytest/playtest_consent.json` and used by every later launch of that
 build. Nothing an earlier launch left waiting is sent while the question is still on screen, and nothing is sent at all
-while the answer is *collect nothing* -- a player who changes their mind has it sent in the same launch. The feedback form is not covered by it either way: it is sent only when a player fills it in and presses Send.
+while the answer is *collect nothing* -- a player who changes their mind has it sent in the same launch, or in the next one when sending had already begun as they said no. The feedback form is not covered by it either way: it is sent only when a player fills it in and presses Send.
 
 What a playtest asks for and what the player allowed are both named in the log when playtesting becomes ready, and
 `playtest_consent` and `playtest_consent_asked` ride along with every session start, so a session with no recording
@@ -193,7 +193,7 @@ Your game can take this question over. The answer is one of five values (`EProto
 | **Protokite Get Playtest Consent** (`GetPlaytestConsent`) | What the build collects under: the player's answer, everything in a build that does not ask, nothing while a build that asks waits for one |
 | **Protokite Get Players Consent Answer** (`GetPlayersConsentAnswer`) | What the player answered; Not Answered when they have not |
 | **Protokite Describe Playtest Consent** (`DescribePlaytestConsent`) | One sentence saying what an answer allows |
-| **Protokite Set Playtest Consent** (`SetPlaytestConsent`) | Records an answer from your own screen. It is kept on this machine, used by every later launch and takes effect at once: Nothing stops a recording that is running. Returns whether the answer was saved |
+| **Protokite Set Playtest Consent** (`SetPlaytestConsent`) | Records an answer from your own screen. It is kept on this machine, used by every later launch and takes effect at once: an answer without the screen stops a recording that is running, and deletes the open session's recordings not sent yet and any waiting for a session ([below](#when-the-player-says-no-after-recording)). Returns whether the answer was saved |
 | **Protokite Ask For Playtest Consent** (`AskForPlaytestConsent`) | Puts the plugin's question again now: what a "change what this playtest collects" entry in your menu calls. False, changing nothing, when no playtest is loaded, the feedback form is open, or there is no viewport to draw in |
 | **Protokite Is Consent Question Open** (`IsConsentQuestionOpen`) | True while the question is on screen |
 
@@ -391,6 +391,19 @@ next launch deletes it.
 Offer a player a way to send their recording only while **Protokite Can Send Playtest Recording** is true. It is false
 when no session is open for the recording, and pressing a button then would stop the recording and send nothing yet.
 
+### When the player says no after recording
+
+An answer that does not allow the screen to be recorded reaches what was already recorded:
+
+- the recording in progress stops and is deleted, also when a yes follows at once;
+- the open session's recordings whose upload failed, and those waiting for a session to start, are deleted;
+- an upload of the open session's recording already sending its file may still finish. If it fails, it is not tried again and the
+  recording is deleted;
+- a recording of a session your game has **ended** stays on disk: the player it shows agreed to it, and the next answer is the next
+  player's. On a machine several players share, end the session with **Protokite End Playtest Session** before the next player is asked;
+- recordings an earlier launch left stay on disk. While the answer is Nothing, none of them is sent; with play data only, they still are;
+- a test video, or one made with **Record Video In Play In Editor**, may still be recorded. Neither is ever uploaded.
+
 ### Hearing how the upload went
 
 To tell the player how it went, bind the playtest subsystem's **On Recording Upload Changed** event. It is raised on the
@@ -399,14 +412,14 @@ game thread each time an upload changes, for this launch's recordings and for th
 
 | Member | Holds |
 |---|---|
-| `State` (*State*) | `Started` as the upload begins; then `Uploaded` (the file is deleted) or `Kept` (it stays on disk for a later chance). `Kept` also comes alone when an upload cannot begin: no session open yet (it goes to the next one started), or the Flock SDK not running. `WaitingForWiFi` is never raised by this plugin, which records only on 64-bit Windows |
+| `State` (*State*) | `Started` as the upload begins; then `Uploaded` (the file is deleted) or `Kept` (it stays on disk for a later chance, or was deleted because the player said no while it was uploading). `Kept` also comes alone when an upload cannot begin: no session open yet (it goes to the next one started), or the Flock SDK not running. `WaitingForWiFi` is never raised by this plugin, which records only on 64-bit Windows |
 | `PlaytestSessionId` (*Playtest Session Id*) | The session it goes to; empty while it waits for one |
 | `bFromAnEarlierLaunch` (*From An Earlier Launch*) | True for a recording an earlier launch left, sent by this one |
 | `BytesSent` (*Bytes Sent*) | How much was sent, when `Uploaded` |
-| `WhyNot` (*Why Not*) | Why it is kept, when `Kept` |
+| `WhyNot` (*Why Not*) | Why it was not sent, when `Kept` |
 
 The event is not raised while the game is closing, for a recording deleted because the player no longer allows the screen to
-be recorded, or for a test video.
+be recorded (unless its upload had already started), or for a test video.
 
 In Blueprint, reach the subsystem by searching the node menu for **Get ProtokitePlaytestSubsystem** (under *GameInstance
 Subsystems*); in the graph the node is titled **Protokite Playtest Subsystem**. Drag off it and bind the event once, such as on
@@ -445,7 +458,7 @@ void UMyGameInstance::HandleRecordingUploadChanged(const FProtokitePlaytestUploa
         UE_LOG(LogTemp, Display, TEXT("Your recording reached the studio (%lld bytes). Thank you."), Update.BytesSent);
         break;
     default:
-        UE_LOG(LogTemp, Warning, TEXT("Your recording is kept to send later: %s"), *Update.WhyNot);
+        UE_LOG(LogTemp, Warning, TEXT("Your recording was not sent: %s"), *Update.WhyNot);
         break;
     }
 }
@@ -807,7 +820,7 @@ is still yours to ask about.
 
 | Folder under `Saved/ProtokitePlaytest/` | Holds | Until |
 |---|---|---|
-| `Recordings/Playtest/` | Playtest recordings, each with the session it belongs to | Uploaded, or deleted for disk room, oldest last |
+| `Recordings/Playtest/` | Playtest recordings, each with the session it belongs to | Uploaded, deleted when the player says no ([above](#when-the-player-says-no-after-recording)), or deleted for disk room, oldest last |
 | `Recordings/TestVideos/` | Test videos | Deleted for disk room, oldest first |
 | `FeedbackForms/` | Answers that could not be sent | Sent, or refused by the server |
 | `device_id.txt` | This install's device id, when no Steam id is available | Kept, so one install stays one player |

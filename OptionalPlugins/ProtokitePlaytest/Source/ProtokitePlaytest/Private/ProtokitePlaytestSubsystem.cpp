@@ -153,6 +153,7 @@ void UProtokitePlaytestSubsystem::Deinitialize()
 	VideoRecordingRun.Reset();
 	FinishedRecordingRuns.Reset();
 	RecordingRunsWaitingForASession.Reset();
+	RecordingRunsBeingUploaded.Reset();
 
 	// Nothing this subsystem started outlives it, going through earlier launches' recordings included. It holds up shutting
 	// down only when the game quits while that is still going.
@@ -218,12 +219,21 @@ FString UProtokitePlaytestSubsystem::GetConsentFilePath() const
 
 bool UProtokitePlaytestSubsystem::SetPlaytestConsent(EProtokitePlaytestConsentChoice Choice)
 {
+	// Whether or not the answer can be saved.
+	if (ProtokitePlaytestConsent::IsAnswered(Choice) && !ProtokitePlaytestConsent::AllowsVideoRecording(Choice))
+	{
+		TakeBackThisPlayersRecordings();
+	}
+
 	const FProtokitePlaytestConsentFile File(GetConsentFilePath());
 	if (!File.Save(Choice))
 	{
 		UE_LOG(LogProtokitePlaytest, Warning, TEXT("The player's answer about what this playtest may collect could not be saved to %s, so they are asked again next launch. Nothing is collected until it can be saved."),
 			*File.GetPath());
-		SavedConsentChoice = EProtokitePlaytestConsentChoice::NotAnswered;
+		// A build that does not ask collects everything from a player who has not answered, so a refusal is held as Nothing there.
+		const bool bRefusedSomething = ProtokitePlaytestConsent::IsAnswered(Choice) && Choice != EProtokitePlaytestConsentChoice::VideoAndPlayData;
+		SavedConsentChoice = bRefusedSomething && !DoesThisBuildAskForPlaytestConsent()
+			? EProtokitePlaytestConsentChoice::Nothing : EProtokitePlaytestConsentChoice::NotAnswered;
 		RefreshStatus();
 		return false;
 	}
@@ -1215,14 +1225,16 @@ void UProtokitePlaytestSubsystem::WaitUntilVideoWrittenForTesting()
 	}
 }
 
-bool UProtokitePlaytestSubsystem::IsVideoRecordingWanted() const
+bool UProtokitePlaytestSubsystem::IsVideoRecordingInProgressStillWanted() const
 {
 	// A subsystem that has shut down records nothing, whatever asked for it.
 	if (Status == EProtokitePlaytestStatus::Stopped)
 	{
 		return false;
 	}
-	return IsPlaytestFeatureEnabled(ProtokitePlaytestFeatures::VideoRecording) || bTestVideoRequested || IsRecordVideoInPlayInEditorOn();
+	return VideoRecordingRun.IsValid() && VideoRecordingRun->GetKind() == EProtokitePlaytestRecordingKind::Playtest
+		? IsPlaytestFeatureEnabled(ProtokitePlaytestFeatures::VideoRecording)
+		: bTestVideoRequested || IsRecordVideoInPlayInEditorOn();
 }
 
 bool UProtokitePlaytestSubsystem::IsRecordVideoInPlayInEditorOn() const
@@ -1265,7 +1277,7 @@ void UProtokitePlaytestSubsystem::UpdateVideoRecording()
 	if (VideoRecording.IsValid())
 	{
 		// A recording that has already stopped ignores this.
-		if (!IsVideoRecordingWanted())
+		if (!IsVideoRecordingInProgressStillWanted())
 		{
 			VideoRecording->StopCapturing(EProtokitePlaytestVideoStopReason::PlaytestStopped);
 		}
@@ -1279,8 +1291,9 @@ void UProtokitePlaytestSubsystem::UpdateVideoRecording()
 
 void UProtokitePlaytestSubsystem::StartVideoRecordingWhenPossible()
 {
+	const bool bForThePlaytest = IsPlaytestFeatureEnabled(ProtokitePlaytestFeatures::VideoRecording);
 	FProtokitePlaytestVideoSettings Settings = FProtokitePlaytestVideoSettings::FromProjectSettings(*GetDefault<UProtokitePlaytestSettings>());
-	if (bTestVideoRequested)
+	if (bTestVideoRequested && !bForThePlaytest)
 	{
 		Settings.MaxSeconds = FMath::Min(Settings.MaxSeconds, TestVideoSeconds);
 	}
@@ -1301,7 +1314,6 @@ void UProtokitePlaytestSubsystem::StartVideoRecordingWhenPossible()
 		return;
 	}
 
-	const bool bForThePlaytest = IsPlaytestFeatureEnabled(ProtokitePlaytestFeatures::VideoRecording);
 	const FString WhyRecording = bForThePlaytest ? TEXT("for the playtest")
 		: bTestVideoRequested ? TEXT("as a test video") : TEXT("because Record Video In Play In Editor is on");
 	const FString RecordingsFolder = GetVideoRecordingsFolder();
@@ -1548,6 +1560,12 @@ void UProtokitePlaytestSubsystem::ApplyFinishedVideoRecording()
 	const TSharedRef<FProtokitePlaytestRecordingRun> Run = VideoRecordingRun.ToSharedRef();
 	FinishedRecordingRuns.Add(Run);
 	VideoRecordingRun.Reset();
+	if (bRecordingInProgressTakenBack)
+	{
+		bRecordingInProgressTakenBack = false;
+		DeleteRecordingTakenBack(Run);
+		return;
+	}
 	UploadThisLaunchsRecording(Run);
 }
 
@@ -1567,6 +1585,55 @@ TSharedRef<FProtokitePlaytestRecordingUploads> UProtokitePlaytestSubsystem::GetO
 	return RecordingUploads.ToSharedRef();
 }
 
+void UProtokitePlaytestSubsystem::TakeBackThisPlayersRecordings()
+{
+	if (VideoRecordingRun.IsValid() && VideoRecordingRun->GetKind() == EProtokitePlaytestRecordingKind::Playtest)
+	{
+		// Its file is still being written, so it is deleted once finished, whatever the player has answered by then.
+		bRecordingInProgressTakenBack = true;
+		VideoRecordingRun->ForgetSession();
+	}
+	for (const TSharedRef<FProtokitePlaytestRecordingRun>& Run : TArray<TSharedRef<FProtokitePlaytestRecordingRun>>(FinishedRecordingRuns))
+	{
+		const bool bWaitingForASession = RecordingRunsWaitingForASession.Remove(Run) > 0;
+		if (!bWaitingForASession && !(IsPlaytestSessionOpen()
+			&& Run->LoadSession().ProtokiteSessionId.Equals(PlaytestSessionId, ESearchCase::CaseSensitive)))
+		{
+			continue;
+		}
+		if (RecordingRunsBeingUploaded.Remove(Run) > 0)
+		{
+			// Its file is being read, so it is deleted once that attempt answers. Its session goes now: a game that closes first
+			// leaves nothing a later launch would send.
+			Run->ForgetSession();
+			continue;
+		}
+		DeleteRecordingTakenBack(Run);
+	}
+}
+
+void UProtokitePlaytestSubsystem::DeleteRecordingTakenBack(const TSharedRef<FProtokitePlaytestRecordingRun>& Run)
+{
+	// First, so a file that cannot be deleted now is deleted by a later launch rather than sent by it.
+	const bool bNeverSent = Run->ForgetSession();
+	TArray<FString> FilesLeft;
+	const bool bDeleted = Run->DeleteEverything(FilesLeft);
+	if (FinishedVideoRecordingPath == Run->GetVideoFilePath())
+	{
+		FinishedVideoRecordingPath.Empty();
+	}
+	if (bDeleted)
+	{
+		UE_LOG(LogProtokitePlaytest, Log, TEXT("The player asked for the screen not to be recorded, so what had been recorded this launch was deleted instead of uploaded."));
+	}
+	else
+	{
+		UE_LOG(LogProtokitePlaytest, Warning, TEXT("The player asked for the screen not to be recorded, and what had been recorded this launch could not all be deleted: %s. %s"),
+			*FString::Join(FilesLeft, TEXT(", ")), bNeverSent ? TEXT("It is not uploaded.")
+				: TEXT("A later launch would upload it: close whatever has these files open and delete them."));
+	}
+}
+
 void UProtokitePlaytestSubsystem::UploadThisLaunchsRecording(const TSharedRef<FProtokitePlaytestRecordingRun>& Run)
 {
 	// Every way out of here says why, in the log and, where an upload was waited for, on OnRecordingUploadChanged. They were
@@ -1578,18 +1645,7 @@ void UProtokitePlaytestSubsystem::UploadThisLaunchsRecording(const TSharedRef<FP
 	// raised (owner, 2026-11-19): no upload began, and the answer is the player's or the game's own doing.
 	if (!ProtokitePlaytestConsent::AllowsVideoRecording(GetPlaytestConsent()))
 	{
-		TArray<FString> FilesLeft;
-		const bool bDeleted = Run->DeleteEverything(FilesLeft);
-		FinishedVideoRecordingPath.Empty();
-		if (bDeleted)
-		{
-			UE_LOG(LogProtokitePlaytest, Log, TEXT("The player asked for the screen not to be recorded, so what had been recorded this launch was deleted instead of uploaded."));
-		}
-		else
-		{
-			UE_LOG(LogProtokitePlaytest, Warning, TEXT("The player asked for the screen not to be recorded, and what had been recorded this launch could not all be deleted: %s. It is not uploaded."),
-				*FString::Join(FilesLeft, TEXT(", ")));
-		}
+		DeleteRecordingTakenBack(Run);
 		return;
 	}
 
@@ -1638,14 +1694,23 @@ void UProtokitePlaytestSubsystem::UploadThisLaunchsRecording(const TSharedRef<FP
 		++UploadsToTheSessionUnanswered;
 	}
 	UE_LOG(LogProtokitePlaytest, Log, TEXT("Uploading this launch's recording to Protokite session %s."), *Session.ProtokiteSessionId);
+	// Before the game hears of it: a handler may set the player's no.
+	RecordingRunsBeingUploaded.Add(Run);
 	RaiseUploadChanged(EProtokitePlaytestUploadState::Started, Session.ProtokiteSessionId, false);
 	const TWeakObjectPtr<UProtokitePlaytestSubsystem> WeakThis(this);
 	GetOrCreateRecordingUploads()->UploadOne(Run, Session, Flock->GetRequestHeaders(),
-		[WeakThis, bToTheOpenSession, SessionId = Session.ProtokiteSessionId](FProtokitePlaytestRecordingUploadOutcome Outcome)
+		[WeakThis, bToTheOpenSession, Run, SessionId = Session.ProtokiteSessionId](FProtokitePlaytestRecordingUploadOutcome Outcome)
 		{
+			UProtokitePlaytestSubsystem* Self = WeakThis.Get();
+			const bool bTakenBack = Self != nullptr && !Self->bDeinitializing && Self->RecordingRunsBeingUploaded.Remove(Run) == 0;
 			if (Outcome.bUploaded)
 			{
 				UE_LOG(LogProtokitePlaytest, Log, TEXT("The recording was uploaded and is no longer kept on disk."));
+			}
+			else if (bTakenBack)
+			{
+				Self->DeleteRecordingTakenBack(Run);
+				Outcome.Error = TEXT("The player asked for the screen not to be recorded, so the recording is deleted instead of uploaded.");
 			}
 			else
 			{
@@ -1653,7 +1718,6 @@ void UProtokitePlaytestSubsystem::UploadThisLaunchsRecording(const TSharedRef<FP
 					*Outcome.Error);
 			}
 			// Nothing is raised into a game that is closing; its end has already gone.
-			UProtokitePlaytestSubsystem* Self = WeakThis.Get();
 			if (Self == nullptr || Self->bDeinitializing)
 			{
 				return;
@@ -1665,6 +1729,12 @@ void UProtokitePlaytestSubsystem::UploadThisLaunchsRecording(const TSharedRef<FP
 			// The end goes first, so a handler that starts the next session on this answer is not refused as still ending.
 			Self->SendTheEndOnceUploadsAnswer();
 			Self->RaiseUploadAnswered(SessionId, false, Outcome);
+		},
+		[WeakThis, Run]()
+		{
+			const UProtokitePlaytestSubsystem* Self = WeakThis.Get();
+			return Self != nullptr && Self->RecordingRunsBeingUploaded.Contains(Run)
+				&& ProtokitePlaytestConsent::AllowsVideoRecording(Self->GetPlaytestConsent());
 		});
 }
 
@@ -1752,6 +1822,12 @@ void UProtokitePlaytestSubsystem::StartUploadingWhatEarlierLaunchesLeft()
 					{
 						SelfNow->RaiseUploadAnswered(SessionId, true, Outcome);
 					}
+				},
+				[WeakThis]()
+				{
+					const UProtokitePlaytestSubsystem* SelfNow = WeakThis.Get();
+					return SelfNow != nullptr && !SelfNow->bDeinitializing && ProtokitePlaytestConsent::IsAnswered(SelfNow->GetPlaytestConsent())
+						&& SelfNow->GetPlaytestConsent() != EProtokitePlaytestConsentChoice::Nothing;
 				});
 			return false;
 		}), 0.5f);

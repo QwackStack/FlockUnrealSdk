@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 83,
-	"VersionName": "1.58.2",
+	"Version": 84,
+	"VersionName": "1.59.0",
 	"FriendlyName": "Flock SDK",
 	"Description": "A game backend SDK for Unreal Engine with authentication, game configuration, player data, shop, and analytics.",
 	"Category": "Online Platform",

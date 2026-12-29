@@ -275,7 +275,7 @@ public:
 		DisplayName = "Flock Get Analytics Snapshot"))
 	static FFlockSessionSnapshot GetAnalyticsSnapshot(const UObject* WorldContextObject);
 
-	/** Drops the local spool, the consent decision, and any crash tombstone. */
+	/** Drops the local spool, the consent decision, any crash tombstone, and what earlier launches left. */
 	UFUNCTION(BlueprintCallable, Category = "Flock|Analytics", meta = (WorldContext = "WorldContextObject",
 		DisplayName = "Flock Erase Local Analytics Data"))
 	static void EraseLocalAnalyticsData(const UObject* WorldContextObject);

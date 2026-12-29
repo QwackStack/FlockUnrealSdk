@@ -81,7 +81,8 @@ public:
 
 	/**
 	 * Records the player's answer, for a game that asks in its own screens. It is kept on this machine, used by every
-	 * later launch, and takes effect at once. Not Answered forgets it, so the question is put again.
+	 * later launch, and takes effect at once: an answer without the screen also deletes the open session's recordings not sent
+	 * yet, and any still waiting for a session. Not Answered forgets it, so the question is put again.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Protokite|Playtest", meta = (WorldContext = "WorldContextObject", DisplayName = "Protokite Set Playtest Consent"))
 	static bool SetPlaytestConsent(const UObject* WorldContextObject, EProtokitePlaytestConsentChoice Choice);
@@ -178,7 +179,7 @@ public:
 	/**
 	 * Stops the recording and uploads it straight away, while the player is still in the game. Returns false, and
 	 * changes nothing, when no recording is capturing. The upload is not waited for: On Recording Upload Changed, on the
-	 * playtest subsystem, says how it went, and a recording that does not make it is kept and a later launch sends it.
+	 * playtest subsystem, says how it went, and a recording that does not make it is kept, unless the player says no first, and a later launch sends it.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Protokite|Playtest", meta = (WorldContext = "WorldContextObject", DisplayName = "Protokite Stop And Upload Playtest Recording"))
 	static bool StopAndUploadPlaytestRecording(const UObject* WorldContextObject);

@@ -119,6 +119,9 @@ public:
 	/** Saves the Protokite session the recording belongs to beside it, replacing one saved before. */
 	bool SaveSession(const FProtokitePlaytestRecordingSession& Session, FString& OutError) const;
 
+	/** Removes the saved session, so no later launch uploads the recording: one with no session is deleted then. */
+	bool ForgetSession() const;
+
 	/** The saved session; empty when none was saved or the file cannot be read. */
 	FProtokitePlaytestRecordingSession LoadSession() const;
 

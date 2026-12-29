@@ -939,6 +939,40 @@ bool FProtokitePlaytestVideoSubsystemTestRecordingStopsAfterItsSecondsTest::RunT
 	return true;
 }
 
+/**
+ * A test video recorded before the player answers leaves the playtest's own recording as it would have been: not cut at the
+ * test's length, and stopped by a player who takes the screen back.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestVideoSubsystemPlaytestAfterATestVideoTest,
+	"Protokite.Playtest.Video.Subsystem.ATestVideoChangesNothingForThePlaytestsRecording",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestVideoSubsystemPlaytestAfterATestVideoTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedVideoSettings Video;
+	FPlaytestFixture Fixture(true, true, EProtokitePlaytestConsentChoice::NotAnswered);
+	const TSharedRef<FVideoSourceLog> Log = UseTestVideoFrames(Fixture);
+	Fixture.AnswerConfig(FProtokitePlaytestFakeTransport::Status(200, ConfigBody(GameVersionId, false, /*bVideoRecording*/ true)));
+	Fixture.StartFlock();
+	TestTrue(TEXT("Precondition: a test video starts before the player answers"), Fixture.Playtest->StartTestVideoRecording(0.5));
+	PlayVideoFrames(Fixture, 0.25);
+
+	Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::VideoAndPlayData);
+	TestTrue(TEXT("The answer does not stop the test video"), Fixture.Playtest->IsRecordingVideo());
+	PlayVideoFrames(Fixture, 0.5);
+	WaitForTheFile(Fixture);
+	PlayVideoFrames(Fixture, 0.25);
+	TestEqual(TEXT("Precondition: the playtest's recording followed the test video"), Log->SourcesCreated, 2);
+
+	PlayVideoFrames(Fixture, 1.0);
+	TestTrue(TEXT("It is not cut at the test video's length"), Fixture.Playtest->IsRecordingVideo());
+
+	Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::Nothing);
+	TestFalse(TEXT("And a player who says no stops it"), Fixture.Playtest->IsRecordingVideo());
+	return true;
+}
+
 namespace
 {
 	const TCHAR* const VideoRecordingsSecondGameVersionId = TEXT("pt-test-version-2");

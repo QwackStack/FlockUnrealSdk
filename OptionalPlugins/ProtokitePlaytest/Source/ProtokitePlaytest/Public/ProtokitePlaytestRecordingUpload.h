@@ -51,7 +51,7 @@ enum class EProtokitePlaytestUploadState : uint8
 	/** Every byte arrived, and the recording is no longer kept on disk. BytesSent says how much was sent. */
 	Uploaded,
 
-	/** It did not go, or could not begin, and stays on disk for a later chance. WhyNot says why. */
+	/** It did not go, or could not begin, and stays on disk for a later chance, or was deleted because the player said no. WhyNot says why. */
 	Kept,
 
 	/** It waits on disk for a Wi-Fi network. Never raised in this plugin: it records only on 64-bit Windows, which has no such choice. */

@@ -153,7 +153,7 @@ FString FProtokiteClient::MakeRecordingUploadUrl(const FString& ProtokiteApiUrl,
 
 FFlockRequestHandle FProtokiteClient::RequestRecordingUploadLink(const FString& ProtokiteApiUrl,
 	const TMap<FString, FString>& RequestHeaders, const FString& PlaytestSessionId, const FString& ContentType,
-	TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> OnComplete)
+	TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> OnComplete, TFunction<bool()> MayBeSent)
 {
 	const TSharedRef<FFlockHttpClient> HttpClient = Client;
 	const FString Url = MakeRecordingUploadUrl(ProtokiteApiUrl, PlaytestSessionId);
@@ -164,8 +164,15 @@ FFlockRequestHandle FProtokiteClient::RequestRecordingUploadLink(const FString& 
 	const FString Body = FString::Printf(TEXT("{\"content_type\":\"%s\"}"), *ContentType);
 
 	return Execute<FProtokitePlaytestRecordingUploadLink>(
-		[HttpClient, Url, RequestHeaders, Body](TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> Done)
+		[HttpClient, Url, RequestHeaders, Body, MayBeSent = MoveTemp(MayBeSent)](TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> Done)
 		{
+			// Asked before every attempt: the player may have said no while this one waited to be sent again.
+			if (MayBeSent && !MayBeSent())
+			{
+				Done(TFlockResult<FProtokitePlaytestRecordingUploadLink>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Cancelled,
+					TEXT("No upload link was asked for: the player's answer no longer allows the recording to be sent"), TEXT("Nothing needs fixing."))));
+				return FFlockRequestHandle();
+			}
 			// Enveloped: the route answers GenericResponse_PlaytestRecordingUploadResponse_, so the link is under
 			// result. Read at the root it would parse into an empty link against a real server while every
 			// enveloped-looking fixture passed.

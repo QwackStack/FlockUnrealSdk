@@ -90,6 +90,12 @@ public:
 	/** Lets go of every launch taken over and not deleted, so a later launch finds what it kept. Forgets the records. */
 	void LetGoOfEndedLaunches();
 
+	/**
+	 * Deletes everything ended launches of this game still have on disk, without reporting it: those Start took over, those let go
+	 * of since, and what earlier builds kept for every game. A launch still running keeps its files, and so does another game's.
+	 */
+	void DeleteWhatEndedLaunchesLeft();
+
 	/** Lets go of this launch's lock while everything else stays, the way a launch that crashed looks to the next one. */
 	void StopHoldingItsFolderForTesting();
 
@@ -97,7 +103,7 @@ public:
 	static void SetEntryMoveFailsForTesting(TFunction<bool(const FString& EntryFileName)> InEntryMoveFails);
 
 private:
-	explicit FFlockAnalyticsLaunches(const FString& InAnalyticsFolder);
+	FFlockAnalyticsLaunches(const FString& InAnalyticsFolder, const FString& GameKey);
 
 	/** Moves every queued entry in FromFolder's queues into this launch's queues. False when one could not be moved. */
 	bool TakeOverQueues(const FString& FromFolder);
@@ -107,7 +113,13 @@ private:
 
 	void TakeOverEarlierBuildFiles();
 
+	/** Holds the lock over the files a build before 1.16.0 left straight in the analytics folder. False when there are none, or another launch has it. */
+	bool ClaimEarlierBuildFiles();
+	void DeleteEarlierBuildFiles() const;
+
 	FString AnalyticsFolder;
+	/** Where this game's launches are kept. */
+	FString GameLaunchesFolder;
 	/** This launch's folder, held or not. */
 	FString Folder;
 	TSharedPtr<FFlockLaunchFolder> ThisLaunch;

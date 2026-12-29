@@ -40,8 +40,9 @@ namespace
 	}
 }
 
-FFlockAnalyticsLaunches::FFlockAnalyticsLaunches(const FString& InAnalyticsFolder)
+FFlockAnalyticsLaunches::FFlockAnalyticsLaunches(const FString& InAnalyticsFolder, const FString& GameKey)
 	: AnalyticsFolder(FPaths::ConvertRelativePathToFull(InAnalyticsFolder))
+	, GameLaunchesFolder(LaunchesFolderOf(AnalyticsFolder, GameKey))
 {
 }
 
@@ -78,10 +79,9 @@ TArray<FString> FFlockAnalyticsLaunches::FindLaunchFoldersOfEveryGame(const FStr
 
 TSharedRef<FFlockAnalyticsLaunches> FFlockAnalyticsLaunches::Start(const FString& AnalyticsFolder, const FString& GameKey)
 {
-	const TSharedRef<FFlockAnalyticsLaunches> Launches = MakeShareable(new FFlockAnalyticsLaunches(AnalyticsFolder));
-	const FString LaunchesFolder = LaunchesFolderOf(Launches->AnalyticsFolder, GameKey);
+	const TSharedRef<FFlockAnalyticsLaunches> Launches = MakeShareable(new FFlockAnalyticsLaunches(AnalyticsFolder, GameKey));
 
-	Launches->ThisLaunch = FFlockLaunchFolder::Create(LaunchesFolder);
+	Launches->ThisLaunch = FFlockLaunchFolder::Create(Launches->GameLaunchesFolder);
 	if (!Launches->ThisLaunch.IsValid())
 	{
 		// A launch that cannot show it is running takes over nothing, so it cannot take a running launch's files either. It keeps
@@ -94,7 +94,7 @@ TSharedRef<FFlockAnalyticsLaunches> FFlockAnalyticsLaunches::Start(const FString
 	// Those an earlier build kept for every game, then the game's own, so the oldest come first: nearly every project only ever had
 	// one game, and a launch still running under an earlier build holds its lock, so its files stay its own.
 	Launches->TakeOverEndedLaunches(EveryGamesLaunchesFolder(Launches->AnalyticsFolder));
-	Launches->TakeOverEndedLaunches(LaunchesFolder);
+	Launches->TakeOverEndedLaunches(Launches->GameLaunchesFolder);
 	return Launches;
 }
 
@@ -145,17 +145,22 @@ FString FFlockAnalyticsLaunches::GetTerminationMarkerPath() const
 	return GetFolder().IsEmpty() ? FString() : FPaths::Combine(GetFolder(), TerminationMarkerFileName);
 }
 
-void FFlockAnalyticsLaunches::TakeOverEarlierBuildFiles()
+bool FFlockAnalyticsLaunches::ClaimEarlierBuildFiles()
 {
 	if (!HasEarlierBuildAnalyticsFiles(AnalyticsFolder))
 	{
-		return;
+		return false;
 	}
 	// Earlier builds kept one set of files for every launch, with nothing to tell whether the game writing them still runs.
 	// They are taken over once, by whichever launch opens this lock first.
 	EarlierBuildFilesLock.Reset(FPlatformFileManager::Get().GetPlatformFile().OpenWrite(
 		*FPaths::Combine(AnalyticsFolder, EarlierBuildFilesLockName), /*bAppend*/ false, /*bAllowRead*/ false));
-	if (!EarlierBuildFilesLock.IsValid())
+	return EarlierBuildFilesLock.IsValid();
+}
+
+void FFlockAnalyticsLaunches::TakeOverEarlierBuildFiles()
+{
+	if (!ClaimEarlierBuildFiles())
 	{
 		return;
 	}
@@ -230,19 +235,48 @@ void FFlockAnalyticsLaunches::DeleteEndedLaunch(int32 Index)
 	}
 	if (Index == EarlierBuildFilesIndex)
 	{
-		IFileManager& FileManager = IFileManager::Get();
-		FileManager.Delete(*EndedRecords[Index].SessionStatePath, /*RequireExists*/ false, /*EvenReadOnly*/ true, /*Quiet*/ true);
-		FileManager.Delete(*EndedRecords[Index].TerminationMarkerPath, /*RequireExists*/ false, /*EvenReadOnly*/ true, /*Quiet*/ true);
-		for (const TCHAR* Queue : AnalyticsLaunchQueueNames)
-		{
-			FileManager.DeleteDirectory(*FPaths::Combine(AnalyticsFolder, Queue), /*RequireExists*/ false, /*Tree*/ true);
-		}
+		DeleteEarlierBuildFiles();
 		return;
 	}
 	if (EndedLaunches.IsValidIndex(Index) && EndedLaunches[Index].IsValid())
 	{
 		EndedLaunches[Index]->DeleteEverything();
 		EndedLaunches[Index].Reset();
+	}
+}
+
+void FFlockAnalyticsLaunches::DeleteEarlierBuildFiles() const
+{
+	IFileManager& FileManager = IFileManager::Get();
+	for (const TCHAR* Record : { SessionStateFileName, TerminationMarkerFileName })
+	{
+		FileManager.Delete(*FPaths::Combine(AnalyticsFolder, Record), /*RequireExists*/ false, /*EvenReadOnly*/ true, /*Quiet*/ true);
+	}
+	for (const TCHAR* Queue : AnalyticsLaunchQueueNames)
+	{
+		FileManager.DeleteDirectory(*FPaths::Combine(AnalyticsFolder, Queue), /*RequireExists*/ false, /*Tree*/ true);
+	}
+}
+
+void FFlockAnalyticsLaunches::DeleteWhatEndedLaunchesLeft()
+{
+	// Found on disk again rather than from the list: a launch whose entries could not be moved was let go of, so it is no longer on it.
+	LetGoOfEndedLaunches();
+	for (const FString& LaunchesFolder : { EveryGamesLaunchesFolder(AnalyticsFolder), GameLaunchesFolder })
+	{
+		for (const FString& LaunchFolder : FFlockLaunchFolder::FindFolders(LaunchesFolder))
+		{
+			// A launch still running, this one included, holds its lock and is not claimed.
+			if (const TSharedPtr<FFlockLaunchFolder> Ended = FFlockLaunchFolder::ClaimEnded(LaunchFolder))
+			{
+				Ended->DeleteEverything();
+			}
+		}
+	}
+	if (ClaimEarlierBuildFiles())
+	{
+		DeleteEarlierBuildFiles();
+		LetGoOfEndedLaunches();
 	}
 }
 

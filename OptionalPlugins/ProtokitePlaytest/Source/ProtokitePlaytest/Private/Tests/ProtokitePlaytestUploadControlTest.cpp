@@ -8,6 +8,7 @@
 #include "ProtokitePlaytestLibrary.h"
 #include "ProtokitePlaytestSubsystem.h"
 #include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "ProtokitePlaytestRecordingsFolder.h"
 #include "ProtokitePlaytestSelfTest.h"
@@ -706,6 +707,408 @@ bool FProtokitePlaytestUploadControlEarlierLaunchTest::RunTest(const FString& Pa
 		TestTrue(TEXT("Then uploaded"), Heard.Answers()[0].State == EProtokitePlaytestUploadState::Uploaded);
 		TestTrue(TEXT("From an earlier launch"), Heard.Answers()[0].bFromAnEarlierLaunch);
 		TestTrue(TEXT("With its bytes"), Heard.Answers()[0].BytesSent > 0);
+	}
+	return true;
+}
+
+namespace
+{
+	/** Ends the recording in progress with the session still open, its upload held at the first attempt, which storage refuses. */
+	TSharedRef<FProtokitePlaytestFakeFileUploader> FirstAttemptOnItsWay(FPlaytestFixture& Fixture)
+	{
+		const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = ReadyToRecord(Fixture);
+		Uploader->OnStatus(TEXT("/put/"), 500, TEXT("storage is down"));
+		Uploader->bDeferred = true;
+		Fixture.StartFlock();
+		Fixture.RegisterFlockSession(FirstFlockSessionId);
+		RecordHalfASecondOfPlay(Fixture);
+		Fixture.Playtest->StopVideoRecordingAndUploadIt();
+		return Uploader;
+	}
+}
+
+/**
+ * A player who takes the screen recording back while its first attempt is failing: nothing is sent a second time, and the
+ * recording is deleted. The counter-case, a player who still allows it, gets the second attempt and keeps the recording.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlNoSecondAttemptAfterANoTest,
+	"Protokite.Playtest.UploadControl.NothingIsSentAgainAfterThePlayerSaidNo",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlNoSecondAttemptAfterANoTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	using EChoice = EProtokitePlaytestConsentChoice;
+	const TArray<TArray<EChoice>> EveryAnswer = { { EChoice::Nothing }, { EChoice::PlayDataOnly }, { EChoice::VideoAndPlayData },
+		{ EChoice::PlayDataOnly, EChoice::VideoAndPlayData } };
+	for (const TArray<EChoice>& Answers : EveryAnswer)
+	{
+		// A yes after a no is for what comes next: what was recorded before the no is still taken back.
+		const bool bStillAllowed = Answers[0] == EChoice::VideoAndPlayData;
+		AddInfo(FString::Printf(TEXT("%s Answers given: %d"), *ProtokitePlaytestConsent::Describe(Answers[0]), Answers.Num()));
+		FPlaytestFixture Fixture;
+		const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = FirstAttemptOnItsWay(Fixture);
+		FUploadUpdatesHeard Heard(Fixture.Playtest);
+		TestEqual(TEXT("Precondition: the first attempt is on its way"), Uploader->Uploads.Num(), 1);
+
+		const FString Recording = Uploader->Uploads[0].SourcePath;
+		for (const EChoice Answer : Answers)
+		{
+			TestTrue(TEXT("The player answers"), Fixture.Playtest->SetPlaytestConsent(Answer));
+		}
+		TestTrue(TEXT("A file being sent is not deleted under it"), IFileManager::Get().FileExists(*Recording));
+		Uploader->FlushAll();
+
+		TestEqual(TEXT("Attempts made"), Uploader->Uploads.Num(), bStillAllowed ? 2 : 1);
+		TestEqual(TEXT("Links asked for"), Fixture.Transport->CountRequestsEndingWith(UploadLinkRouteFor(PlaytestSessionId)), bStillAllowed ? 2 : 1);
+		TestEqual(TEXT("The recording is left on disk"), IFileManager::Get().FileExists(*Recording), bStillAllowed);
+		if (TestEqual(TEXT("The game that heard it start hears how it ended"), Heard.Answers().Num(), 1))
+		{
+			TestTrue(TEXT("As not sent"), Heard.Answers()[0].State == EProtokitePlaytestUploadState::Kept);
+			TestEqual(TEXT("Because of the player's answer"), Heard.Answers()[0].WhyNot.Contains(TEXT("deleted")), !bStillAllowed);
+		}
+	}
+	return true;
+}
+
+/** The no came as the file was being sent and it arrived all the same: the game hears that, and nothing stays on the device. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlNoDuringAnUploadThatArrivesTest,
+	"Protokite.Playtest.UploadControl.ANoDuringAnUploadThatArrivesReportsItAsUploaded",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlNoDuringAnUploadThatArrivesTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FPlaytestFixture Fixture;
+	const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = ReadyToRecord(Fixture);
+	Uploader->bDeferred = true;
+	Fixture.StartFlock();
+	Fixture.RegisterFlockSession(FirstFlockSessionId);
+	RecordHalfASecondOfPlay(Fixture);
+	FUploadUpdatesHeard Heard(Fixture.Playtest);
+	Fixture.Playtest->StopVideoRecordingAndUploadIt();
+	Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::Nothing);
+	Uploader->FlushAll();
+	TestEqual(TEXT("Nothing stays on the device"), CountRecordingFiles(Fixture), 0);
+	if (TestEqual(TEXT("Answered once"), Heard.Answers().Num(), 1))
+	{
+		TestTrue(TEXT("As uploaded, which it was"), Heard.Answers()[0].State == EProtokitePlaytestUploadState::Uploaded);
+	}
+	return true;
+}
+
+/** A link request the server failed to answer waits to be sent again; a no in between stops it. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlNoWhileALinkRequestWaitsTest,
+	"Protokite.Playtest.UploadControl.ALinkIsNotAskedForAgainAfterThePlayerSaidNo",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlNoWhileALinkRequestWaitsTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedFlockRetrySettings Retries(/*RetryMaxRetries*/ 2, /*bRetryUseJitter*/ false);
+	for (const bool bSaysNo : { true, false })
+	{
+		FPlaytestFixture Fixture(/*bTurnRetriesOff*/ false);
+		ReadyToRecord(Fixture);
+		Fixture.StartFlock();
+		Fixture.RegisterFlockSession(FirstFlockSessionId);
+		RecordHalfASecondOfPlay(Fixture);
+		Fixture.Transport->Answer(UploadLinkRouteFor(PlaytestSessionId), FProtokitePlaytestFakeTransport::Status(500, TEXT("{}")));
+		FUploadUpdatesHeard Heard(Fixture.Playtest);
+		Fixture.Playtest->StopVideoRecordingAndUploadIt();
+		TestEqual(TEXT("Precondition: a link was asked for once"), Fixture.Transport->CountRequestsEndingWith(UploadLinkRouteFor(PlaytestSessionId)), 1);
+		if (bSaysNo)
+		{
+			Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::PlayDataOnly);
+		}
+		RunPendingPlaytestRetries();
+		TestEqual(TEXT("Links asked for"), Fixture.Transport->CountRequestsEndingWith(UploadLinkRouteFor(PlaytestSessionId)), bSaysNo ? 1 : 3);
+		TestEqual(TEXT("Recordings left on disk"), CountRecordingFiles(Fixture), bSaysNo ? 0 : 1);
+		if (TestEqual(TEXT("Answered once"), Heard.Answers().Num(), 1))
+		{
+			TestEqual(TEXT("Because of the player's answer"), Heard.Answers()[0].WhyNot.Contains(TEXT("deleted")), bSaysNo);
+		}
+	}
+	return true;
+}
+
+/** A no takes back the recording being made, also when a yes follows before its file is finished. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlNoThenYesWhileRecordingTest,
+	"Protokite.Playtest.UploadControl.ARecordingStoppedByANoIsNotSentByAYesRightAfter",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlNoThenYesWhileRecordingTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedStartAutomatically Automatic(false);
+	for (const bool bSaysNo : { true, false })
+	{
+		FPlaytestFixture Fixture;
+		const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = ReadyToRecord(Fixture);
+		Fixture.StartFlock();
+		Fixture.RegisterFlockSession(FirstFlockSessionId);
+		TestTrue(TEXT("Precondition: a session starts"), Fixture.Playtest->StartPlaytestSession());
+		TestTrue(TEXT("Precondition: a recording starts"), Fixture.Playtest->StartVideoRecording());
+		RecordHalfASecondOfPlay(Fixture);
+		if (bSaysNo)
+		{
+			Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::PlayDataOnly);
+			Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::VideoAndPlayData);
+		}
+		else
+		{
+			Fixture.Playtest->StopVideoRecording();
+		}
+		ApplyTheFinishedRecording(Fixture);
+		TestEqual(TEXT("Files sent"), Uploader->Uploads.Num(), bSaysNo ? 0 : 1);
+		TestEqual(TEXT("Recordings left on disk"), CountRecordingFiles(Fixture), 0);
+		if (bSaysNo)
+		{
+			TestTrue(TEXT("The yes allows another"), Fixture.Playtest->StartVideoRecording());
+			RecordHalfASecondOfPlay(Fixture);
+			Fixture.Playtest->StopVideoRecording();
+			ApplyTheFinishedRecording(Fixture);
+			TestEqual(TEXT("Which is sent"), Uploader->Uploads.Num(), 1);
+		}
+	}
+	return true;
+}
+
+/** A game that takes the no in its own handler, as the upload starts, sends nothing. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlNoAsTheUploadStartsTest,
+	"Protokite.Playtest.UploadControl.ANoGivenAsTheUploadStartsStopsIt",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlNoAsTheUploadStartsTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FPlaytestFixture Fixture;
+	const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = ReadyToRecord(Fixture);
+	Fixture.StartFlock();
+	Fixture.RegisterFlockSession(FirstFlockSessionId);
+	RecordHalfASecondOfPlay(Fixture);
+	FUploadUpdatesHeard Heard(Fixture.Playtest);
+	UProtokitePlaytestSubsystem* Playtest = Fixture.Playtest;
+	Heard.Listener->OnUploadChanged = [Playtest, Into = Heard.Heard](const FProtokitePlaytestUploadUpdate& Update)
+	{
+		Into->Add(Update);
+		if (Update.State == EProtokitePlaytestUploadState::Started)
+		{
+			Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::Nothing);
+		}
+	};
+	Fixture.Playtest->StopVideoRecordingAndUploadIt();
+	TestEqual(TEXT("Links asked for"), Fixture.Transport->CountRequestsEndingWith(UploadLinkRouteFor(PlaytestSessionId)), 0);
+	TestEqual(TEXT("Files sent"), Uploader->Uploads.Num(), 0);
+	TestEqual(TEXT("Recordings left on disk"), CountRecordingFiles(Fixture), 0);
+	if (TestEqual(TEXT("Answered once"), Heard.Answers().Num(), 1))
+	{
+		TestTrue(TEXT("Saying it is deleted"), Heard.Answers()[0].WhyNot.Contains(TEXT("deleted")));
+	}
+	return true;
+}
+
+/** A game closed before the attempt a player's no came during has answered: no later launch finds the recording to send. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlClosingAfterANoTest,
+	"Protokite.Playtest.UploadControl.ARecordingTakenBackAsItUploadsIsNotLeftForALaterLaunch",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlClosingAfterANoTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	for (const bool bSaysNo : { true, false })
+	{
+		FPlaytestFixture Fixture;
+		const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = FirstAttemptOnItsWay(Fixture);
+		if (bSaysNo)
+		{
+			Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::Nothing);
+		}
+		Fixture.Playtest->Deinitialize();
+		// Lets go of the recording, as the process ending would: one still held is never listed.
+		Uploader->FlushAll();
+		TestEqual(TEXT("Waiting for a later launch to send"), FProtokitePlaytestRecordingsFolder::FindRecordingsWaitingToUpload(
+			FPaths::Combine(Fixture.Folder, TEXT("Recordings"))).Num(), bSaysNo ? 0 : 1);
+	}
+	return true;
+}
+
+/** The answer also stops an attempt still waiting for its link: the link arrives and the file is not sent to it. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlNoWhileTheLinkIsOnItsWayTest,
+	"Protokite.Playtest.UploadControl.ALinkArrivingAfterThePlayerSaidNoIsNotUsed",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlNoWhileTheLinkIsOnItsWayTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	for (const bool bSaysNo : { true, false })
+	{
+		FPlaytestFixture Fixture;
+		const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = ReadyToRecord(Fixture);
+		Fixture.StartFlock();
+		Fixture.RegisterFlockSession(FirstFlockSessionId);
+		RecordHalfASecondOfPlay(Fixture);
+		Fixture.Transport->HoldRepliesToUrlsContaining.Add(UploadLinkRouteFor(PlaytestSessionId));
+		Fixture.Playtest->StopVideoRecordingAndUploadIt();
+		TestEqual(TEXT("Precondition: a link was asked for"), Fixture.Transport->CountRequestsEndingWith(UploadLinkRouteFor(PlaytestSessionId)), 1);
+
+		Fixture.Playtest->SetPlaytestConsent(bSaysNo ? EProtokitePlaytestConsentChoice::Nothing : EProtokitePlaytestConsentChoice::VideoAndPlayData);
+		Fixture.Transport->ReleaseAllHeldReplies();
+		TestEqual(TEXT("Files sent"), Uploader->Uploads.Num(), bSaysNo ? 0 : 1);
+		TestEqual(TEXT("Recordings left on disk"), CountRecordingFiles(Fixture), 0);
+	}
+	return true;
+}
+
+/**
+ * A recording whose upload failed waits on disk. While its session is open the answer is its own player's, so a no deletes
+ * it; once the game has ended the session the next answer is the next player's, and leaves it alone.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlNoAfterAFailedUploadTest,
+	"Protokite.Playtest.UploadControl.ANoDeletesTheOpenSessionsRecordingAndNoEarlierOne",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlNoAfterAFailedUploadTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	for (const bool bSessionEndedFirst : { false, true })
+	{
+		FPlaytestFixture Fixture;
+		const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = FirstAttemptOnItsWay(Fixture);
+		Uploader->FlushAll();
+		TestEqual(TEXT("Precondition: the failed recording is kept"), CountRecordingFiles(Fixture), 1);
+		if (bSessionEndedFirst)
+		{
+			TestTrue(TEXT("Precondition: the game ends the session"), Fixture.Playtest->EndPlaytestSession());
+		}
+
+		TestTrue(TEXT("The answer is no"), Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::Nothing));
+		TestEqual(bSessionEndedFirst ? TEXT("The last player's recording stays") : TEXT("This player's recording is deleted"),
+			CountRecordingFiles(Fixture), bSessionEndedFirst ? 1 : 0);
+		Fixture.Playtest->Deinitialize();
+		TestEqual(TEXT("Waiting for a later launch to send"), FProtokitePlaytestRecordingsFolder::FindRecordingsWaitingToUpload(
+			FPaths::Combine(Fixture.Folder, TEXT("Recordings"))).Num(), bSessionEndedFirst ? 1 : 0);
+	}
+	return true;
+}
+
+/** An answer given while an ended session waits for its upload is the next player's: nothing more is sent now, and the recording stays. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlNoWhileTheSessionEndsTest,
+	"Protokite.Playtest.UploadControl.ANoWhileTheSessionEndsKeepsTheLastPlayersRecording",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlNoWhileTheSessionEndsTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FPlaytestFixture Fixture;
+	const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = FirstAttemptOnItsWay(Fixture);
+	FUploadUpdatesHeard Heard(Fixture.Playtest);
+	TestTrue(TEXT("The game ends the session"), Fixture.Playtest->EndPlaytestSession());
+	TestEqual(TEXT("Precondition: the end waits for the upload"), Fixture.SessionEnds(), 0);
+
+	Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::Nothing);
+	Uploader->FlushAll();
+	TestEqual(TEXT("No second attempt is made"), Uploader->Uploads.Num(), 1);
+	TestEqual(TEXT("The end is sent"), Fixture.SessionEnds(), 1);
+	TestEqual(TEXT("The recording stays"), CountRecordingFiles(Fixture), 1);
+	if (TestEqual(TEXT("Answered once"), Heard.Answers().Num(), 1))
+	{
+		TestTrue(TEXT("Saying the player's answer stopped it"), Heard.Answers()[0].WhyNot.Contains(TEXT("no longer allows")));
+	}
+	return true;
+}
+
+/** Made with no session open, a recording is this player's too: a no deletes it, so a later yes does not send it. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlNoBeforeASessionTest,
+	"Protokite.Playtest.UploadControl.ANoDeletesARecordingWaitingForASession",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlNoBeforeASessionTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedStartAutomatically Automatic(false);
+	FPlaytestFixture Fixture;
+	const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = ReadyToRecord(Fixture);
+	Fixture.StartFlock();
+	Fixture.RegisterFlockSession(FirstFlockSessionId);
+	TestTrue(TEXT("Precondition: a recording starts"), Fixture.Playtest->StartVideoRecording());
+	RecordHalfASecondOfPlay(Fixture);
+	Fixture.Playtest->StopVideoRecording();
+	ApplyTheFinishedRecording(Fixture);
+	TestEqual(TEXT("Precondition: it waits for a session"), CountRecordingFiles(Fixture), 1);
+
+	Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::PlayDataOnly);
+	TestEqual(TEXT("It is deleted"), CountRecordingFiles(Fixture), 0);
+	Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::VideoAndPlayData);
+	TestTrue(TEXT("A session starts"), Fixture.Playtest->StartPlaytestSession());
+	ExpectSessionState(*this, TEXT("And reached the server"), Fixture.Playtest->GetPlaytestSessionState(), EProtokitePlaytestSessionState::Started);
+	TestEqual(TEXT("And nothing recorded before the no is sent to it"), Uploader->Uploads.Num(), 0);
+	return true;
+}
+
+/**
+ * Recordings an earlier launch left are not sent once this launch's player asks for nothing, neither the one whose first
+ * attempt just failed nor the ones after it. They stay on disk, as they do when the answer came before the first of them.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestUploadControlEarlierLaunchStopsAtANoTest,
+	"Protokite.Playtest.UploadControl.EarlierRecordingsStopBeingSentOnceThePlayerSaysNo",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestUploadControlEarlierLaunchStopsAtANoTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	// Play data only still sends them: whoever they show agreed. A game that closed, or a question put again, sends nothing more.
+	enum class EWhat : uint8 { Nothing, AskedAgain, GameCloses, PlayDataOnly, VideoAndPlayData };
+	for (const EWhat What : { EWhat::Nothing, EWhat::AskedAgain, EWhat::GameCloses, EWhat::PlayDataOnly, EWhat::VideoAndPlayData })
+	{
+		FPlaytestFixture Next;
+		const TSharedRef<FProtokitePlaytestFakeFileUploader> Uploader = ReadyToRecord(Next);
+		Uploader->OnStatus(TEXT("/put/"), 500, TEXT("storage is down"));
+		Uploader->bDeferred = true;
+		TArray<FString> Left;
+		for (const TCHAR* Name : { TEXT("20200101-000000-aaaaaaaa"), TEXT("20200101-000001-bbbbbbbb") })
+		{
+			FString Error;
+			const TSharedPtr<FProtokitePlaytestRecordingRun> Run = FProtokitePlaytestRecordingRun::CreateNamedForTesting(
+				FPaths::Combine(Next.Folder, TEXT("Recordings")), EProtokitePlaytestRecordingKind::Playtest, Name, 0, Error);
+			FProtokitePlaytestRecordingSession Session;
+			Session.ProtokiteSessionId = PlaytestSessionId;
+			Session.ProtokiteApiUrl = UsableUrl;
+			Session.FlockGameVersionId = GameVersionId;
+			if (!TestTrue(TEXT("Precondition: an earlier launch left a recording"), Run.IsValid()
+				&& FFileHelper::SaveStringToFile(TEXT("video"), *Run->GetVideoFilePath()) && Run->SaveSession(Session, Error)))
+			{
+				return false;
+			}
+			Left.Add(Run->GetVideoFilePath());
+		}
+		FUploadUpdatesHeard Heard(Next.Playtest);
+		Next.StartFlock();
+		for (float Waited = 0.f; Uploader->Uploads.Num() == 0 && Waited < 5.f; Waited += 0.1f)
+		{
+			FTSTicker::GetCoreTicker().Tick(0.1f);
+		}
+		TestEqual(TEXT("Precondition: the first attempt is on its way"), Uploader->Uploads.Num(), 1);
+
+		const bool bStops = What <= EWhat::GameCloses;
+		AddInfo(FString::Printf(TEXT("Case %d"), static_cast<int32>(What)));
+		if (What == EWhat::GameCloses)
+		{
+			Next.Playtest->Deinitialize();
+		}
+		else
+		{
+			Next.Playtest->SetPlaytestConsent(What == EWhat::Nothing ? EProtokitePlaytestConsentChoice::Nothing
+				: What == EWhat::AskedAgain ? EProtokitePlaytestConsentChoice::NotAnswered
+				: What == EWhat::PlayDataOnly ? EProtokitePlaytestConsentChoice::PlayDataOnly : EProtokitePlaytestConsentChoice::VideoAndPlayData);
+		}
+		Uploader->FlushAll();
+		TestEqual(TEXT("Attempts made"), Uploader->Uploads.Num(), bStops ? 1 : 4);
+		TestEqual(TEXT("Uploads the game heard start"), Heard.Starts(), bStops ? 1 : 2);
+		for (const FString& File : Left)
+		{
+			TestTrue(TEXT("Each stays on disk"), IFileManager::Get().FileExists(*File));
+		}
 	}
 	return true;
 }

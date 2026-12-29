@@ -86,11 +86,13 @@ public:
 	 * recording from the moment it issues a link, and only the PUT that follows says the bytes arrived.
 	 *
 	 * Retried like a read. Issuing a link creates nothing a second request would duplicate -- unlike a session start --
-	 * and the caller asks for a fresh link for every attempt anyway. Outcomes are not logged here.
+	 * and the caller asks for a fresh link for every attempt anyway. Outcomes are not logged here. MayBeSent, when given, is
+	 * asked before every request, one sent again included; false answers Cancelled with nothing sent.
 	 */
 	FFlockRequestHandle RequestRecordingUploadLink(const FString& ProtokiteApiUrl, const TMap<FString, FString>& RequestHeaders,
 		const FString& PlaytestSessionId, const FString& ContentType,
-		TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> OnComplete);
+		TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> OnComplete,
+		TFunction<bool()> MayBeSent = nullptr);
 
 private:
 	/** Joins a route onto the base URL. Only trailing slashes are removed, because a URL with whitespace is refused before this. */

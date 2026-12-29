@@ -215,6 +215,12 @@ bool FProtokitePlaytestRecordingRun::SaveSession(const FProtokitePlaytestRecordi
 	return true;
 }
 
+bool FProtokitePlaytestRecordingRun::ForgetSession() const
+{
+	return IFileManager::Get().Delete(*FPaths::Combine(Folder, FProtokitePlaytestRecordingsFolder::SessionFileName),
+		/*RequireExists*/ false, /*EvenReadOnly*/ true, /*Quiet*/ true);
+}
+
 namespace
 {
 	TFunction<void()> BeforeNextRunFolderRemoval;

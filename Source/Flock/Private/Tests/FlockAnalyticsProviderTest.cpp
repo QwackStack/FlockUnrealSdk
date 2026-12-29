@@ -6,6 +6,7 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Misc/ScopeExit.h"
 #include "Tests/Support/FlockAnalyticsProviderFixture.h"
 #include "Tests/Support/FlockTestRetries.h"
 
@@ -2927,6 +2928,152 @@ bool FFlockAnalyticsStoppedRetriesTest::RunTest(const FString& Parameters)
 			TestEqual(What(bQueued ? TEXT("A queued end whose registration was on its way") : TEXT("An unqueued end whose registration was on its way")),
 				Ends, Action.Key == EWhileItWaits::Nothing ? 1 : 0);
 		}
+	}
+	return true;
+}
+
+// ── An answer that changes nothing now is still the player's answer: the next build has to find it ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsUnchangedAnswerIsSavedTest, "Flock.Analytics.Provider.AnAnswerThatChangesNothingNowIsStillSaved",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsUnchangedAnswerIsSavedTest::RunTest(const FString& Parameters)
+{
+	FFlockAnalyticsConfig AsksFirst;
+	AsksFirst.bRequireExplicitConsent = true;
+	{
+		FFixture Collecting;
+		Collecting.Provider->Initialize();
+		FFixture NotAsked(AsksFirst, Collecting.Dir);
+		TestFalse(TEXT("Counter-case: nobody answered, so a build that asks does not collect"), NotAsked.Provider->HasConsent());
+
+		Collecting.Provider->SetConsent(true);
+		FFixture Next(AsksFirst, Collecting.Dir);
+		TestTrue(TEXT("A yes given while already collecting is found by a build that asks"), Next.Provider->HasConsent());
+	}
+	{
+		FFixture SaidNo;
+		SaidNo.Provider->Initialize();
+		SaidNo.Provider->SetConsent(false);
+		SaidNo.Provider->EraseLocalData();
+		SaidNo.Provider->SetConsent(false);
+		FFixture Next(FFlockAnalyticsConfig(), SaidNo.Dir);
+		TestFalse(TEXT("A no given again after an erase is found by a build that does not ask"), Next.Provider->HasConsent());
+	}
+	{
+		FFixture First;
+		First.Provider->Initialize();
+		First.Provider->SetConsent(true);
+		FFixture SecondCopy(FFlockAnalyticsConfig(), First.Dir);
+		SecondCopy.Provider->SetConsent(false);
+		First.Provider->SetConsent(true);
+		FFixture Next(AsksFirst, First.Dir);
+		TestTrue(TEXT("The last answer given stands, whichever running copy of the game heard it"), Next.Provider->HasConsent());
+	}
+	return true;
+}
+
+// ── What an earlier launch queued is not sent while the player's answer is no, or while a build that asks waits for one ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsQueuesWaitForConsentTest, "Flock.Analytics.Provider.WhatAnEarlierLaunchQueuedWaitsForConsent",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsQueuesWaitForConsentTest::RunTest(const FString& Parameters)
+{
+	FFixture Earlier;
+	Earlier.OnRegistration(FFlockFakeTransport::Offline());
+	Earlier.Provider->Initialize();
+	Earlier.Provider->StartSession(TEXT("p-fixture"));
+	Earlier.Provider->LogEvent(TEXT("left behind"));
+	Earlier.Provider->TrackEvent(TEXT("left_behind"));
+	Earlier.Provider->EndSession(EFlockSessionEndReason::Manual);
+
+	enum class EAnswer : uint8 { SavedNo, NoneInABuildThatAsks, Yes };
+	for (const EAnswer Answer : { EAnswer::SavedNo, EAnswer::NoneInABuildThatAsks, EAnswer::Yes })
+	{
+		const FString Dir = TempDir();
+		ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Dir, false, true); };
+		if (Answer != EAnswer::NoneInABuildThatAsks)
+		{
+			FFlockConsentStore(FPaths::Combine(Dir, TEXT("consent.json"))).Save(Answer == EAnswer::Yes);
+		}
+		FFlockAnalyticsConfig Config;
+		Config.bRequireExplicitConsent = Answer == EAnswer::NoneInABuildThatAsks;
+		FFixture Fix(Config, Dir);
+		Fix.Fake->On(TEXT("analytics/events"), FFlockFakeTransport::Ok(TEXT("{}")));
+		const TPair<TSharedPtr<FFlockMemoryEventCache>, TSharedPtr<FFlockMemoryEventCache>> Queues[] = {
+			{ Earlier.Cache, Fix.Cache }, { Earlier.EndCache, Fix.EndCache }, { Earlier.EventCache, Fix.EventCache } };
+		for (const auto& Queue : Queues)
+		{
+			TArray<FString> Handles;
+			TArray<FString> Payloads;
+			Queue.Key->PeekBatch(100, Handles, Payloads);
+			TestTrue(TEXT("Precondition: the earlier launch left something in every queue"), Payloads.Num() > 0);
+			for (const FString& Payload : Payloads)
+			{
+				Queue.Value->Enqueue(Payload);
+			}
+		}
+
+		Fix.Provider->Initialize();
+		Fix.Provider->HandleAuthenticated(TEXT("p-fixture"));
+		Fix.Provider->Flush();
+		const bool bYes = Answer == EAnswer::Yes;
+		const TCHAR* const Routes[] = { TEXT("log_event"), TEXT("analytics/sessions"), TEXT("analytics/events") };
+		for (const TCHAR* Route : Routes)
+		{
+			TestEqual(FString::Printf(TEXT("Sent to %s with answer %d"), Route, static_cast<int32>(Answer)), Fix.Fake->CountTo(Route) > 0, bYes);
+		}
+
+		if (Answer == EAnswer::NoneInABuildThatAsks)
+		{
+			Fix.Provider->SetConsent(true);
+			Fix.Provider->Flush();
+			for (const TCHAR* Route : Routes)
+			{
+				TestTrue(TEXT("Kept until the player agrees, then sent"), Fix.Fake->CountTo(Route) > 0);
+			}
+		}
+	}
+	return true;
+}
+
+// ── Erasing, and withdrawing consent, reach what an earlier launch's disk refused to hand over ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsEraseReachesEndedLaunchesTest, "Flock.Analytics.Provider.ErasingAndWithdrawingReachWhatAnEndedLaunchKept",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsEraseReachesEndedLaunchesTest::RunTest(const FString& Parameters)
+{
+	for (const int32 Case : { 1, 2, 3 })
+	{
+		const FString Dir = TempDir();
+		ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Dir, false, true); };
+		// Two ended launches, both with a queue: the second's entries are moved one by one, and the disk refuses them.
+		for (const TCHAR* Entry : { TEXT("log_events/1789000000001_00000001.json"), TEXT("log_events/1789000000002_00000001.json") })
+		{
+			FFixture::SaveInAnEndedLaunch(Dir, Entry, TEXT("{}"));
+		}
+		FFlockAnalyticsLaunches::SetEntryMoveFailsForTesting([](const FString&) { return true; });
+		FFlockAnalyticsConfig Config;
+		// The first answer in a build that asks, after a build that did not: a no that turns nothing off.
+		Config.bRequireExplicitConsent = Case == 3;
+		FFixture Fix(Config, Dir);
+		FFlockAnalyticsLaunches::SetEntryMoveFailsForTesting(nullptr);
+		Fix.Provider->Initialize();
+		const FString Launches = FFlockAnalyticsLaunches::LaunchesFolderOf(Dir, AnalyticsTestGame);
+		TestEqual(TEXT("Precondition: one ended launch kept its folder beside this one's"), FFlockLaunchFolder::FindFolders(Launches).Num(), 2);
+		// The fixture's queue is in memory, so what this launch would have taken over from the other is put there.
+		Fix.Cache->Enqueue(TEXT("{}"));
+
+		if (Case == 1)
+		{
+			Fix.Provider->EraseLocalData();
+		}
+		else
+		{
+			Fix.Provider->SetConsent(false);
+		}
+		TestEqual(Case == 1 ? TEXT("Erasing takes it") : Case == 2 ? TEXT("Withdrawing takes it") : TEXT("A first no takes it"),
+			FFlockLaunchFolder::FindFolders(Launches).Num(), 1);
+		TestEqual(TEXT("With what this launch took over from it"), Fix.Provider->GetPendingEventCount(), 0);
 	}
 	return true;
 }
