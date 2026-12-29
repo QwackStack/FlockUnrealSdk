@@ -168,8 +168,17 @@ bool FFlockErrorSetupRefusalKeptTest::RunTest(const FString& Parameters)
 	{
 		TestTrue(FString::Printf(TEXT("%s: kept, no attempt spent"), Code), ActionFor(404, Code) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
 	}
-	// Something that is not a Flock server: a proxy, or a wrong address. Kept, and the attempt limit still ends it one day.
-	TestTrue(TEXT("a 404 with no code: kept, one attempt spent"), ActionFor(404, TEXT("")) == EFlockFailedSendAction::RetryCountingAttempt);
+	// Something that is not a Flock server (a proxy, a wrong address), or a server without the route: nothing read what was sent.
+	TestTrue(TEXT("a 404 with no code: kept, no attempt spent"), ActionFor(404, TEXT("")) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
+	TestTrue(TEXT("a 405: kept, no attempt spent"), ActionFor(405, TEXT("")) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
+	const auto NotFound = [](const TCHAR* Reason)
+	{
+		FFlockError Error = FFlockError::Make(EFlockErrorType::Network, TEXT("Refused"), 404, FString(), TEXT("request.not_found"));
+		Error.ServerMessage = Reason;
+		return DecideFailedSendAction(Error);
+	};
+	TestTrue(TEXT("no route answered: kept, no attempt spent"), NotFound(TEXT("Not Found")) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
+	TestTrue(TEXT("the same code naming what was not found: discarded"), NotFound(TEXT("Player data not found")) == EFlockFailedSendAction::Discard);
 	// Counter-cases: Flock's own answers about what was sent.
 	TestTrue(TEXT("a 404 with a code: discarded"), ActionFor(404, TEXT("player_data.not_found")) == EFlockFailedSendAction::Discard);
 	TestTrue(TEXT("a game command's code is about the command: discarded"),

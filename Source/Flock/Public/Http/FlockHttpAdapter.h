@@ -45,6 +45,9 @@ struct FFlockHttpResponse
 
 	/** Raw Retry-After header value, or empty. Parsed by the client. */
 	FString RetryAfterHeader;
+
+	/** With ConnectionError: the connection was made and then lost, so the server may have handled the request. */
+	bool bConnectionDropped = false;
 };
 
 /** Shared cancellation state behind an FFlockRequestHandle. */

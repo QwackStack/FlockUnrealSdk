@@ -139,6 +139,11 @@ public:
 	{
 		FFlockHttpResponse R; R.Result = EFlockHttpResult::ConnectionError; return R;
 	}
+	/** The connection was made and then lost: the server may have handled the request. */
+	static FFlockHttpResponse Dropped()
+	{
+		FFlockHttpResponse R = Offline(); R.bConnectionDropped = true; return R;
+	}
 	static FFlockHttpResponse Timeout()
 	{
 		FFlockHttpResponse R; R.Result = EFlockHttpResult::Timeout; return R;

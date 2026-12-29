@@ -114,8 +114,8 @@ public:
 	 * The running session reached the server, which gave it the id its records are filed under (the id
 	 * GetAnalyticsSessionId returns). SessionId is the local id OnSessionStarted carried. Raised once per session,
 	 * when its start call succeeds or the heartbeat's later retry registers it; never for a session that ended before
-	 * that. With Analytics Heartbeat Interval at 0 a failed start call is not retried while the session runs, so this
-	 * does not fire for that session. It is not replayed: code that binds after a session registered reads
+	 * that. With Analytics Heartbeat Interval at 0 a failed start call is sent again with a flush; with the flush
+	 * interval at 0 too, this does not fire for that session. It is not replayed: code that binds after a session registered reads
 	 * GetAnalyticsSessionId instead.
 	 */
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Events")

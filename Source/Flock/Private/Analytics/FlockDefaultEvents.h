@@ -62,6 +62,12 @@ namespace FlockDefaultEvents
 	/** The game's version, from Project Settings > Project > Description > Project Version. */
 	FString AppVersionOfThisGame();
 
+	/** The engine's platform name in the words the dashboards group by: windows, macos, linux, android, ios; any other in lower case. */
+	FString PlatformName(const FString& EngineName);
+
+	/** The device's language as a language tag (en-US), whichever way the system writes it (en_US.UTF-8). */
+	FString LanguageTag(const FString& SystemLanguage);
+
 	/**
 	 * Adds the flock_ parameters. A property the event already has keeps its value: a key in any letter case, since the
 	 * engine's JSON object cannot hold two spellings. No session number while no session runs.
@@ -83,7 +89,10 @@ namespace FlockDefaultEvents
 	 */
 	struct FLaunchRecord
 	{
+		/** Also true, with nothing recorded, where the game ran before this SDK knew first_launch: that player is not a new install. */
 		bool bFirstLaunchRecorded = false;
+		/** A new install whose first_launch is still to come, so what its own launches leave is never taken for an earlier game's. */
+		bool bFirstLaunchOwed = false;
 		FString LastAppVersion;
 
 		/** Nothing remembered when the file is missing or unreadable. */

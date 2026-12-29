@@ -78,8 +78,8 @@ and properties.
 - **The player's session is attached** when one is open, even if the server has not answered the session
   start yet: its id is filled in when the event is sent.
 - **An event the server refuses is dropped**, and the flush that met the refusal reports it — the rest of
-  the queue is still delivered. An event the server merely could not take yet (an outage, a rate limit, or a
-  refusal of the build's API key or game version) stays queued.
+  the queue is still delivered. An event the server merely could not take yet (an outage, a rate limit, a
+  wrong API URL, or a refusal of the build's API key or game version) stays queued.
 
 ## Tracking plan events
 
@@ -138,7 +138,7 @@ belongs to a player in the same way.
 | Event | Category | When | Properties |
 |---|---|---|---|
 | `app_open` | `app` | Each start of the SDK, or when the player gives consent later in that run | — |
-| `first_launch` | `app` | Once for this game on this device | — |
+| `first_launch` | `app` | Once for this game on this device, and not where the game ran before it had this event | — |
 | `app_update` | `app` | A start on another **Project Version** than this game last started with on this device | `previous_app_version` |
 | `session_end` | `session` | Each session's end | `reason`, `duration_seconds`, `screens_viewed`, `is_bounce`, `session_number`, `is_first_session`, `pause_count`, and `average_fps` / `min_fps` when frames were sampled |
 | `screen_view` | `screen` | Each `Flock Record Screen View`, with or without a session | `screen_name` |
@@ -156,12 +156,12 @@ by the server itself, so the SDK sends none of them.
 
 | Parameter | Value |
 |---|---|
-| `flock_platform` | The engine's platform name (`Windows`, `Android`, …) |
+| `flock_platform` | `windows`, `macos`, `linux`, `android` or `ios` (another platform's engine name in lower case), or your **Session Platform** when set |
 | `flock_os` | The operating system and its version |
 | `flock_device_model` | The device's make and model, when the engine knows it |
 | `flock_app_version` | **Project Version** (**Project Settings → Project → Description**) |
 | `flock_sdk_version` | This plugin's version |
-| `flock_language` | The device's language (`en-US`, …) |
+| `flock_language` | The device's language as a language tag (`en-US`, `ar-SA`) |
 | `flock_session_number` | The session's number on this device, while a session runs |
 
 A `session_end` found at the next launch carries the versions of the build its session ran on.
@@ -217,9 +217,10 @@ void AMyActor::ShowSession()
 `Flock Record Screen View` counts a view in the running session and records a `screen_view`. A name that is empty
 or only spaces is neither counted nor recorded, and a warning says so.
 
-A session reports the engine's platform name (Windows, Android and so on). Set **Session Platform** when the store
-matters more than the operating system, for example `steam` for a Steam build. A value that starts or ends with a
-space is not used: the engine's platform name is sent instead, and a warning says so.
+A session reports the engine's platform name (`Windows`, `Android` and so on), and every event carries it as `flock_platform`
+in the dashboard's words (`windows`, `android`). Set **Session Platform** when the store matters more than the operating
+system, for example `steam` for a Steam build: sessions and events both send it. A value that starts or ends with a
+space is not used: they send what they would without it, and a warning says so.
 
 **A session end is never lost.** Every close is written to disk before it is sent, so quitting, signing
 out, losing the network, or crashing outright all cost delivery time rather than the record — whatever did
@@ -228,6 +229,13 @@ retrying against a closed door, so a game sitting on its title screen makes no a
 run that dies with a session open is picked up on the following launch and closed at the last moment it was
 known to be alive, so a crashed session does not sit open on the backend forever. A session that could not
 be registered when it started (offline at sign-in, say) registers itself when its end is finally delivered.
+
+The server makes a session each time it is asked for one. So when the answer to a session's start is lost (a timeout, a server
+error), the SDK does not ask again at once: it waits two heartbeats, and longer after each further loss, up to 15 minutes.
+The end of a session whose start was lost this way waits too, and the ends behind it with it. With **Analytics Cache Failed Events** off
+nothing keeps such an end for the next launch, so it is sent as the game ends, wait or not.
+A session's start also carries the SDK's version, and what waits on the device: how many events, log entries and session ends
+earlier launches left unsent, and the time of the oldest. The dashboard's tracking health check reads them.
 
 ## Transactions
 
@@ -293,12 +301,16 @@ A flush with nothing queued, one already running, or nobody signed in succeeds w
 - **A send that never reached the server keeps everything queued**, however long the game is offline.
 - **A send the server answered without accepting counts against the entries it carried.** A gameplay event
   or log entry is dropped after 50 of those. After each one the interval flush waits twice as long, up to 15
-  minutes, so a server outage uses up hours of retries rather than minutes.
+  minutes, so a server outage uses up hours of retries rather than minutes. A flush that delivers with nothing failed or refused ends the longer
+  wait, whoever asked for it.
+- **An answer no route gave counts against nothing**: a 405, or a 404 with no error code or only `Not Found`. It comes from a wrong
+  API URL or a proxy, so everything waits until the address is right.
 - **A refusal of the build's API key, or about its Game Version, counts against
   nothing** (any `game.` or `game_version.` code): it says nothing about the entries. They are sent once the build has the right version, or once the server
   takes the same API key again: a build with a new key keeps its own entries and never sends the old key's.
 - **An entry the server refuses outright is dropped.** When the server refuses a whole batch because of
-  what is in it, the entries are sent one at a time, so only the entry it refused is lost.
+  what is in it, the entries are sent one at a time, so only the entry it refused is lost. Events of one session
+  refused with a 409 (the server does not know that session) are sent once more without it.
 
 ## Consent
 

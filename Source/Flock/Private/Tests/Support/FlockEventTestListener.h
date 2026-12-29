@@ -48,7 +48,14 @@ public:
 	TArray<FFlockNotification> ReceivedNotifications;
 
 	UFUNCTION()
-	void HandleInitialized() { ++InitializedCount; }
+	void HandleInitialized()
+	{
+		++InitializedCount;
+		if (WhenInitialized)
+		{
+			WhenInitialized();
+		}
+	}
 
 	UFUNCTION()
 	void HandleInitializationFailed(const FString& Error) { ++FailedCount; LastError = Error; }
@@ -75,6 +82,7 @@ public:
 
 	/** What a game does when it hears that a session ended. */
 	TFunction<void()> WhenSessionEnded;
+	TFunction<void()> WhenInitialized;
 
 	UFUNCTION()
 	void HandleSessionRegistered(const FString& SessionId, const FString& ServerSessionId)

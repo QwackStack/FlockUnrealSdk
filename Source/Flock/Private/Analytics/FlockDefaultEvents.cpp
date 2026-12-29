@@ -15,6 +15,7 @@
 namespace
 {
 	const TCHAR* const FirstLaunchRecordedField = TEXT("first_launch_recorded");
+	const TCHAR* const FirstLaunchOwedField = TEXT("first_launch_owed");
 	const TCHAR* const LastAppVersionField = TEXT("last_app_version");
 
 	FString Condensed(const TSharedRef<FJsonObject>& Object)
@@ -64,6 +65,34 @@ FString FlockDefaultEvents::AppVersionOfThisGame()
 {
 	const UGeneralProjectSettings* Project = GetDefault<UGeneralProjectSettings>();
 	return Project != nullptr ? Project->ProjectVersion : FString();
+}
+
+FString FlockDefaultEvents::PlatformName(const FString& EngineName)
+{
+	if (EngineName.StartsWith(TEXT("Windows")))
+	{
+		return TEXT("windows");
+	}
+	if (EngineName.StartsWith(TEXT("Linux")))
+	{
+		return TEXT("linux");
+	}
+	return EngineName == TEXT("Mac") ? FString(TEXT("macos")) : EngineName.ToLower();
+}
+
+FString FlockDefaultEvents::LanguageTag(const FString& SystemLanguage)
+{
+	FString Tag = SystemLanguage;
+	int32 End = INDEX_NONE;
+	// The encoding and the variant a Unix locale may carry are not part of a language tag.
+	for (const TCHAR Mark : { TEXT('.'), TEXT('@') })
+	{
+		if (Tag.FindChar(Mark, End))
+		{
+			Tag = Tag.Left(End);
+		}
+	}
+	return Tag.Replace(TEXT("_"), TEXT("-"));
 }
 
 void FlockDefaultEvents::AddParameters(FFlockCommandData& Properties, const FFlockDeviceInfo& Device, const TOptional<int32>& InSessionNumber)
@@ -130,6 +159,7 @@ FlockDefaultEvents::FLaunchRecord FlockDefaultEvents::FLaunchRecord::Load(const 
 		return Record;
 	}
 	Root->TryGetBoolField(FirstLaunchRecordedField, Record.bFirstLaunchRecorded);
+	Root->TryGetBoolField(FirstLaunchOwedField, Record.bFirstLaunchOwed);
 	Root->TryGetStringField(LastAppVersionField, Record.LastAppVersion);
 	return Record;
 }
@@ -142,6 +172,7 @@ void FlockDefaultEvents::FLaunchRecord::Save(const FString& Path) const
 	}
 	const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
 	Root->SetBoolField(FirstLaunchRecordedField, bFirstLaunchRecorded);
+	Root->SetBoolField(FirstLaunchOwedField, bFirstLaunchOwed);
 	Root->SetStringField(LastAppVersionField, LastAppVersion);
 	FPlatformFileManager::Get().GetPlatformFile().CreateDirectoryTree(*FPaths::GetPath(Path));
 	FFlockTemporaryFiles::SaveThenMove(Condensed(Root), Path);

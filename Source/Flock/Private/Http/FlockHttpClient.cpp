@@ -105,6 +105,7 @@ bool FFlockHttpClient::ClassifyResponse(const FFlockHttpResponse& Response, FFlo
 		return false;
 	case EFlockHttpResult::ConnectionError:
 		OutError = FFlockError::Make(EFlockErrorType::Connection, TEXT("The request could not reach the server"));
+		OutError.bConnectionDropped = Response.bConnectionDropped;
 		OutError.Body = Response.Body;
 		return false;
 	case EFlockHttpResult::Success:

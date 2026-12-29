@@ -25,6 +25,10 @@ left behind. What the SDK read while offline no longer outlives the connection's
 - `FFlockErrorHints::NoWalletInThisVersion()` (C++ only): the fix shown for a player with no wallet.
 - `FFlockRepeatingCall::SetIntervalSeconds()` (C++ only) changes how often a repeating call is sent.
 - `FFlockError::IsAboutTheGamesKeyOrVersion()` (C++ only): true for any refusal about the build's API key or Game Version.
+- `FFlockError::IsAboutTheAddress()` (C++ only): true when no route answered, as with a wrong API URL.
+- `bConnectionDropped` on `FFlockError` and `FFlockHttpResponse` (C++ only): the connection was made and then lost, so the server may have handled the request. A transport of your own may set it; left false, a lost connection counts as never made, as before.
+- A session's start carries the SDK's version and what earlier launches left unsent on the device (how many events, log entries and session ends, and the
+  time of the oldest), for the dashboard's tracking health check.
 
 ### Changed
 
@@ -52,6 +56,15 @@ left behind. What the SDK read while offline no longer outlives the connection's
 - While the server answers with a temporary error, a read served from the device's saved copy asks the server again each time. That copy was
   kept in memory for the rest of the launch. **What you need to do:** nothing.
 
+- **`flock_platform` and `flock_language` use the words every Flock SDK sends**: `windows`, `macos`, `linux`, `android` or `ios` (others in lower case), and a language tag such
+  as `en-US`. `flock_platform` was the engine's own name, such as `Windows` or `Mac`, and ignored the Session Platform setting, which it now follows. **What you need to do:** update
+  a dashboard filter that names the old values; events already recorded keep them.
+- **`first_launch` is not recorded for a game that already ran on the device** before this update without recording it. Those players were
+  counted as new installs. **What you need to do:** nothing.
+- **`StartSession`'s completion answers a timeout or a server error at once.** The same start was sent again a few times first. The session runs on, and
+  the SDK registers it later. **What you need to do:** nothing; do not call `StartSession` again on such a failure.
+- **`FFlockError::IsPermanentFailure()` is false for a 405, and for a 404 that says only `Not Found`** (C++ only), so with a wrong API URL Cancel All Scheduled stops
+  with that error and keeps its list. It gave up on each entry. **What you need to do:** nothing.
 - **A web checkout that was declined or expired now sets `bOutcomeUnknown`** beside its `StoreFailureReason`, as its page may still be paid.
   **What you need to do:** if your game checks `bOutcomeUnknown` before `StoreFailureReason`, look at the reason first: `PaymentDeclined` and `Expired`
   can be offered again at once.
@@ -70,6 +83,15 @@ left behind. What the SDK read while offline no longer outlives the connection's
 
 ### Fixed
 
+- **A lost answer to a session's start could record the session several times.** The start is not sent again at once, and later tries wait longer each time, so
+  far fewer extra sessions are recorded. With Analytics Heartbeat Interval at 0, a start that failed is sent again with a flush; it was not sent again while the session ran.
+- **A wrong API URL that answers 404 or 405 no longer empties the queues of analytics and player saves.** Session ends were dropped at once, and the rest at once or after
+  50 tries.
+- **One event in conflict with the server no longer costs its whole batch.** The batch is split to find it. Events of one session refused that way are sent once
+  more without the session, and events of other sessions keep theirs.
+- **Analytics go back to their normal pace after any flush that delivers with nothing failed or refused.** After an outage, a flush your game asked for, or one as the
+  game went to the background, left the next one waiting for up to 15 minutes.
+- An empty folder is no longer left behind when a launch cannot lock its analytics folder.
 - **A web checkout paid after a declined card was never reported.** The SDK stopped looking at the first decline or expiry, while the payment page still took another
   card. The purchase call still fails at once; the checkout is now read for another hour, while the player stays signed in, and `OnPurchaseCompleted` reports it if it is paid.
 - A web checkout paid and refunded between two reads said that nothing had been delivered, and the wallet kept in memory still showed what the refund took. Both are right now.
@@ -93,7 +115,7 @@ left behind. What the SDK read while offline no longer outlives the connection's
   from text. On the Blueprint target, run Sync Schemas, then reconnect the pins of a field that changed type.
 - **Queued saves and analytics events were thrown away** when the server refused the build's API key or Game Version for a reason
   other than a missing or invalid key or another game's version, or when a 404 with no code came back, as from a proxy. A refusal of the key or
-  version now counts against nothing, and a 404 with no code keeps them for up to 50 answered attempts.
+  version now counts against nothing, and neither does an answer no route gave: a 404 with no code or only `Not Found`, or a 405.
 - A sign-in refused because the game has no signing key on the server is not sent again, and its fix says to ask Flock support. It pointed
   at a dashboard page that does not exist.
 - The fix for a config id that belongs to no config of the game says so.

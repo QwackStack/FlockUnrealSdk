@@ -111,6 +111,8 @@ FFlockRequestHandle FFlockHttpModuleAdapter::SendAsync(const FFlockHttpRequest& 
 				break;
 			default:
 				Out.Result = EFlockHttpResult::ConnectionError;
+				// The engine keeps ConnectionError for a connection never made; anything else may have reached the server.
+				Out.bConnectionDropped = Reason != EHttpFailureReason::ConnectionError;
 				Out.Body = FString::Printf(TEXT("The engine's request ended with no answer (failure reason %d)"), static_cast<int32>(Reason));
 				break;
 			}

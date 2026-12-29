@@ -6,6 +6,10 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "FlockSubsystem.h"
+#include "Misc/Paths.h"
+#include "Misc/Guid.h"
+#include "Misc/FileHelper.h"
+#include "Auth/FlockDeviceIdFile.h"
 #include "FlockEvents.h"
 #include "FlockInitConfig.h"
 #include "Engine/GameInstance.h"
@@ -214,6 +218,68 @@ bool FFlockAnalyticsDefaultEventsSettingTest::RunTest(const FString& Parameters)
 			Analytics != nullptr ? Analytics->GetPendingAnalyticsEventCount() : -1, bOn ? 2 : 0);
 		F.Sdk->ShutdownSdk();
 	}
+	return true;
+}
+
+/** A game that answers about consent as OnInitialized is raised: what it saves there is this launch's, not a trace of an earlier one. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsConsentInInitializedTest, "Flock.Analytics.Subsystem.ConsentGivenAsTheSdkInitializesKeepsFirstLaunch",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsConsentInInitializedTest::RunTest(const FString& Parameters)
+{
+	using namespace FlockSubsystemAuthTestHelpers;
+
+	UFlockConfig* Settings = GetMutableDefault<UFlockConfig>();
+	const bool bAutoStartWas = Settings->bAnalyticsAutoStartSession;
+	const bool bDefaultEventsWere = Settings->bAnalyticsSendDefaultEvents;
+	Settings->bAnalyticsAutoStartSession = false;
+	Settings->bAnalyticsSendDefaultEvents = true;
+	ON_SCOPE_EXIT
+	{
+		Settings->bAnalyticsAutoStartSession = bAutoStartWas;
+		Settings->bAnalyticsSendDefaultEvents = bDefaultEventsWere;
+	};
+
+	FSubsystemAuthFixture F;
+	F.Listener->WhenInitialized = [&F]() { F.Sdk->SetAnalyticsConsent(true); };
+	F.Sdk->GetEvents()->OnInitialized.AddDynamic(F.Listener, &UFlockEventTestListener::HandleInitialized);
+	F.Sdk->InitializeWithConfig(MakeValidConfig());
+	const FFlockAnalyticsProvider* Analytics = F.Sdk->GetAnalyticsProvider();
+	TestEqual(TEXT("The handler ran"), F.Listener->InitializedCount, 1);
+	TestEqual(TEXT("app_open and first_launch wait for the sign-in"), Analytics != nullptr ? Analytics->GetPendingAnalyticsEventCount() : -1, 2);
+	F.Sdk->ShutdownSdk();
+	return true;
+}
+
+/** A device id kept by an earlier launch: the game ran here before it had first_launch, so only app_open is recorded. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsKeptDeviceIdTest, "Flock.Analytics.Subsystem.AKeptDeviceIdMeansNoFirstLaunch",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsKeptDeviceIdTest::RunTest(const FString& Parameters)
+{
+	using namespace FlockSubsystemAuthTestHelpers;
+
+	UFlockConfig* Settings = GetMutableDefault<UFlockConfig>();
+	const bool bAutoStartWas = Settings->bAnalyticsAutoStartSession;
+	const bool bDefaultEventsWere = Settings->bAnalyticsSendDefaultEvents;
+	Settings->bAnalyticsAutoStartSession = false;
+	Settings->bAnalyticsSendDefaultEvents = true;
+	ON_SCOPE_EXIT
+	{
+		Settings->bAnalyticsAutoStartSession = bAutoStartWas;
+		Settings->bAnalyticsSendDefaultEvents = bDefaultEventsWere;
+	};
+
+	FSubsystemAuthFixture F;
+	if (!TestTrue(TEXT("Setup: a device id is kept"), FFileHelper::SaveStringToFile(FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphens),
+		*FPaths::Combine(F.Test.Folder, FFlockDeviceIdFile::FileName))))
+	{
+		return false;
+	}
+	F.Sdk->InitializeWithConfig(MakeValidConfig());
+	const FFlockAnalyticsProvider* Analytics = F.Sdk->GetAnalyticsProvider();
+	TestEqual(TEXT("app_open alone waits for the sign-in"), Analytics != nullptr ? Analytics->GetPendingAnalyticsEventCount() : -1, 1);
+	F.Sdk->ShutdownSdk();
 	return true;
 }
 

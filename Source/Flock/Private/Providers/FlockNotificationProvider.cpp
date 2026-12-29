@@ -1030,7 +1030,7 @@ void FFlockNotificationProvider::CancelAllStep(int32 SignInNumber, const FString
 		}
 		else
 		{
-			// Transient, a 401 (the sign-in or the API key) or another game's version: stop here and surface it. The remaining entries stay tracked, so a later call
+			// Transient, a wrong API URL, a 401 (the sign-in or the API key) or another game's version: stop here and surface it. The remaining entries stay tracked, so a later call
 			// picks up where this one left off instead of losing them.
 			if (OnComplete)
 			{

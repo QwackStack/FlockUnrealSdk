@@ -171,7 +171,8 @@ death.
 
 Log entries follow the same delivery rules as gameplay events: written to disk first, sent in batches, kept
 through any length of time offline, and dropped only when the server refuses them or has answered 50 sends
-without taking them (a refusal of the build's API key or game version is neither). See [Delivery and the offline queue](analytics.md#delivery-and-the-offline-queue).
+without taking them (a refusal of the build's API key or game version is neither, nor is an
+answer no route gave: a 405, or a 404 with no error code or only `Not Found`). See [Delivery and the offline queue](analytics.md#delivery-and-the-offline-queue).
 
 ---
 

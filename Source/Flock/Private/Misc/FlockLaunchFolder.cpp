@@ -25,6 +25,16 @@ FFlockLaunchFolder::FFlockLaunchFolder(const FString& InPath, TUniquePtr<IFileHa
 
 FFlockLaunchFolder::~FFlockLaunchFolder() = default;
 
+namespace
+{
+	bool bFailTheNextLock = false;
+}
+
+void FFlockLaunchFolder::FailTheNextLockForTesting()
+{
+	bFailTheNextLock = true;
+}
+
 TSharedPtr<FFlockLaunchFolder> FFlockLaunchFolder::Create(const FString& ParentFolder)
 {
 	const FString Name = FString::Printf(TEXT("%s-%s"), *FDateTime::UtcNow().ToString(TEXT("%Y%m%d-%H%M%S")),
@@ -33,10 +43,13 @@ TSharedPtr<FFlockLaunchFolder> FFlockLaunchFolder::Create(const FString& ParentF
 	IFileManager::Get().MakeDirectory(*Folder, /*Tree*/ true);
 
 	// Shared with nobody: while this handle is open no other launch can open the lock, so none takes the folder for ended.
-	TUniquePtr<IFileHandle> FolderLock(FPlatformFileManager::Get().GetPlatformFile().OpenWrite(
+	TUniquePtr<IFileHandle> FolderLock(bFailTheNextLock ? nullptr : FPlatformFileManager::Get().GetPlatformFile().OpenWrite(
 		*FPaths::Combine(Folder, LockFileName), /*bAppend*/ false, /*bAllowRead*/ false));
+	bFailTheNextLock = false;
 	if (!FolderLock.IsValid())
 	{
+		// No launch ever claims a folder with no lock, so it would stay for good.
+		IFileManager::Get().DeleteDirectory(*Folder, /*RequireExists*/ false, /*Tree*/ true);
 		return nullptr;
 	}
 	return MakeShareable(new FFlockLaunchFolder(Folder, MoveTemp(FolderLock)));

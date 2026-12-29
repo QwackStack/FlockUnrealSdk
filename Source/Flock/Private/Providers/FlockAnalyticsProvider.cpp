@@ -15,6 +15,8 @@
 #include "Misc/App.h"
 #include "Misc/CoreMisc.h"
 #include "Misc/FileHelper.h"
+#include "Policies/CondensedJsonPrintPolicy.h"
+#include "Serialization/JsonSerializer.h"
 
 namespace
 {
@@ -214,6 +216,32 @@ FFlockError FFlockAnalyticsProvider::ConsentWithdrawnOrDataErasedError()
 		TEXT("Nothing needs fixing."));
 }
 
+void FFlockAnalyticsProvider::NoteWhatEarlierLaunchesLeft()
+{
+	if (bNotedWhatEarlierLaunchesLeft || !Config.bEnabled)
+	{
+		return;
+	}
+	bNotedWhatEarlierLaunchesLeft = true;
+	if (Deps.AnalyticsEventCache.IsValid())
+	{
+		EventsFromEarlierLaunches.Append(Deps.AnalyticsEventCache->AllHandles());
+	}
+	if (Deps.LogEventCache.IsValid())
+	{
+		LogEventsFromEarlierLaunches.Append(Deps.LogEventCache->AllHandles());
+	}
+	// Session numbers carry on from the launches before this one, and say that this game ran before.
+	if (Deps.Launches.IsValid() && Deps.Session.IsValid())
+	{
+		for (const FFlockEndedLaunchRecords& EndedLaunch : Deps.Launches->GetEndedLaunchRecords())
+		{
+			Deps.Session->ContinueSessionNumbersFrom(FFlockSession(Config, EndedLaunch.SessionStatePath).GetSessionNumber());
+		}
+	}
+	SettleWhetherThisGameRanBefore();
+}
+
 void FFlockAnalyticsProvider::Initialize()
 {
 	if (bInitialized || !Config.bEnabled)
@@ -225,12 +253,18 @@ void FFlockAnalyticsProvider::Initialize()
 	if (!Config.SessionPlatform.IsEmpty() && !Config.HasUsableSessionPlatform())
 	{
 		// Quoted, so the stray space shows.
-		Logger->LogWarning(FString::Printf(TEXT("Session Platform '%s' starts or ends with a space or line break, so sessions send the engine's platform name instead. Fix it in Project Settings > Plugins > Flock SDK Settings."),
+		Logger->LogWarning(FString::Printf(TEXT("Session Platform '%s' starts or ends with a space or line break, so sessions and events send the engine's platform name instead. Fix it in Project Settings > Plugins > Flock SDK Settings."),
 			*Config.SessionPlatform));
 	}
 
+	NoteWhatEarlierLaunchesLeft();
+
 	// Before this launch writes a marker or a live-session record of its own: what launches that have ended left behind.
 	ReportWhatEndedLaunchesLeft();
+	if (Deps.SessionEndCache.IsValid())
+	{
+		SessionEndsFromEarlierLaunches.Append(Deps.SessionEndCache->AllHandles());
+	}
 
 	// From start-up, not sign-in: a crash before anyone signs in is a crash too.
 	StartLaunchMarker();
@@ -301,6 +335,7 @@ void FFlockAnalyticsProvider::Shutdown()
 		return;
 	}
 	bInitialized = false;
+	bGameIsEnding = true;
 
 	// Faults captured since the last tick, and repeats still inside an open window: no tick will come for either,
 	// so they are spooled now or never.
@@ -311,6 +346,7 @@ void FFlockAnalyticsProvider::Shutdown()
 	{
 		EndSession(EFlockSessionEndReason::Quit);
 	}
+	DeliverEndsTheQueueCouldNotSave();
 
 	if (LogSink.IsValid())
 	{
@@ -729,7 +765,10 @@ TOptional<int32> FFlockAnalyticsProvider::CurrentSessionNumber() const
 bool FFlockAnalyticsProvider::QueueOrSendOnce(FFlockSpooledAnalyticsEvent& Entry, const TOptional<int32>& SessionNumber,
 	const FFlockDeviceInfo* Device, bool bWaitForSignIn)
 {
-	FlockDefaultEvents::AddParameters(Entry.Event.Properties, Device != nullptr ? *Device : LaunchDevice, SessionNumber);
+	FFlockDeviceInfo Described = Device != nullptr ? *Device : LaunchDevice;
+	Described.Platform = Config.GetSessionPlatform(FlockDefaultEvents::PlatformName(Described.Platform));
+	Described.SystemLanguage = FlockDefaultEvents::LanguageTag(Described.SystemLanguage);
+	FlockDefaultEvents::AddParameters(Entry.Event.Properties, Described, SessionNumber);
 	if (QueueAsItIsOrSendOnce(Entry))
 	{
 		return true;
@@ -814,7 +853,15 @@ void FFlockAnalyticsProvider::HandleAuthenticated(const FString& PlayerId)
 	}
 	// Whether or not anything was attributed: nothing is delivered while nobody is signed in, so a previous player's
 	// events have been waiting for this too.
-	FlushAnalyticsEvents(nullptr);
+	const TWeakPtr<FFlockAnalyticsProvider> WeakSelf = AsShared();
+	FlushAnalyticsEvents([WeakSelf, TakenBefore = DeliveriesTaken](TFlockResult<FFlockAnalyticsAck> Result)
+	{
+		const TSharedPtr<FFlockAnalyticsProvider> Self = WeakSelf.Pin();
+		if (Self.IsValid() && Result.bSuccess && Self->DeliveriesTaken != TakenBefore)
+		{
+			Self->FlushWaitSeconds = 0.f;
+		}
+	});
 }
 
 FFlockExceptionCaptureCoverage FFlockAnalyticsProvider::ComputeCoverage(bool bCaptureEnabled, bool bLoggingCompiledIn,
@@ -1060,7 +1107,104 @@ FFlockSessionStartRequest FFlockAnalyticsProvider::MakeStartRequest(const FFlock
 	// The snapshot's own start time, so a session registered late — from the spool, days after the
 	// fact — is not backdated to the moment we got around to sending it.
 	Request.StartedAt = Snapshot.StartTimeUtc.IsEmpty() ? FDateTime::UtcNow().ToIso8601() : Snapshot.StartTimeUtc;
+	Request.SdkVersion = Snapshot.DeviceInfo.SdkVersion;
 	return Request;
+}
+
+FString FFlockAnalyticsProvider::MakeStartBody(const FFlockSessionSnapshot& Snapshot, bool bSayWhatWaits) const
+{
+	const TSharedPtr<FJsonObject> Body = FFlockJsonUtils::StructToWireObject(MakeStartRequest(Snapshot), /*bOmitEmptyStrings*/ true);
+	const TOptional<FFlockSessionPending> Pending = bSayWhatWaits ? WhatEarlierLaunchesLeft() : TOptional<FFlockSessionPending>();
+	if (Body.IsValid() && Pending.IsSet())
+	{
+		Body->SetObjectField(TEXT("pending"), FFlockJsonUtils::StructToWireObject(Pending.GetValue(), /*bOmitEmptyStrings*/ true));
+	}
+	FString Json;
+	if (Body.IsValid())
+	{
+		FJsonSerializer::Serialize(Body.ToSharedRef(), TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json));
+	}
+	return Json;
+}
+
+TOptional<FFlockSessionPending> FFlockAnalyticsProvider::WhatEarlierLaunchesLeft() const
+{
+	FFlockSessionPending Pending;
+	TOptional<FDateTime> Oldest;
+	const auto NoteTime = [&Pending, &Oldest](const FString& Made)
+	{
+		FDateTime Time;
+		if (FDateTime::ParseIso8601(*Made, Time) && (!Oldest.IsSet() || Time < Oldest.GetValue()))
+		{
+			Oldest = Time;
+			Pending.OldestAt = Made;
+		}
+	};
+	// Oldest first, so the first one's time is its queue's oldest.
+	const auto Count = [&NoteTime](const TSharedPtr<IFlockEventCache>& Queue, const TSet<FString>& Earlier, TFunctionRef<FString(const FString&)> TimeOf)
+	{
+		int32 Found = 0;
+		if (!Queue.IsValid() || Queue->PendingCount() == 0 || Earlier.Num() == 0)
+		{
+			return Found;
+		}
+		for (const FString& Handle : Queue->AllHandles())
+		{
+			if (!Earlier.Contains(Handle))
+			{
+				continue;
+			}
+			FString Payload;
+			if (Found++ == 0 && Queue->Read(Handle, Payload))
+			{
+				NoteTime(TimeOf(Payload));
+			}
+		}
+		return Found;
+	};
+	Pending.Events = Count(Deps.AnalyticsEventCache, EventsFromEarlierLaunches, [](const FString& Payload)
+	{
+		FFlockSpooledAnalyticsEvent Entry;
+		return FFlockAnalyticsJson::DeserializeSpooledAnalyticsEvent(Payload, Entry) ? Entry.Event.Timestamp : FString();
+	});
+	Pending.LogEvents = Count(Deps.LogEventCache, LogEventsFromEarlierLaunches, [](const FString& Payload)
+	{
+		FFlockLogEventRequest Entry;
+		return FFlockAnalyticsJson::DeserializeEvent(Payload, Entry) ? Entry.Timestamp : FString();
+	});
+	Pending.SessionEnds = Count(Deps.SessionEndCache, SessionEndsFromEarlierLaunches, [](const FString& Payload)
+	{
+		FFlockSessionSnapshot End;
+		return FFlockAnalyticsJson::DeserializeSnapshot(Payload, End) ? End.EndTimeUtc : FString();
+	});
+	return Pending.Events + Pending.LogEvents + Pending.SessionEnds > 0 ? TOptional<FFlockSessionPending>(Pending) : TOptional<FFlockSessionPending>();
+}
+
+bool FFlockAnalyticsProvider::RegistrationMustWait(const FString& LocalSessionId) const
+{
+	const FRegistrationWait* Wait = RegistrationWaits.Find(LocalSessionId);
+	return Wait != nullptr && NowSeconds() < Wait->OverAt;
+}
+
+void FFlockAnalyticsProvider::NoteRegistrationAnswer(const FString& LocalSessionId, const TFlockResult<FFlockSessionStartResponse>& Result)
+{
+	if (Result.bSuccess && !Result.Value.SessionId.IsEmpty())
+	{
+		RegistrationWaits.Remove(LocalSessionId);
+		return;
+	}
+	// The server makes a session each time it is asked, so one it may have made is not asked for again soon. A request that never
+	// reached it, or that it refused, made none.
+	const bool bMayHaveMadeOne = Result.bSuccess || (FFlockError::LeavesTheOutcomeUnknown(Result.Error)
+		&& (Result.Error.Type != EFlockErrorType::Connection || Result.Error.bConnectionDropped));
+	if (bMayHaveMadeOne)
+	{
+		// Heartbeats may be turned off, with an interval of 0.
+		const double Shortest = Config.HeartbeatIntervalSeconds > 0.f ? Config.HeartbeatIntervalSeconds : 30.0;
+		FRegistrationWait& Wait = RegistrationWaits.FindOrAdd(LocalSessionId);
+		Wait.Seconds = FMath::Min(FMath::Max(Wait.Seconds, Shortest) * 2.0, FMath::Max<double>(MaxFlushWaitSeconds, Shortest));
+		Wait.OverAt = NowSeconds() + Wait.Seconds;
+	}
 }
 
 void FFlockAnalyticsProvider::RegisterActiveSession(TFunction<void(TFlockResult<FString>)> OnComplete)
@@ -1088,9 +1232,7 @@ void FFlockAnalyticsProvider::RegisterActiveSession(TFunction<void(TFlockResult<
 	// Its end is not registered again while this is on its way: the answer may still give the end its id.
 	RegisteringSessionId = LocalId;
 
-	FString Body;
-	FFlockJsonUtils::StructToWireJson(MakeStartRequest(Deps.Session->TakeSnapshot()), Body,
-		/*bOmitEmptyStrings*/ true);
+	const FString Body = MakeStartBody(Deps.Session->TakeSnapshot(), /*bSayWhatWaits*/ true);
 
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const TSharedRef<FFlockAuthSession> SessionRef = AuthSessionRef;
@@ -1109,6 +1251,7 @@ void FFlockAnalyticsProvider::RegisterActiveSession(TFunction<void(TFlockResult<
 			{
 				return;
 			}
+			Self->NoteRegistrationAnswer(LocalId, Result);
 			// Not when consent was withdrawn meanwhile: another session's registration may be on its way by now.
 			if (Self->RegisteringSessionId == LocalId)
 			{
@@ -1153,6 +1296,11 @@ void FFlockAnalyticsProvider::RegisterActiveSession(TFunction<void(TFlockResult<
 				// Ends held back while this was on its way go now.
 				Self->FlushSessionEnds(nullptr);
 				Self->DeliverEndsTheQueueCouldNotSave();
+				// And the session that began meanwhile, whose own start was not sent beside this one. Never this session's again at once.
+				if (Self->Deps.Session.IsValid() && Self->Deps.Session->GetSessionId() != LocalId)
+				{
+					Self->TryHealRegistration();
+				}
 			}
 
 			if (OnComplete)
@@ -1170,7 +1318,7 @@ void FFlockAnalyticsProvider::RegisterActiveSession(TFunction<void(TFlockResult<
 				}
 			}
 		},
-		TEXT("Start session"));
+		TEXT("Start session"), /*bIdempotent*/ false);
 }
 
 TFunction<bool(const FFlockError&)> FFlockAnalyticsProvider::SignedOutFailurePredicate() const
@@ -1185,7 +1333,7 @@ TFunction<bool(const FFlockError&)> FFlockAnalyticsProvider::SignedOutFailurePre
 void FFlockAnalyticsProvider::TryHealRegistration()
 {
 	if (!Deps.Session.IsValid() || !Deps.Session->IsActive()
-		|| !Deps.Session->GetServerSessionId().IsEmpty() || bRegistrationInFlight)
+		|| !Deps.Session->GetServerSessionId().IsEmpty() || bRegistrationInFlight || RegistrationMustWait(Deps.Session->GetSessionId()))
 	{
 		return;
 	}
@@ -1305,7 +1453,8 @@ void FFlockAnalyticsProvider::EndSessionFor(EFlockSessionEndReason Reason, const
 	}
 
 	// Not queued, so it is sent now when someone is signed in; otherwise it waits in EndsTheQueueCouldNotSave for the next sign-in.
-	if (!AuthSessionRef->IsAuthenticated())
+	// It waits there too while its session's start is on its way, or may have been made with no answer.
+	if (!AuthSessionRef->IsAuthenticated() || WaitsForItsSessionsStart(Snapshot))
 	{
 		if (OnComplete)
 		{
@@ -1316,13 +1465,27 @@ void FFlockAnalyticsProvider::EndSessionFor(EFlockSessionEndReason Reason, const
 	SendEndTheQueueCouldNotSave(Snapshot, MoveTemp(OnComplete));
 }
 
+bool FFlockAnalyticsProvider::WaitsForItsSessionsStart(const FFlockSessionSnapshot& End) const
+{
+	if (!End.ServerSessionId.IsEmpty())
+	{
+		return false;
+	}
+	if (End.SessionId.Equals(RegisteringSessionId, ESearchCase::CaseSensitive))
+	{
+		return true;
+	}
+	// With no queue to keep it for the next launch, one session too many is better than an end that is lost.
+	const bool bLostIfItWaits = bGameIsEnding && !(Config.bCacheFailedEvents && Deps.SessionEndCache.IsValid());
+	return !bLostIfItWaits && RegistrationMustWait(End.SessionId);
+}
+
 void FFlockAnalyticsProvider::DeliverEndsTheQueueCouldNotSave()
 {
 	const TArray<FFlockSessionSnapshot> Ends = EndsTheQueueCouldNotSave;
 	for (const FFlockSessionSnapshot& End : Ends)
 	{
-		if (EndsBeingSent.Contains(End.SessionId)
-			|| (End.ServerSessionId.IsEmpty() && End.SessionId.Equals(RegisteringSessionId, ESearchCase::CaseSensitive)))
+		if (EndsBeingSent.Contains(End.SessionId))
 		{
 			continue;
 		}
@@ -1333,8 +1496,8 @@ void FFlockAnalyticsProvider::DeliverEndsTheQueueCouldNotSave()
 			ForgetEndTheQueueCouldNotSave(End.SessionId);
 			continue;
 		}
-		// Nobody to send it for yet: it waits for the next sign-in or session start.
-		if (AuthSessionRef->IsAuthenticated())
+		// Nobody to send it for yet: it waits for the next sign-in or session start. One whose session's start waits goes with a later flush.
+		if (AuthSessionRef->IsAuthenticated() && !WaitsForItsSessionsStart(End))
 		{
 			SendEndTheQueueCouldNotSave(End, nullptr);
 		}
@@ -1412,16 +1575,17 @@ void FFlockAnalyticsProvider::GiveServerIdToEnd(const FString& SessionId, const 
 bool FFlockAnalyticsProvider::IsFinalEndFailure(const FFlockError& Error)
 {
 	// "The retry handler gave up" is the same question, so it is asked in one place rather than restated here — a permanence
-	// table that exists twice drifts the moment an error type is added. Four carve-outs, all meaning "we learned nothing, so
+	// table that exists twice drifts the moment an error type is added. Five carve-outs, all meaning "we learned nothing, so
 	// keep the record": Auth is a wait for the next sign-in, Cancelled never reached the server at all, a 2xx that could
-	// not be read was not the server's answer (a captive portal's page), and a game version of another game than
-	// the API key's is refused before the server reads the end.
+	// not be read was not the server's answer (a captive portal's page), a game version of another game than
+	// the API key's is refused before the server reads the end, and a wrong address has no route that could.
 	const bool bUnreadableSuccess = Error.Type == EFlockErrorType::Serialization
 		&& Error.StatusCode >= 200 && Error.StatusCode < 300;
 	return Error.Type != EFlockErrorType::Auth
 		&& Error.Type != EFlockErrorType::Cancelled
 		&& !bUnreadableSuccess
 		&& Error.ErrorCode != EFlockErrorCode::GameVersionGameVersionNotFound
+		&& !Error.IsAboutTheAddress()
 		&& !FFlockRetryHandler::ShouldRetry(Error, /*bIdempotent*/ true);
 }
 
@@ -1442,8 +1606,7 @@ void FFlockAnalyticsProvider::SendEndWithoutSpool(const FFlockSessionSnapshot& S
 		return;
 	}
 
-	FString Body;
-	FFlockJsonUtils::StructToWireJson(MakeStartRequest(Snapshot), Body, /*bOmitEmptyStrings*/ true);
+	const FString Body = MakeStartBody(Snapshot, /*bSayWhatWaits*/ false);
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const TSharedRef<FFlockAuthSession> SessionRef = AuthSessionRef;
 	const FString Url = AnalyticsUrl(FlockEndpoints::AnalyticsSessions);
@@ -1460,6 +1623,7 @@ void FFlockAnalyticsProvider::SendEndWithoutSpool(const FFlockSessionSnapshot& S
 			{
 				return;
 			}
+			Self->NoteRegistrationAnswer(Snapshot.SessionId, Result);
 			if (!Result.bSuccess || Result.Value.SessionId.IsEmpty())
 			{
 				if (OnComplete)
@@ -1485,7 +1649,7 @@ void FFlockAnalyticsProvider::SendEndWithoutSpool(const FFlockSessionSnapshot& S
 			Registered.ServerSessionId = Result.Value.SessionId;
 			Self->PatchSessionEnd(Registered.ServerSessionId, Registered, OnComplete);
 		},
-		TEXT("Register an ended session"), /*bIdempotent*/ true);
+		TEXT("Register an ended session"), /*bIdempotent*/ false);
 }
 
 void FFlockAnalyticsProvider::DiscardSession()
@@ -1521,9 +1685,6 @@ bool FFlockAnalyticsProvider::RecoverOrphanedSession(const FString& SessionState
 	}
 
 	const FFlockSession EndedLaunchSession(Config, SessionStatePath);
-	// Session numbers carry on from the launches before this one.
-	Deps.Session->ContinueSessionNumbersFrom(EndedLaunchSession.GetSessionNumber());
-
 	FFlockSessionSnapshot Orphan;
 	bool bEndEventRecorded = false;
 	if (!EndedLaunchSession.RecoverOrphanedSession(Orphan, &bEndEventRecorded))
@@ -1605,6 +1766,38 @@ bool FFlockAnalyticsProvider::RecordDefaultEvent(const FString& EventName, const
 	}
 	FFlockSpooledAnalyticsEvent Entry = MakeEventEntry(EventName, EventCategory, Properties);
 	return QueueOrSendOnce(Entry, CurrentSessionNumber());
+}
+
+void FFlockAnalyticsProvider::SettleWhetherThisGameRanBefore()
+{
+	if (!Config.bSendDefaultEvents || Deps.DefaultEventsRecordPath.IsEmpty())
+	{
+		return;
+	}
+	FlockDefaultEvents::FLaunchRecord Record = FlockDefaultEvents::FLaunchRecord::Load(Deps.DefaultEventsRecordPath);
+	// A version remembered with no first_launch is a new install's too, waiting since an earlier build.
+	if (Record.bFirstLaunchRecorded || Record.bFirstLaunchOwed || !Record.LastAppVersion.IsEmpty())
+	{
+		return;
+	}
+	// The device id and the consent decision are shared by every game of this project, so once another game kept a record or a
+	// folder here they may be that game's.
+	TArray<FString> Records;
+	IFileManager::Get().FindFiles(Records, *FPaths::Combine(FPaths::GetPath(Deps.DefaultEventsRecordPath), TEXT("default_events*.json")), /*Files*/ true, /*Directories*/ false);
+	Records.Remove(FPaths::GetCleanFilename(Deps.DefaultEventsRecordPath));
+	TArray<FString> Games;
+	if (Deps.Launches.IsValid() && !Deps.Launches->GetFolder().IsEmpty())
+	{
+		// <games>/<game key>/launches/<launch>
+		const FString ThisGame = FPaths::GetPath(FPaths::GetPath(Deps.Launches->GetFolder()));
+		IFileManager::Get().FindFiles(Games, *FPaths::Combine(FPaths::GetPath(ThisGame), TEXT("*")), /*Files*/ false, /*Directories*/ true);
+		Games.Remove(FPaths::GetCleanFilename(ThisGame));
+	}
+	const bool bAnotherGameRanHere = Records.Num() > 0 || Games.Num() > 0;
+	const bool bRanBefore = (!bAnotherGameRanHere && (Deps.bDeviceIdWasKept || (Deps.ConsentStore.IsValid() && Deps.ConsentStore->HasDecision())))
+		|| (Deps.Session.IsValid() && Deps.Session->GetSessionNumber() > 0);
+	(bRanBefore ? Record.bFirstLaunchRecorded : Record.bFirstLaunchOwed) = true;
+	Record.Save(Deps.DefaultEventsRecordPath);
 }
 
 void FFlockAnalyticsProvider::RecordLaunchEvents()
@@ -1830,9 +2023,10 @@ void FFlockAnalyticsProvider::SendSpooledEnd(const FString& Handle, const FFlock
 	const TSharedRef<FFlockAuthSession> SessionRef = AuthSessionRef;
 	const TWeakPtr<FFlockAnalyticsProvider> WeakSelf = AsShared();
 
-	if (Snapshot.ServerSessionId.IsEmpty() && Snapshot.SessionId.Equals(RegisteringSessionId, ESearchCase::CaseSensitive))
+	if (WaitsForItsSessionsStart(Snapshot))
 	{
-		// Its registration is on its way: the answer gives this end its id and starts the queue again.
+		// Its registration is on its way: the answer gives this end its id and starts the queue again. Or one the server may have
+		// made got no answer: the next flush after the wait registers it.
 		bEndFlushInFlight = false;
 		if (OnComplete)
 		{
@@ -1845,8 +2039,7 @@ void FFlockAnalyticsProvider::SendSpooledEnd(const FString& Handle, const FFlock
 		// Never registered — signed out or offline when it started, or recovered from a run that died
 		// before the POST landed. The route accepts a historical started_at, so it can be registered
 		// now and closed in the same pass.
-		FString Body;
-		FFlockJsonUtils::StructToWireJson(MakeStartRequest(Snapshot), Body, /*bOmitEmptyStrings*/ true);
+		const FString Body = MakeStartBody(Snapshot, /*bSayWhatWaits*/ false);
 		const FString Url = AnalyticsUrl(FlockEndpoints::AnalyticsSessions);
 
 		Execute<FFlockSessionStartResponse>(
@@ -1861,6 +2054,7 @@ void FFlockAnalyticsProvider::SendSpooledEnd(const FString& Handle, const FFlock
 				{
 					return;
 				}
+				Self->NoteRegistrationAnswer(Snapshot.SessionId, Result);
 				// A 2xx carrying no id is not a registration. It has to be treated as a failure rather
 				// than retried in place: the empty id is what sent this record down the register
 				// branch, so re-entering it would recurse until the stack gives out. Classified
@@ -1889,7 +2083,7 @@ void FFlockAnalyticsProvider::SendSpooledEnd(const FString& Handle, const FFlock
 				}
 				Self->SendSpooledEnd(Handle, Registered, Delivered, OnComplete);
 			},
-			TEXT("Register spooled session"), /*bIdempotent*/ true, /*MaxRetriesOverride*/ -1,
+			TEXT("Register spooled session"), /*bIdempotent*/ false, /*MaxRetriesOverride*/ -1,
 			/*bAllowAuthRetry*/ true, SignedOutFailurePredicate());
 		return;
 	}
@@ -1909,6 +2103,7 @@ void FFlockAnalyticsProvider::SendSpooledEnd(const FString& Handle, const FFlock
 				return;
 			}
 
+			++Self->DeliveriesTaken;
 			Delivered->Add(SessionId);
 			Self->Deps.SessionEndCache->Remove(Handle);
 			Self->SendNextEnd(Delivered, OnComplete);
@@ -1941,8 +2136,10 @@ void FFlockAnalyticsProvider::HandleEndFailure(const FString& Handle, const FStr
 
 void FFlockAnalyticsProvider::Flush(TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete)
 {
+	// An end with no queue that waited for its session's start, or could not be delivered: nothing else tries it again.
+	DeliverEndsTheQueueCouldNotSave();
 	const TWeakPtr<FFlockAnalyticsProvider> WeakSelf = AsShared();
-	FlushSessionEnds([WeakSelf, OnComplete](TFlockResult<FFlockAnalyticsAck> EndResult)
+	FlushSessionEnds([WeakSelf, TakenBefore = DeliveriesTaken, OnComplete](TFlockResult<FFlockAnalyticsAck> EndResult)
 	{
 		const TSharedPtr<FFlockAnalyticsProvider> Self = WeakSelf.Pin();
 		if (!Self.IsValid())
@@ -1952,7 +2149,7 @@ void FFlockAnalyticsProvider::Flush(TFunction<void(TFlockResult<FFlockAnalyticsA
 		// The log spool is drained whatever the ends did — one failing queue must not hold the other
 		// hostage. The reported outcome is the first failure, so a caller is never told "delivered"
 		// when something was left behind.
-		Self->FlushLogEvents([WeakSelf, EndResult, OnComplete](TFlockResult<FFlockAnalyticsAck> LogResult)
+		Self->FlushLogEvents([WeakSelf, TakenBefore, EndResult, OnComplete](TFlockResult<FFlockAnalyticsAck> LogResult)
 		{
 			const TSharedPtr<FFlockAnalyticsProvider> Inner = WeakSelf.Pin();
 			if (!Inner.IsValid())
@@ -1960,8 +2157,14 @@ void FFlockAnalyticsProvider::Flush(TFunction<void(TFlockResult<FFlockAnalyticsA
 				return;
 			}
 			// Gameplay events last, on their own flag: no queue's failure holds another hostage.
-			Inner->FlushAnalyticsEvents([EndResult, LogResult, OnComplete](TFlockResult<FFlockAnalyticsAck> EventResult)
+			Inner->FlushAnalyticsEvents([WeakSelf, TakenBefore, EndResult, LogResult, OnComplete](TFlockResult<FFlockAnalyticsAck> EventResult)
 			{
+				// The server takes entries again, whoever asked for this flush, so the periodic one goes back to its interval.
+				const TSharedPtr<FFlockAnalyticsProvider> Last = WeakSelf.Pin();
+				if (Last.IsValid() && EndResult.bSuccess && LogResult.bSuccess && EventResult.bSuccess && Last->DeliveriesTaken != TakenBefore)
+				{
+					Last->FlushWaitSeconds = 0.f;
+				}
 				if (OnComplete)
 				{
 					OnComplete(!EndResult.bSuccess ? EndResult : (!LogResult.bSuccess ? LogResult : EventResult));
@@ -2063,6 +2266,7 @@ void FFlockAnalyticsProvider::SendNextBatch(const TSharedRef<FDeliveryPass>& Pas
 				{
 					Self->Deps.LogEventCache->Remove(Handle);
 				}
+				++Self->DeliveriesTaken;
 				Pass->NoteEntryDone();
 				Self->SendNextBatch(Pass, OnComplete);
 				return;
@@ -2201,6 +2405,11 @@ void FFlockAnalyticsProvider::SendNextEventBatch(const TSharedRef<FDeliveryPass>
 			continue;
 		}
 
+		if (!Entry.Event.SessionId.IsEmpty() && RefusedSessionIds.Contains(Entry.Event.SessionId))
+		{
+			Entry.Event.SessionId.Reset();
+			Deps.AnalyticsEventCache->Replace(ScanHandles[Index], FFlockAnalyticsJson::SerializeSpooledAnalyticsEvent(Entry));
+		}
 		// Recorded before its session registered: attach the id the server knows that session by now.
 		if (Entry.Event.SessionId.IsEmpty() && !Entry.LocalSessionId.IsEmpty() && Deps.Session.IsValid()
 			&& Entry.LocalSessionId == Deps.Session->GetSessionId() && !Deps.Session->GetServerSessionId().IsEmpty()
@@ -2257,7 +2466,7 @@ void FFlockAnalyticsProvider::SendNextEventBatch(const TSharedRef<FDeliveryPass>
 				{
 					Self->Deps.AnalyticsEventCache->Remove(Handle);
 				}
-				Pass->bRetriedWithoutSession = false;
+				++Self->DeliveriesTaken;
 				Pass->NoteEntryDone();
 				Self->SendNextEventBatch(Pass, OnComplete);
 				return;
@@ -2271,28 +2480,21 @@ void FFlockAnalyticsProvider::HandleEventBatchFailure(const TSharedRef<FDelivery
 	const TArray<FFlockSpooledAnalyticsEvent>& Entries, const FString& BatchPlayer, const FFlockError& Error,
 	TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete)
 {
-	// 409 is a session id the server does not know. The events themselves are fine, so they go out once more
-	// without session ids before anything is dropped.
-	bool bCarriesSessionIds = false;
+	// 409 can be a session id the server does not know. The events themselves are fine, so when they name one session between them
+	// they go out once more without it before anything is dropped. A batch of several is split below, so only the events of the
+	// session that was refused lose it.
+	TSet<FString> SessionIds;
 	for (const FFlockSpooledAnalyticsEvent& Entry : Entries)
 	{
-		bCarriesSessionIds |= !Entry.Event.SessionId.IsEmpty();
-	}
-	if (Error.StatusCode == 409 && bCarriesSessionIds && !Pass->bRetriedWithoutSession)
-	{
-		for (int32 Index = 0; Index < Handles.Num(); ++Index)
+		if (!Entry.Event.SessionId.IsEmpty())
 		{
-			FFlockSpooledAnalyticsEvent Stripped = Entries[Index];
-			if (!Stripped.Event.SessionId.IsEmpty())
-			{
-				// Remembered, so neither this resend nor any event recorded later attaches it again: each would cost a
-				// refusal and a resend.
-				RefusedSessionIds.Add(Stripped.Event.SessionId);
-			}
-			Stripped.Event.SessionId.Reset();
-			Deps.AnalyticsEventCache->Replace(Handles[Index], FFlockAnalyticsJson::SerializeSpooledAnalyticsEvent(Stripped));
+			SessionIds.Add(Entry.Event.SessionId);
 		}
-		Pass->bRetriedWithoutSession = true;
+	}
+	if (Error.StatusCode == 409 && SessionIds.Num() == 1)
+	{
+		// Remembered, so no event carries it again: the next batch leaves it out, and so does every event recorded later.
+		RefusedSessionIds.Append(SessionIds);
 		SendNextEventBatch(Pass, MoveTemp(OnComplete));
 		return;
 	}
@@ -2315,7 +2517,6 @@ void FFlockAnalyticsProvider::HandleEventBatchFailure(const TSharedRef<FDelivery
 			}
 			Pass->NoteEntryRefused(Error);
 		}
-		Pass->bRetriedWithoutSession = false;
 		SendNextEventBatch(Pass, MoveTemp(OnComplete));
 		return;
 	case EFlockFailedSendAction::RetryCountingAttempt:
@@ -2464,6 +2665,11 @@ void FFlockAnalyticsProvider::HandleTick(float DeltaSeconds)
 		if (FlushAccumulator >= FMath::Max(Config.EventBufferFlushIntervalSeconds, FlushWaitSeconds))
 		{
 			FlushAccumulator = 0.f;
+			// With heartbeats off, nothing else registers a session whose start failed.
+			if (Config.HeartbeatIntervalSeconds <= 0.f)
+			{
+				TryHealRegistration();
+			}
 			const TWeakPtr<FFlockAnalyticsProvider> WeakSelf = AsShared();
 			Flush([WeakSelf](TFlockResult<FFlockAnalyticsAck> Result)
 			{
@@ -2480,9 +2686,14 @@ void FFlockAnalyticsProvider::UpdateFlushWait(const TFlockResult<FFlockAnalytics
 {
 	const bool bStillQueued = GetPendingEventCount() > 0 || GetPendingAnalyticsEventCount() > 0
 		|| (Deps.SessionEndCache.IsValid() && Deps.SessionEndCache->PendingCount() > 0);
-	if (Result.bSuccess || !bStillQueued)
+	if (!bStillQueued)
 	{
 		FlushWaitSeconds = 0.f;
+		return;
+	}
+	// One that delivered has ended the wait itself; one that sent nothing (signed out, another on its way) learned nothing.
+	if (Result.bSuccess)
+	{
 		return;
 	}
 	// An unanswered failure spends no attempt, so there is nothing to stretch the wait for.
@@ -2496,9 +2707,9 @@ void FFlockAnalyticsProvider::UpdateFlushWait(const TFlockResult<FFlockAnalytics
 
 bool FFlockAnalyticsProvider::IsRefusalOfContent(const FFlockError& Error)
 {
-	// Malformed, too large, or a field the server will not take: each can come from one entry in the batch. A refusal
+	// Malformed, too large, a field the server will not take, or a conflict with what it holds: each can come from one entry in the batch. A refusal
 	// about who is asking or what is addressed cannot, and taking the batch apart for one would only repeat it.
-	return Error.StatusCode == 400 || Error.StatusCode == 413 || Error.StatusCode == 422;
+	return Error.StatusCode == 400 || Error.StatusCode == 409 || Error.StatusCode == 413 || Error.StatusCode == 422;
 }
 
 void FFlockAnalyticsProvider::TrackEventAsPlayerForTesting(const FString& PlayerId, const FString& EventName)
@@ -2566,6 +2777,7 @@ void FFlockAnalyticsProvider::HandleBackgroundChanged(bool bBackgrounded)
 
 void FFlockAnalyticsProvider::HandleQuit()
 {
+	bGameIsEnding = true;
 	// Same as Shutdown: faults and repeat counts with no later tick to spool them.
 	DrainLogSink();
 	QueueRepeatReports(RepeatedExceptions.CollectAll());

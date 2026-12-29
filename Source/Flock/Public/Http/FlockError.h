@@ -104,6 +104,9 @@ struct FLOCK_API FFlockError
 	UPROPERTY(BlueprintReadOnly, Category = "Flock")
 	bool bOutcomeUnknown = false;
 
+	/** C++ only, with Type Connection: the connection was made and then lost, so the server may have handled the request. */
+	bool bConnectionDropped = false;
+
 	/**
 	 * On an error of type Store, why the store did not take the payment: one of FlockStoreFailureReasons (Cancelled when the
 	 * player closed the store's dialog). Empty on every other error.
@@ -153,6 +156,12 @@ struct FLOCK_API FFlockError
 	 */
 	bool IsAboutTheGamesKeyOrVersion() const;
 
+	/**
+	 * True when no route answered: a 405, or a 404 that carries no code or the server's bare "Not Found". A wrong API URL, a proxy
+	 * or a server without the route, so it says nothing about what was sent.
+	 */
+	bool IsAboutTheAddress() const;
+
 	/** Permanent 4xx is an authoritative server answer; 408/429 are 4xx but transient by spec. */
 	static bool IsPermanentStatus(int32 InStatusCode);
 
@@ -177,8 +186,7 @@ struct FLOCK_API FFlockError
 	 *    or WAF, not this backend refusing the write.
 	 *  - **A refusal about the API key or the Game Version is not permanent** (IsAboutTheGamesKeyOrVersion). The server
 	 *    refuses it before it reads the write, which goes through once the build has the right ones.
-	 *  - **A 404 with no code is not permanent.** Every refusal of Flock's carries a code, so something else answered: a
-	 *    proxy, or a wrong API URL.
+	 *  - **An answer no route gave is not permanent** (IsAboutTheAddress): a proxy, or a wrong API URL.
 	 *  - **Everything else is decided by status**, where a permanent 4xx really is the server's answer.
 	 */
 	static bool IsPermanentFailure(const FFlockError& Error);
@@ -191,7 +199,7 @@ enum class EFlockFailedSendAction : uint8
 	Discard,
 	/** The server answered without accepting or refusing it: it stays, and spends one attempt of its budget. */
 	RetryCountingAttempt,
-	/** Nothing answered (offline, a timeout, a cancellation), or the API key or game version was refused: it stays, and nothing about the write was learned. */
+	/** Nothing answered (offline, a timeout, a cancellation), no route did, or the API key or game version was refused: it stays, and nothing about the write was learned. */
 	RetryWithoutCountingAttempt,
 };
 
@@ -206,5 +214,5 @@ inline EFlockFailedSendAction DecideFailedSendAction(const FFlockError& Error)
 	{
 		return EFlockFailedSendAction::Discard;
 	}
-	return Error.StatusCode != 0 && !Error.IsAboutTheGamesKeyOrVersion() ? EFlockFailedSendAction::RetryCountingAttempt : EFlockFailedSendAction::RetryWithoutCountingAttempt;
+	return Error.StatusCode != 0 && !Error.IsAboutTheGamesKeyOrVersion() && !Error.IsAboutTheAddress() ? EFlockFailedSendAction::RetryCountingAttempt : EFlockFailedSendAction::RetryWithoutCountingAttempt;
 }

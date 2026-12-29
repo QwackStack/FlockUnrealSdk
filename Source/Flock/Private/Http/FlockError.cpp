@@ -101,6 +101,13 @@ bool FFlockError::IsAboutTheGamesKeyOrVersion() const
 	return Code.StartsWith(TEXT("game."), ESearchCase::CaseSensitive) || Code.StartsWith(TEXT("game_version."), ESearchCase::CaseSensitive);
 }
 
+bool FFlockError::IsAboutTheAddress() const
+{
+	// The server gives request.not_found to its own "X not found" answers too; only the bare words are the router's.
+	return StatusCode == 405 || (StatusCode == 404 && (Code.IsEmpty()
+		|| (ErrorCode == EFlockErrorCode::RequestNotFound && ServerMessage.Equals(TEXT("Not Found"), ESearchCase::CaseSensitive))));
+}
+
 bool FFlockError::IsPermanentStatus(int32 InStatusCode)
 {
 	if (InStatusCode == 408 || InStatusCode == 429)
@@ -143,8 +150,8 @@ bool FFlockError::IsPermanentFailure(const FFlockError& Error)
 		return false;
 	}
 
-	// Refused before the server reads what was sent, so it says nothing about that.
-	if (Error.IsAboutTheGamesKeyOrVersion())
+	// Refused before the server reads what was sent, or answered by no route, so it says nothing about that.
+	if (Error.IsAboutTheGamesKeyOrVersion() || Error.IsAboutTheAddress())
 	{
 		return false;
 	}
@@ -157,6 +164,5 @@ bool FFlockError::IsPermanentFailure(const FFlockError& Error)
 		return Error.StatusCode == 403 && !Error.Code.IsEmpty();
 	}
 
-	// Every refusal of Flock's carries a code, so a 404 without one came from something else: a proxy, or a wrong address.
-	return IsPermanentStatus(Error.StatusCode) && !(Error.StatusCode == 404 && Error.Code.IsEmpty());
+	return IsPermanentStatus(Error.StatusCode);
 }
