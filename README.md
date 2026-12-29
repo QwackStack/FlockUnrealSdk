@@ -703,7 +703,7 @@ detail and the fixes):
 | 1.57.0 | **The session timer started by the game**: Start Session Timer Automatically, on by default, and `StartSessionTimer` (Blueprint: **Protokite Start Session Timer**) for a game that counts Session Length from a moment of its own |
 | 1.58.0 | **Matching by region and skill**: `FindMatch` sends the region, skill and pings a queue matches players on, with a party member's own values. **A wrong API key no longer signs players out**: a refusal about the API key sends no token refresh and keeps the saved sign-in |
 | 1.58.1 | **Saves and events waiting on the device survive a build with another game's version**, and are sent once the version is right. |
-| 1.58.2 | **An analytics request waiting to be sent again stops** when the player withdraws consent or their local analytics data is erased. |
+| 1.58.2 | **An older save no longer overwrites a newer one**: a player's saves go out one at a time. **An analytics request waiting to be sent again stops** when the player withdraws consent or their local analytics data is erased. |
 
 Deliberate omissions and known gaps:
 
