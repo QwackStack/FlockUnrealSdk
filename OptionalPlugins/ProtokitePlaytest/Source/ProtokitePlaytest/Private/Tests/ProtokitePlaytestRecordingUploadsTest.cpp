@@ -220,7 +220,7 @@ bool FProtokitePlaytestUploadUsesTheSessionsVersionTest::RunTest(const FString& 
 	LaunchHeaders.Add(TEXT("X-Game-Version-ID"), ThisLaunchVersionId);
 
 	const TMap<FString, FString> ForUpload =
-		FProtokitePlaytestRecordingUploads::MakeUploadHeaders(LaunchHeaders, SessionVersionId);
+		FProtokiteClient::HeadersNamingTheVersion(LaunchHeaders, SessionVersionId);
 
 	const FString* Version = ForUpload.Find(TEXT("X-Game-Version-ID"));
 	const FString* Key = ForUpload.Find(TEXT("X-Flock-API-Key"));
@@ -230,13 +230,10 @@ bool FProtokitePlaytestUploadUsesTheSessionsVersionTest::RunTest(const FString& 
 		TestEqual(TEXT("This launch's key, because a saved session never holds one"), *Key, FString(TEXT("this-launch-key")));
 	}
 
-	// A session saved before the version was recorded leaves this launch's in place rather than sending none.
-	const TMap<FString, FString> WithoutSaved = FProtokitePlaytestRecordingUploads::MakeUploadHeaders(LaunchHeaders, FString());
-	const FString* Fallback = WithoutSaved.Find(TEXT("X-Game-Version-ID"));
-	if (TestTrue(TEXT("It still sends a version"), Fallback != nullptr))
-	{
-		TestEqual(TEXT("This launch's"), *Fallback, ThisLaunchVersionId);
-	}
+	// A session that ran with no version is asked for with none: this launch's may be the game's own, which is no playtest's.
+	const TMap<FString, FString> WithoutSaved = FProtokiteClient::HeadersNamingTheVersion(LaunchHeaders, FString());
+	TestFalse(TEXT("No version is sent for it"), WithoutSaved.Contains(TEXT("X-Game-Version-ID")));
+	TestTrue(TEXT("The key still is"), WithoutSaved.Contains(TEXT("X-Flock-API-Key")));
 	return true;
 }
 

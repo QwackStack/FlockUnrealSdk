@@ -18,6 +18,10 @@ EProtokitePlaytestStatus DecidePlaytestStatus(const FProtokitePlaytestStatusInpu
 	{
 		return EProtokitePlaytestStatus::ProtokiteApiUrlUnusable;
 	}
+	if (Inputs.bPlaytestIdNotResolved)
+	{
+		return EProtokitePlaytestStatus::PlaytestIdNotResolved;
+	}
 	if (Inputs.bPlaytestNoLongerCollecting)
 	{
 		return EProtokitePlaytestStatus::PlaytestNoLongerCollecting;
@@ -61,7 +65,7 @@ EProtokitePlaytestConfigState DecidePlaytestConfigState(const TFlockResult<FProt
 		// The server only omits the version when the playtest has none, and then there is nothing to compare.
 		// Compared letter for letter, the way the server matches the id it is sent.
 		const FString& AnsweredGameVersionId = Result.Value.FlockGameVersionId;
-		return !AnsweredGameVersionId.IsEmpty() && !AnsweredGameVersionId.Equals(SentGameVersionId, ESearchCase::CaseSensitive)
+		return !SentGameVersionId.IsEmpty() && !AnsweredGameVersionId.IsEmpty() && !AnsweredGameVersionId.Equals(SentGameVersionId, ESearchCase::CaseSensitive)
 			? EProtokitePlaytestConfigState::ForAnotherVersion
 			: EProtokitePlaytestConfigState::Loaded;
 	}
@@ -123,7 +127,7 @@ FString DescribePlaytestStatus(EProtokitePlaytestStatus Status)
 	case EProtokitePlaytestStatus::FetchingPlaytestConfig:
 		return TEXT("Playtesting is set up and fetching this build's playtest from Protokite.");
 	case EProtokitePlaytestStatus::PlaytestNotLinked:
-		return TEXT("No Protokite playtest is linked to this build's Game Version ID, so playtesting stays off. Point Game Version in Project Settings > Plugins > Flock SDK Settings at the playtest's version (Protokite names it pt-<test id>) and resolve it.");
+		return TEXT("Protokite has no playtest for this build, so playtesting stays off. Paste the ID from the playtest's page in Protokite into Playtest ID in Project Settings > Plugins > Protokite Playtest Settings, or leave it empty, with an ordinary Game Version, to join the game's newest playtest once there is one.");
 	case EProtokitePlaytestStatus::ProtokiteRefusedApiKey:
 		return TEXT("Protokite refused the Flock API key, so playtesting stays off. Check API Key in Project Settings > Plugins > Flock SDK Settings.");
 	case EProtokitePlaytestStatus::PlaytestConfigUnavailable:
@@ -131,7 +135,7 @@ FString DescribePlaytestStatus(EProtokitePlaytestStatus Status)
 	case EProtokitePlaytestStatus::PlaytestConfigForAnotherVersion:
 		return TEXT("Protokite answered with the playtest of a different Game Version ID than this build sent, so playtesting stays off. A proxy that drops the X-Game-Version-ID header causes this.");
 	case EProtokitePlaytestStatus::PlaytestNoLongerCollecting:
-		return TEXT("This playtest has closed and takes no more sessions (Protokite answered HTTP 400), so playtesting is off until the game is launched again. Reopen the playtest in Protokite, or point Game Version at a playtest that is still running.");
+		return TEXT("This playtest has closed and takes no more sessions (Protokite answered HTTP 400), so playtesting is off until the game is launched again. Reopen the playtest in Protokite, or set Playtest ID in Project Settings > Plugins > Protokite Playtest Settings to a playtest that is still running.");
 	case EProtokitePlaytestStatus::WaitingForPlayerConsent:
 		return TEXT("This build's playtest is loaded, and nothing is collected until the player says what it may collect. The question is put to them once the game has a viewport; a game can ask it itself with Protokite Ask For Playtest Consent, or answer it with Protokite Set Playtest Consent. Turn off Ask The Player For Playtest Consent in Project Settings > Plugins > Protokite Playtest Settings to collect without asking.");
 	case EProtokitePlaytestStatus::PlayerRefusedPlaytest:
@@ -140,6 +144,8 @@ FString DescribePlaytestStatus(EProtokitePlaytestStatus Status)
 		return TEXT("Playtesting is ready: this build's playtest is loaded.");
 	case EProtokitePlaytestStatus::Stopped:
 		return TEXT("Playtesting has stopped because its game instance shut down.");
+	case EProtokitePlaytestStatus::PlaytestIdNotResolved:
+		return TEXT("Playtest ID has not been resolved to a playtest, so no playtest is asked for and playtesting stays off. Open the project in the editor while Flock can be reached: the editor resolves Playtest ID when it changes and as Play starts, and says what Flock found. It is in Project Settings > Plugins > Protokite Playtest Settings.");
 	}
 	return FString();
 }

@@ -645,7 +645,7 @@ struct FLOCK_API FFlockCallOriginScope
 
 /**
  * Marks the calls dispatched while it is open as asking for a refusal with this server code (FFlockExpectedAnswer), then
- * restores the previous one. Only the store setup check opens one, around its made-up receipt.
+ * restores the previous one. The store setup check opens one around its made-up receipt, and the playtest plugin around its lookup by name.
  */
 struct FLOCK_API FFlockExpectedAnswerScope
 {

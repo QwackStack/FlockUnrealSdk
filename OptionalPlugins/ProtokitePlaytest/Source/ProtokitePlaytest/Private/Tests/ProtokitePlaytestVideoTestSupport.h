@@ -279,6 +279,7 @@ namespace ProtokitePlaytestVideoTesting
 		{
 			const FString Name = FPaths::GetCleanFilename(Path);
 			return !Name.Equals(FProtokitePlaytestRecordingsFolder::LockFileName, ESearchCase::IgnoreCase)
+				&& !Name.Equals(FProtokitePlaytestRecordingsFolder::MakingRoomLockFileName, ESearchCase::IgnoreCase)
 				&& !Name.Equals(FProtokitePlaytestRecordingsFolder::SessionFileName, ESearchCase::IgnoreCase)
 				&& !Name.Equals(FProtokitePlaytestRecordingsFolder::ReservedBytesFileName, ESearchCase::IgnoreCase);
 		});

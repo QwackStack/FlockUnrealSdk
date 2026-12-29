@@ -39,7 +39,8 @@ void FFlockEditorModule::StartupModule()
 
 	// Auto-bake the Game Version ID at edit time: on a resolve-input change, and once on editor startup
 	// if unresolved. Removes the manual menu click while keeping runtime init network-free.
-	ConfigChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddRaw(this, &FFlockEditorModule::OnConfigPropertyChanged);
+	// The settings object's own event: a settings page raises no other (UDeveloperSettings keeps the general one to itself).
+	ConfigChangedHandle = GetMutableDefault<UFlockConfig>()->OnSettingChanged().AddRaw(this, &FFlockEditorModule::OnConfigPropertyChanged);
 	EditorInitializedHandle = FEditorDelegates::OnEditorInitialized.AddRaw(this, &FFlockEditorModule::OnEditorInitialized);
 
 	// ToolMenus may not be ready at module load; defer menu registration until it is.
@@ -49,7 +50,10 @@ void FFlockEditorModule::StartupModule()
 
 void FFlockEditorModule::ShutdownModule()
 {
-	FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(ConfigChangedHandle);
+	if (UObjectInitialized())
+	{
+		GetMutableDefault<UFlockConfig>()->OnSettingChanged().Remove(ConfigChangedHandle);
+	}
 	FEditorDelegates::OnEditorInitialized.Remove(EditorInitializedHandle);
 
 	UToolMenus::UnRegisterStartupCallback(this);

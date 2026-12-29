@@ -8,7 +8,6 @@
 
 namespace
 {
-	const FString GameVersionHeader = TEXT("X-Game-Version-ID");
 	const TCHAR* const NoLongerAllowed = TEXT("The player's answer no longer allows this recording to be sent.");
 }
 
@@ -18,18 +17,6 @@ FProtokitePlaytestRecordingUploads::FProtokitePlaytestRecordingUploads(const TSh
 	, Uploader(InUploader)
 	, Logger(InLogger)
 {
-}
-
-TMap<FString, FString> FProtokitePlaytestRecordingUploads::MakeUploadHeaders(const TMap<FString, FString>& LaunchHeaders,
-	const FString& SessionGameVersionId)
-{
-	TMap<FString, FString> Headers = LaunchHeaders;
-	if (!SessionGameVersionId.IsEmpty())
-	{
-		// The key stays this launch's -- a saved session never holds one -- while the version becomes the session's.
-		Headers.Add(GameVersionHeader, SessionGameVersionId);
-	}
-	return Headers;
 }
 
 void FProtokitePlaytestRecordingUploads::UploadOne(const TSharedRef<FProtokitePlaytestRecordingRun>& Run,
@@ -46,7 +33,8 @@ void FProtokitePlaytestRecordingUploads::UploadOne(const TSharedRef<FProtokitePl
 		return;
 	}
 
-	AskForLinkAndSend(Run, Session, MakeUploadHeaders(LaunchHeaders, Session.FlockGameVersionId), 0, MoveTemp(OnDone),
+	// The key stays this launch's -- a saved session never holds one -- while the version becomes the session's.
+	AskForLinkAndSend(Run, Session, FProtokiteClient::HeadersNamingTheVersion(LaunchHeaders, Session.FlockGameVersionId), 0, MoveTemp(OnDone),
 		MoveTemp(MayBeSent));
 }
 

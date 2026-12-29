@@ -5,6 +5,9 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Setup/FlockSetupStatus.h"
+#include "Setup/FlockSetupContext.h"
+#include "Setup/SFlockPanel.h"
+#include "Misc/ScopeExit.h"
 #include "Setup/FlockConfigDetails.h"
 #include "Setup/FlockEnginePurchaseNodes.h"
 #include "EdGraph/EdGraph.h"
@@ -429,6 +432,36 @@ bool FFlockEnginePurchaseNodesFoundTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("An async node over the engine's purchase proxy"), AddAsyncNode(EngineProxy));
 	TestTrue(TEXT("is found"), FFlockEnginePurchaseNodes::UsesThem(*Blueprint));
 	TestFalse(TEXT("Flock's own classes are never the engine's"), FFlockEnginePurchaseNodes::IsAnEnginePurchaseClass(UBlueprint::StaticClass()));
+	return true;
+}
+
+/**
+ * A credential changed on the settings page, or in the panel, reaches the editor module, which forgets what the last connection
+ * test said and looks the version up again. A settings page tells of a change only through the settings object's own event.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockSetupSettingsChangeTest, "Flock.Editor.Setup.AChangedCredentialReachesTheEditor",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockSetupSettingsChangeTest::RunTest(const FString& Parameters)
+{
+	UFlockConfig* Config = GetMutableDefault<UFlockConfig>();
+	const FString SavedApiUrl = Config->ApiUrl;
+	const FFlockProbeResult SavedProbe = FFlockSetupContext::LastProbe();
+	// Incomplete settings are not looked up, so this asks no server.
+	Config->ApiUrl.Empty();
+	ON_SCOPE_EXIT
+	{
+		Config->ApiUrl = SavedApiUrl;
+		FFlockSetupContext::SetLastProbe(SavedProbe);
+	};
+	FFlockProbeResult Tested;
+	Tested.Message = TEXT("what the last test said");
+
+	FFlockSetupContext::SetLastProbe(Tested);
+	SFlockPanel::TellTheEditorOfChange(*Config, &UFlockConfig::GameId);
+	TestEqual(TEXT("Counter-case: Game Name is no credential"), FFlockSetupContext::LastProbe().Message, Tested.Message);
+	SFlockPanel::TellTheEditorOfChange(*Config, &UFlockConfig::ApiKey);
+	TestEqual(TEXT("A changed API Key reached the editor"), FFlockSetupContext::LastProbe().Message, FString());
 	return true;
 }
 

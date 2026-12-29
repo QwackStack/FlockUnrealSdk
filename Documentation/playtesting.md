@@ -39,22 +39,33 @@ that are not running playtests.
 
 ## 2. Point the build at the playtest
 
-Protokite finds the playtest from the Flock game version the build sends.
-
-1. Open the test in Protokite. Its **SDK** block shows the playtest's Flock version **ID**.
-2. In *Project Settings → Plugins → Flock SDK Settings*, set **Game Version** to that version's **name**: `pt-`
-   followed by the test's id (for example `pt-01JABCDEFGHJKMNPQRSTVWXYZ0`). The Flock SDK resolves the name to the ID
-   Protokite showed. Do not paste the ID into the settings file instead: the Flock SDK resolves Game Version again
-   whenever Game Version, API URL or API Key changes, and replaces an ID written by hand.
-3. In *Project Settings → Plugins → Protokite Playtest Settings*, turn on **Enable Playtesting**. **Protokite API URL**
+1. In *Project Settings → Plugins → Protokite Playtest Settings*, turn on **Enable Playtesting**. **Protokite API URL**
    is already set to production, `https://api-protokite.qwacks.com`; change it only to point at a local Protokite such as
    `http://localhost:8020`. The URL must start with `http://` or `https://` and contain no spaces; one that does not is
    refused rather than tidied up.
+2. Open the test in Protokite and copy its ID: the Flock version ID its **SDK** block shows, or the test's own ID.
+3. Paste it into **Playtest ID** on the same settings page. The editor finds the playtest through Flock, shows its version
+   under **Playtest Version ID** and says so in a notification and the log. Commit `DefaultGame.ini`, which holds both.
 
-Pressing **Play** now says in the Play message log whatever in these settings would stop the playtest or change it,
-each with a link to the page that fixes it: an empty or unusable Protokite API URL, the Flock SDK's analytics turned off,
-a Game Version that is not a playtest's, and the settings a playtest session waits on. Nothing is said while
-**Enable Playtesting** is off.
+The Flock SDK's **Game Version** stays your game's own, so player templates, configs and the shop work in a playtest build as in any
+other: only what goes to Protokite names the playtest's version.
+
+| Playtest ID | The build joins |
+|---|---|
+| Filled in | That playtest. Use this for a build you send to players |
+| Empty | The game's newest playtest, whichever is newest when the game starts. A playtest created later is joined from the next launch, never in the middle of one |
+| Empty, with **Game Version** set to a playtest's own name, `pt-<test id>` | That playtest, with the whole game under the playtest's version. This is the way before 1.59.0, and it still works |
+
+- **A Playtest ID that was not found leaves playtesting off**, with a warning: a build never joins another playtest in its place. The
+  editor looks for it when Playtest ID, or the Flock SDK's API URL or API Key, changes and, until it is found with those
+  settings, again when the project opens and as Play starts. When Flock cannot be reached, what was found before is kept.
+- **Packaging warns, and goes on**, when Playtest ID is set and was not found, or was found with another API URL or API Key than the
+  Flock SDK has now. Look for `Playtest ID` in the packaging log before you send a build out.
+
+Pressing **Play** says in the Play message log whatever in these settings would stop the playtest or change it,
+each with a link to the page that fixes it: an empty or unusable Protokite API URL, a Playtest ID that was not found, the
+Flock SDK's analytics turned off, a Game Version almost named like a playtest's (`PT-` for `pt-`), the settings a playtest session waits on,
+and that a build with no Playtest ID joins the newest playtest. Nothing is said while **Enable Playtesting** is off.
 
 ## 3. Sign a player in
 
@@ -86,7 +97,7 @@ with two answers:
 | Answer | What the playtest then collects |
 |---|---|
 | Yes, help the developers | Everything the playtest turns on |
-| Not now | Nothing at all: no recording, nothing sent, and no session for the launch -- exactly what this build does with **Enable Playtesting** off. The answer is kept like any other, so the player is not asked again unless your game asks (below). It also deletes the open session's recordings not sent yet, and any still waiting for a session ([below](#when-the-player-says-no-after-recording)) |
+| Not now | Nothing at all: no recording, nothing sent, and no session for the launch -- exactly what this build does with **Enable Playtesting** off. The answer is kept like any other, so the player is not asked again unless your game asks (below) or the build asks on every launch. It also deletes the open session's recordings not sent yet, and any still waiting for a session ([below](#when-the-player-says-no-after-recording)) |
 
 A **What's collected?** link under the question opens a pop-up over it that explains what is recorded and collected,
 who gets it, and what *Not now* means; **Back** shuts it. No answer is taken while the pop-up is open, nor in the half
@@ -97,7 +108,7 @@ record either (below).
 **It is the playtest's own question and its pop-up says so.** The Flock SDK's **Analytics Require Explicit Consent** is a
 different question, asked by your game in your game's words about your game's analytics; neither answer moves the other.
 The playtest's answer is kept in `Saved/ProtokitePlaytest/playtest_consent.json` and used by every later launch of that
-build. Nothing an earlier launch left waiting is sent while the question is still on screen, and nothing is sent at all
+build, unless it asks on every launch. Nothing an earlier launch left waiting is sent while the question is still on screen, and nothing is sent at all
 while the answer is *collect nothing* -- a player who changes their mind has it sent in the same launch, or in the next one when sending had already begun as they said no. The feedback form is not covered by it either way: it is sent only when a player fills it in and presses Send.
 
 What a playtest asks for and what the player allowed are both named in the log when playtesting becomes ready, and
@@ -193,7 +204,7 @@ Your game can take this question over. The answer is one of five values (`EProto
 | **Protokite Get Playtest Consent** (`GetPlaytestConsent`) | What the build collects under: the player's answer, everything in a build that does not ask, nothing while a build that asks waits for one |
 | **Protokite Get Players Consent Answer** (`GetPlayersConsentAnswer`) | What the player answered; Not Answered when they have not |
 | **Protokite Describe Playtest Consent** (`DescribePlaytestConsent`) | One sentence saying what an answer allows |
-| **Protokite Set Playtest Consent** (`SetPlaytestConsent`) | Records an answer from your own screen. It is kept on this machine, used by every later launch and takes effect at once: an answer without the screen stops a recording that is running, and deletes the open session's recordings not sent yet and any waiting for a session ([below](#when-the-player-says-no-after-recording)). Returns whether the answer was saved |
+| **Protokite Set Playtest Consent** (`SetPlaytestConsent`) | Records an answer from your own screen. It is kept on this machine, used by every later launch and takes effect at once: an answer without the screen stops a recording that is running, and deletes the open session's recordings not sent yet and any waiting for a session ([below](#when-the-player-says-no-after-recording)). With **Ask For Playtest Consent On Every Launch** on, it holds until the game is closed and is not saved. Returns false when it could not be saved |
 | **Protokite Ask For Playtest Consent** (`AskForPlaytestConsent`) | Puts the plugin's question again now: what a "change what this playtest collects" entry in your menu calls. False, changing nothing, when no playtest is loaded, the feedback form is open, or there is no viewport to draw in |
 | **Protokite Is Consent Question Open** (`IsConsentQuestionOpen`) | True while the question is on screen |
 
@@ -224,7 +235,8 @@ UE_LOG(LogTemp, Display, TEXT("%s"), *UProtokitePlaytestLibrary::DescribePlaytes
 
 A player who has answered is not asked again by later launches, so an answer your screen records before this build's playtest
 loads means the plugin's own question never appears. At a booth, where each launch is another player's, turn on
-**Ask For Playtest Consent On Every Launch** (see [A session with a time limit](#a-session-with-a-time-limit)).
+**Ask For Playtest Consent On Every Launch** (see [A session with a time limit](#a-session-with-a-time-limit)); the answer is then
+not saved.
 
 While the question is up the player's input goes to it and the game keeps running, so a game that asks during play
 pauses first if being unable to act would cost the player something. The plugin never pauses for it: your game knows
@@ -312,11 +324,12 @@ playtest build. Every status (`EProtokitePlaytestStatus`):
 | `ProtokiteApiUrlUnusable` | No `http://` or `https://`, no host, or a space or line break in it | Correct the URL; it is never trimmed for you |
 | `WaitingForFlock` | The settings are complete and the Flock SDK is not initialized yet, or has shut down | Nothing, once Flock initializes. If it stays here, read why Flock did not initialize (its settings, its log) |
 | `FetchingPlaytestConfig` | Flock is initialized and this build's playtest is being fetched from Protokite | Nothing: it moves on by itself |
-| `PlaytestNotLinked` | Protokite has no playtest for this build's Game Version ID | Point **Game Version** at the playtest's `pt-` version |
+| `PlaytestIdNotResolved` | **Playtest ID** is set, and the editor has not found that playtest through Flock | Copy the ID again from the playtest's page, check the Flock SDK's API URL and API Key, and open the project while Flock can be reached |
+| `PlaytestNotLinked` | Protokite has no playtest for this build: the one it named is gone, or the game has none | Paste the playtest's ID into **Playtest ID**, or create a playtest |
 | `ProtokiteRefusedApiKey` | Protokite turned down the Flock API key, or the request reached it without one | Check **API Key** in the Flock SDK's settings |
 | `PlaytestConfigUnavailable` | Protokite or the network kept failing, or the answer could not be read | Nothing: it is fetched again when the next Flock session starts, or when Flock initializes again |
-| `PlaytestConfigForAnotherVersion` | Protokite answered with the playtest of a different Game Version ID than the one this build sent | Check **Game Version** names the playtest's `pt-` version, letter for letter |
-| `PlaytestNoLongerCollecting` | The playtest has closed and takes no more sessions; playtest work stays off until the game is launched again | Reopen it in Protokite, or point Game Version at a running one |
+| `PlaytestConfigForAnotherVersion` | Protokite answered with the playtest of a different Game Version ID than the one this build sent | Look for a proxy between the game and Protokite that drops the `X-Game-Version-ID` header |
+| `PlaytestNoLongerCollecting` | The playtest has closed and takes no more sessions; playtest work stays off until the game is launched again | Reopen it in Protokite, or set **Playtest ID** to a running one |
 | `WaitingForPlayerConsent` | The playtest is loaded and the player has not said what it may collect | Nothing: it is asked over the game. A console can answer with `ProtokitePlaytest.AnswerConsent` |
 | `PlayerRefusedPlaytest` | The player asked for nothing to be collected | Nothing: it is their answer. **Protokite Ask For Playtest Consent** puts the question again |
 | `Ready` | Playtest work may run. It does not mean a player is signed in or the session has started | Nothing |
@@ -339,8 +352,8 @@ Settings*:
 | Session Timer Position | Top Center | Where the timer sits, a short way in from the edge: Top Left, Top Center, Top Right, Bottom Left, Bottom Center or Bottom Right |
 | Session Timer Size | Medium | Small, Medium (about the size of the feedback form's title) or Large |
 | Session Timer Opacity | 1 | How solid the timer is drawn, from 0.2 to 1 |
-| Session Timer Hide Key | none | A key the player presses to hide and show the timer until the game is closed. Nothing is saved |
-| Ask For Playtest Consent On Every Launch | off | On, the answer kept on the machine is not read when the game starts, so every launch's player is asked, and their answer holds until the game is closed. The **What's collected?** pop-up then says *Asked again every time the game starts.* where it said *Saved on this device for next time.* It changes nothing while Ask The Player For Playtest Consent is off |
+| Session Timer Hide Key | none | A key or mouse button the player presses to hide and show the timer until the game is closed. Nothing is saved |
+| Ask For Playtest Consent On Every Launch | off | On, the answer kept on the machine is not read when the game starts, so every launch's player is asked, and their answer holds until the game is closed and is not saved. The **What's collected?** pop-up then says *Asked again every time the game starts.* where it said *Saved on this device for next time.* It changes nothing while Ask The Player For Playtest Consent is off |
 
 With **Session Length** set:
 
@@ -694,6 +707,7 @@ const TArray<FProtokitePlaytestFormProblem> Problems = Answers.FindProblems(Form
 for (const FProtokitePlaytestFormProblem& Problem : Problems)
 {
     UE_LOG(LogTemp, Display, TEXT("%s: %s"), *Problem.FieldId, *Problem.Message);
+    // To act on what is wrong, compare Problem.Kind (AnswerNeeded, RatingOutOfRange, NotAnOption): Message changes with Text Language.
 }
 if (Problems.Num() > 0)
 {
@@ -802,7 +816,7 @@ UnrealEditor-Cmd.exe MyGame.uproject -game -windowed -ExecCmds="Flock.LoginWithD
 A Shipping build that has **Enable Playtesting** on, or that carries a playtest's `pt-` Game Version, gets a warning
 while it builds, and the build still succeeds. The warning comes from the plugin's build rules, which a clean build
 reads but an unchanged rebuild skips, so package a release from a clean build. A Shipping build also sends the Flock SDK's `exception_capture_limited`
-entry, once per build, naming what it cannot capture there. Build playtests as Development, and point Game Version back
+entry, once per build, naming what it cannot capture there. Build playtests as Development, and point a `pt-` Game Version back
 at a release version before shipping.
 
 ## Telling your players
@@ -824,4 +838,4 @@ is still yours to ask about.
 | `Recordings/TestVideos/` | Test videos | Deleted for disk room, oldest first |
 | `FeedbackForms/` | Answers that could not be sent | Sent, or refused by the server |
 | `device_id.txt` | This install's device id, when no Steam id is available | Kept, so one install stays one player |
-| `playtest_consent.json` | What the player let this playtest collect | Kept, so they are asked once rather than every launch. Not read while Ask For Playtest Consent On Every Launch is on |
+| `playtest_consent.json` | What the player let this playtest collect | Kept, so they are asked once rather than every launch. Not read while Ask For Playtest Consent On Every Launch is on, and deleted when that launch's player answers |

@@ -27,7 +27,7 @@ enum class EProtokitePlaytestStatus : uint8
 	/** The settings are complete, the Flock SDK is initialized, and this build's playtest is being fetched. */
 	FetchingPlaytestConfig,
 
-	/** Protokite has no playtest linked to this build's Game Version ID (HTTP 404). */
+	/** Protokite has no playtest for the version this build named or, with none named, for the game (HTTP 404). */
 	PlaytestNotLinked,
 
 	/** Protokite refused the Flock API key (HTTP 401), or the request reached it without one (HTTP 422). */
@@ -71,6 +71,9 @@ enum class EProtokitePlaytestStatus : uint8
 
 	/** The playtest subsystem has shut down with its game instance. Nothing runs after this. */
 	Stopped,
+
+	/** Playtest ID is set and has not been resolved to a playtest, so no playtest is asked for, not even the game's newest. */
+	PlaytestIdNotResolved,
 };
 
 /** How far fetching the playtest config has got for the current Flock initialization. */
@@ -101,13 +104,16 @@ struct FProtokitePlaytestStatusInputs
 	 * given a chance to narrow it.
 	 */
 	EProtokitePlaytestConsentChoice PlayerConsent = EProtokitePlaytestConsentChoice::NotAnswered;
+
+	/** Playtest ID is set and names no version yet. */
+	bool bPlaytestIdNotResolved = false;
 };
 
 /**
  * Decides the playtest status from its inputs.
  *
- * The order is the switch, then the URL, then a closed playtest, then the Flock SDK, then the playtest config, and
- * last what the player allowed. A build with playtesting turned off says nothing about its URL, a URL mistake is
+ * The order is the switch, then the URL, then a Playtest ID that is not resolved, then a closed playtest, then the Flock
+ * SDK, then the playtest config, and last what the player allowed. A build with playtesting turned off says nothing about its URL, a URL mistake is
  * reported straight away rather than hidden until the Flock SDK initializes, and a closed playtest stays closed
  * whatever the Flock SDK does next. **The player is asked last on purpose**: only a build with a playtest actually
  * loaded has anything to ask about, so one that is misconfigured, or that no playtest is linked to, never puts a
@@ -120,7 +126,7 @@ PROTOKITEPLAYTEST_API EProtokitePlaytestStatus DecidePlaytestStatus(const FProto
  * HTTP status: 404 is no linked playtest, 401 a refused key, 422 a request without one. Anything else that
  * failed is unavailable, including an answer that could not be read and a 403, which Protokite does not send on
  * this route. A config naming a different Game Version ID than the one sent, even only by letter case, is not
- * loaded.
+ * loaded. With none sent, the game's newest playtest was asked for, and whichever answered is it.
  */
 PROTOKITEPLAYTEST_API EProtokitePlaytestConfigState DecidePlaytestConfigState(const TFlockResult<FProtokitePlaytestConfig>& Result,
 	const FString& SentGameVersionId);

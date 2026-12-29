@@ -82,7 +82,8 @@ public:
 	/**
 	 * Records the player's answer, for a game that asks in its own screens. It is kept on this machine, used by every
 	 * later launch, and takes effect at once: an answer without the screen also deletes the open session's recordings not sent
-	 * yet, and any still waiting for a session. Not Answered forgets it, so the question is put again.
+	 * yet, and any still waiting for a session. Not Answered forgets it, so the question is put again. With Ask For Playtest
+	 * Consent On Every Launch on it holds until the game is closed and is not saved. False when it could not be saved.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Protokite|Playtest", meta = (WorldContext = "WorldContextObject", DisplayName = "Protokite Set Playtest Consent"))
 	static bool SetPlaytestConsent(const UObject* WorldContextObject, EProtokitePlaytestConsentChoice Choice);

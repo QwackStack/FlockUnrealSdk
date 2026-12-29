@@ -370,9 +370,12 @@ void FProtokitePlaytestSelfTest::StopListeningForTheUpload()
 
 TMap<FString, FString> FProtokitePlaytestSelfTest::Headers() const
 {
-	// The key and version Flock initialized with, the same ones every playtest request sends.
+	// The key Flock initialized with and the version of the playtest that is loaded, the same ones every playtest request sends.
 	const UFlockSubsystem* FlockNow = Flock.Get();
-	return FlockNow != nullptr ? FlockNow->GetRequestHeaders() : TMap<FString, FString>();
+	const UProtokitePlaytestSubsystem* PlaytestNow = Playtest.Get();
+	return FlockNow != nullptr && PlaytestNow != nullptr
+		? FProtokiteClient::HeadersNamingTheVersion(FlockNow->GetRequestHeaders(), PlaytestNow->GetPlaytestConfig().FlockGameVersionId)
+		: TMap<FString, FString>();
 }
 
 FString FProtokitePlaytestSelfTest::ProtokiteApiUrl() const

@@ -234,4 +234,42 @@ bool FProtokitePlaytestFormEveryProblemTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+/** A game tells the problems apart by their kind, which is the same whatever language the message is in. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestFormProblemKindTest,
+	"Protokite.Playtest.Form.Answers.AProblemsKindIsTheSameInEveryLanguage",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestFormProblemKindTest::RunTest(const FString& Parameters)
+{
+	FProtokitePlaytestForm Form;
+	for (const TCHAR* Kind : { ProtokitePlaytestFormFieldTypes::Text, ProtokitePlaytestFormFieldTypes::Rating, ProtokitePlaytestFormFieldTypes::Select })
+	{
+		FProtokitePlaytestFormField Field;
+		Field.Id = Kind;
+		Field.Type = Kind;
+		Field.Required = true;
+		Field.Options = { TEXT("Bug") };
+		Form.Fields.Add(Field);
+	}
+	FProtokitePlaytestFormAnswers Answers;
+	Answers.SetRating(ProtokitePlaytestFormFieldTypes::Rating, 9);
+	Answers.SetText(ProtokitePlaytestFormFieldTypes::Select, TEXT("bug"));
+
+	const TArray<FProtokitePlaytestFormProblem> English = Answers.FindProblems(Form, EProtokitePlaytestTextLanguage::English);
+	const TArray<FProtokitePlaytestFormProblem> Arabic = Answers.FindProblems(Form, EProtokitePlaytestTextLanguage::Arabic);
+	if (!TestEqual(TEXT("Three problems"), English.Num(), 3) || !TestEqual(TEXT("In Arabic too"), Arabic.Num(), 3))
+	{
+		return true;
+	}
+	const EProtokitePlaytestFormProblemKind Expected[] = { EProtokitePlaytestFormProblemKind::AnswerNeeded,
+		EProtokitePlaytestFormProblemKind::RatingOutOfRange, EProtokitePlaytestFormProblemKind::NotAnOption };
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		TestEqual(FString::Printf(TEXT("Problem %d's kind"), Index), static_cast<int32>(English[Index].Kind), static_cast<int32>(Expected[Index]));
+		TestEqual(FString::Printf(TEXT("Problem %d's kind in Arabic"), Index), static_cast<int32>(Arabic[Index].Kind), static_cast<int32>(Expected[Index]));
+		TestNotEqual(FString::Printf(TEXT("Precondition: problem %d's words differ"), Index), English[Index].Message, Arabic[Index].Message);
+	}
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS

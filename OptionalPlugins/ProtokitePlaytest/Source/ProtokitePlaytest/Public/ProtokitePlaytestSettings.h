@@ -73,6 +73,42 @@ public:
 	FString ProtokiteApiUrl = DefaultProtokiteApiUrl;
 
 	/**
+	 * The playtest this build joins: paste the ID from the playtest's page in Protokite, the test's own ID or the version ID
+	 * its SDK block shows. The editor finds the playtest's version through Flock when this, or the Flock SDK's API URL or API
+	 * Key, changes. Only the playtest's requests to Protokite carry that version: the Flock SDK keeps its own Game Version,
+	 * and everything set up under it.
+	 *
+	 * Empty, the default, a build joins the game's newest playtest, whichever is newest when it starts; or, when the Flock
+	 * SDK's Game Version is a playtest's own name, pt-<test id>, that one.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Playtesting", meta = (DisplayName = "Playtest ID"))
+	FString PlaytestId;
+
+	/** The version Playtest ID was resolved to. The editor writes it when Flock finds the playtest, and a build sends it only while Playtest ID reads as it did then. */
+	UPROPERTY(Config, VisibleAnywhere, Category = "Playtesting", meta = (DisplayName = "Playtest Version ID"))
+	FString ResolvedPlaytestVersionId;
+
+	/** The Playtest ID that version was resolved for: one typed since has not been resolved. */
+	UPROPERTY(Config)
+	FString ResolvedFromPlaytestId;
+
+	/** A fingerprint of the Flock SDK's API URL and API Key it was resolved with: another game or server has other versions. */
+	UPROPERTY(Config)
+	FString ResolvedWithFlockSettings;
+
+	/** How Protokite names a playtest's Flock game version: this, letter for letter, then the test's ID. */
+	static constexpr const TCHAR* PlaytestVersionPrefix = TEXT("pt-");
+
+	/** Whether a Game Version name is one Protokite gives a playtest. */
+	static bool IsAPlaytestVersionName(const FString& GameVersion);
+
+	/** Whether Playtest ID chooses the playtest. */
+	bool ChoosesAPlaytest() const { return !PlaytestId.TrimStartAndEnd().IsEmpty(); }
+
+	/** The version of the playtest Playtest ID chooses; empty when none is chosen, or it is not resolved. */
+	FString GetPlaytestVersionId() const;
+
+	/**
 	 * Start the launch's Protokite session, and its screen recording when the playtest records video, by themselves.
 	 *
 	 * On by default. Off, nothing starts until the game calls Start Playtest Session and Start Video Recording, for a game
@@ -136,7 +172,7 @@ public:
 	 * On by default. The question is the playtest's own and says so: it is asked once this build's playtest is loaded,
 	 * in wording that keeps it apart from any privacy or analytics choice the game asks about, and the answer -- yes (the
 	 * screen and play data) or not now (nothing) -- is kept on the player's machine and used by every later
-	 * launch. Choosing nothing leaves the build behaving exactly as one with Enable Playtesting off.
+	 * launch, unless the next setting asks on every one. Choosing nothing leaves the build behaving exactly as one with Enable Playtesting off.
 	 *
 	 * Turn it off only where the players have already been asked another way, for an internal test the team is running
 	 * on its own machines, or for an automated run with nobody there to answer; the build then collects everything the
@@ -149,7 +185,7 @@ public:
 	 * Ask the consent question on every launch, for an event or a booth where each launch is another player's.
 	 *
 	 * Off by default. On, the answer kept on the machine is not read when the game starts, so every launch's player is
-	 * asked, and their answer holds until the game is closed. It changes nothing while Ask The Player For Playtest Consent
+	 * asked, and their answer holds until the game is closed and is not saved. It changes nothing while Ask The Player For Playtest Consent
 	 * is off.
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Player Consent",

@@ -19,6 +19,12 @@ class PROTOKITEPLAYTEST_API FProtokiteClient : public FFlockProviderBase
 public:
 	using FFlockProviderBase::FFlockProviderBase;
 
+	/**
+	 * The Flock SDK's request headers naming a playtest's version, which is how Protokite finds the playtest. An empty
+	 * GameVersionId names none, and Protokite then answers with the game's newest playtest.
+	 */
+	static TMap<FString, FString> HeadersNamingTheVersion(const TMap<FString, FString>& FlockHeaders, const FString& GameVersionId);
+
 	/** The playtest-config address for a Protokite API base URL, with or without trailing slashes. */
 	static FString MakePlaytestConfigUrl(const FString& ProtokiteApiUrl);
 

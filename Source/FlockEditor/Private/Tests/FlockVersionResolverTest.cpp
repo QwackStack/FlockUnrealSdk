@@ -97,6 +97,14 @@ bool FFlockResolveAndBakeFinishedTest::RunTest(const FString& Parameters)
 	FFlockVersionResolver::ResolveAndBake(*Config, [&Finished]() { ++Finished; });
 	Lookup->Waiting.Execute(FFlockResolveResult::Fail(TEXT("unreachable"), TEXT("fix")));
 	TestEqual(TEXT("A failed lookup is an answer too"), Finished, 2);
+
+	// Two edits, one after the other: the first one's answer may come last.
+	Config->GameVersion = TEXT("1.0.0");
+	FFlockVersionResolver::ResolveAndBake(*Config, [&Finished]() { ++Finished; });
+	Config->GameVersion = TEXT("2.0.0");
+	Lookup->Waiting.Execute(FFlockResolveResult::Ok(TEXT("ver-of-1.0.0")));
+	TestEqual(TEXT("An answer about a version changed since is not kept"), Config->GameVersionId, FString(TEXT("ver-abc")));
+	TestEqual(TEXT("Its caller is still told"), Finished, 3);
 	return true;
 }
 

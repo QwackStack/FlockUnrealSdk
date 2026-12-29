@@ -12,12 +12,27 @@ left behind. What the SDK read while offline no longer outlives the connection's
 
 ### Added
 
+- **Playtest ID** (Protokite Playtest settings): paste the ID from the playtest's page in Protokite, and the build joins that playtest while the
+  Flock SDK keeps the game's own Game Version, with its templates, configs and shop. The editor finds the playtest through Flock
+  and shows its **Playtest Version ID**. An ID that was not found leaves playtesting off with the new status
+  `PlaytestIdNotResolved`, and packaging warns about it. A `pt-` Game Version still works with Playtest ID empty.
+- `GetGameVersion()` on `UFlockSubsystem` (C++ and Blueprint): the Game Version name the SDK initialized with.
+- `FProtokitePlaytestFormProblem::Kind` (Protokite Playtest, C++ and Blueprint) says what is wrong with an answer, `AnswerNeeded`, `RatingOutOfRange` or
+  `NotAnOption`, the same in every Text Language. `Message` is written for the player and changes with the language.
 - Error codes `ApiCallsLimitExceeded` and `AnalyticsEventsLimitExceeded`, for a studio that has used up its Flock plan for the
   period, and `ExtrasPaused`, for one whose multiplayer relay is paused over an unpaid bill, each with its own fix. They read `Unknown` before.
 - `FFlockError::IsAboutTheGamesKeyOrVersion()` (C++ only): true for any refusal about the build's API key or Game Version.
 
 ### Changed
 
+- **A playtest build with an ordinary Game Version and no Playtest ID joins the game's newest playtest** (Protokite Playtest). It found no playtest
+  before. **What you need to do:** set Playtest ID in a build you send to players. Turn Enable Playtesting off in a build that must join none.
+  A game that starts the Flock SDK from code with a playtest's version ID, and a Game Version that is not that playtest's `pt-` name, must set
+  Playtest ID too, or it joins the newest.
+- When Play starts, an ordinary Game Version with no Playtest ID is said to join the newest playtest, as information. The warning about a Game Version now
+  shows only for a name almost like a playtest's, `PT-` for `pt-` (Protokite Playtest). **What you need to do:** nothing.
+- With Ask For Playtest Consent On Every Launch on, the player's answer is no longer written to the device, as no later launch reads it,
+  and an answer saved there before is deleted when a player answers (Protokite Playtest). **What you need to do:** nothing.
 - **The drift check (`-run=FlockEditor.FlockCodegen -mode=verify`) also reports output made by another version of the Flock SDK, for another
   Codegen Target, or changed by hand or missing.** It compared the schema alone. **What you need to do:** after updating the SDK, run
   Sync Schemas once and commit what it writes, or the check answers `2`.
@@ -102,6 +117,18 @@ left behind. What the SDK read while offline no longer outlives the connection's
 - `EraseLocalAnalyticsData()` and `SetAnalyticsConsent(false)` missed analytics an earlier launch had left when the disk refused to move it, and the
   next launch sent it. Both now delete what every ended launch of the game left (a first no in a build that asks included), and what earlier SDK versions kept for all games, and none of
   it is reported. A copy of the game still running keeps its own.
+- **Two copies of a game starting together could both record into the last room of Recordings Disk Budget** and pass it together (Protokite Playtest). One now
+  waits, for up to five seconds, until the other has taken its room.
+- A recording cut off by a crash kept counting at the size it might have reached while it was uploaded, which could delete another
+  recording waiting to be sent (Protokite Playtest).
+- **Changing API URL, API Key or Game Version did not look up the Game Version ID again**, on the Project Settings page or in the Flock panel, so a build
+  could go on using the version before. It does now. **What you need to do:** if you changed one of the three, check **Game Version ID** once, or use
+  **Tools → Flock → Resolve Game Version**.
+- A test video of a few seconds took the whole of Recording Size Limit from the disk budget while it recorded (Protokite Playtest).
+- A mouse button set as Feedback Form Key or Session Timer Hide Key did nothing (Protokite Playtest).
+- The game ran on under the session-ended screen after a level change, with the player's input going to it (Protokite Playtest). The new level is
+  paused now, as the one before was. In a multiplayer match a client still cannot pause the server's game.
+- With Ask For Playtest Consent On Every Launch on, a disk that could not be written stopped the playtest (Protokite Playtest).
 
 ## [1.58.2] - 2026-12-29
 

@@ -50,17 +50,6 @@ public:
 		const TSharedRef<IFlockFileUploader>& InUploader, const TSharedRef<IFlockLogger>& InLogger);
 
 	/**
-	 * The headers one recording's upload is asked for with: this launch's own API key, and the Game Version ID the
-	 * **session** started with rather than this launch's.
-	 *
-	 * Pure so the swap is testable. Protokite finds a session's playtest from the version id, so sending this launch's
-	 * would resolve a recording to the wrong playtest -- and every test run from a single launch, where the two ids
-	 * happen to be equal, would pass anyway.
-	 */
-	static TMap<FString, FString> MakeUploadHeaders(const TMap<FString, FString>& LaunchHeaders,
-		const FString& SessionGameVersionId);
-
-	/**
 	 * Uploads one finished recording whose run this already holds, then deletes it on success.
 	 *
 	 * The run is kept alive until OnDone, so the caller may let go of its own reference. MayBeSent, when given, is asked before

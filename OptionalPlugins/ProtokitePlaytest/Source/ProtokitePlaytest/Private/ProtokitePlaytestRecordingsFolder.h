@@ -167,6 +167,7 @@ public:
 	static constexpr const TCHAR* LockFileName = TEXT("in-use.lock");
 	static constexpr const TCHAR* SessionFileName = TEXT("session.json");
 	static constexpr const TCHAR* ReservedBytesFileName = TEXT("reserved-bytes.txt");
+	static constexpr const TCHAR* MakingRoomLockFileName = TEXT("making-room.lock");
 
 	/** A recording is not started with less room than this. */
 	static constexpr int64 SmallestRoomForARecording = 1024 * 1024;
@@ -194,6 +195,13 @@ public:
 	 */
 	static FProtokitePlaytestRecordingsRoom MakeRoom(const FString& RecordingsFolder, int64 BudgetBytes, int64 BytesWanted,
 		EProtokitePlaytestRecordingKind NewKind);
+
+	/**
+	 * Held from before MakeRoom until the run it made room for exists, so two copies of the game never both take the budget's
+	 * last room. Null while another copy holds it, or when the folder cannot be written. The operating system lets go of it
+	 * when a copy ends, however it ends.
+	 */
+	static TUniquePtr<IFileHandle> HoldWhileMakingRoom(const FString& RecordingsFolder);
 
 	/** The folder the runs of Kind are kept in. */
 	static FString GetKindFolder(const FString& RecordingsFolder, EProtokitePlaytestRecordingKind Kind);

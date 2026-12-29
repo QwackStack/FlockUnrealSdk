@@ -114,6 +114,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Flock")
 	FString GetGameId() const { return ActiveConfig.GameId; }
 
+	/** The Game Version name the SDK initialized with, such as 1.0.0. */
+	UFUNCTION(BlueprintPure, Category = "Flock")
+	FString GetGameVersion() const { return ActiveConfig.GameVersion; }
+
 	UFUNCTION(BlueprintPure, Category = "Flock")
 	FString GetGameVersionId() const { return ActiveConfig.GameVersionId; }
 

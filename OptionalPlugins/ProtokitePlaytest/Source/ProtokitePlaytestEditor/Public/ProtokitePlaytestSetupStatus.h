@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "ProtokitePlaytestSettings.h"
 
 /** How much a setup finding matters to a playtest. */
 enum class EProtokitePlaytestSetupSeverity : uint8
@@ -48,6 +49,13 @@ struct PROTOKITEPLAYTESTEDITOR_API FProtokitePlaytestSetupInput
 	bool bFlockAnalyticsAutoStartSession = true;
 	bool bFlockAnalyticsRequireExplicitConsent = false;
 
+	/** Playtest ID as it is set, and the version it was resolved to; empty when it is not resolved. */
+	FString PlaytestId;
+	FString PlaytestVersionId;
+
+	/** Whether Playtest ID was resolved with the Flock SDK's API URL and API Key as they are now. */
+	bool bPlaytestIdResolvedWithTheseFlockSettings = true;
+
 	/** This project's saved settings, from the playtest plugin's and the Flock SDK's settings pages. */
 	static FProtokitePlaytestSetupInput FromProjectSettings();
 };
@@ -61,7 +69,10 @@ class PROTOKITEPLAYTESTEDITOR_API FProtokitePlaytestSetupStatus
 {
 public:
 	/** How Protokite names a playtest's Flock game version: this, then the test's id. */
-	static constexpr const TCHAR* PlaytestVersionPrefix = TEXT("pt-");
+	static constexpr const TCHAR* PlaytestVersionPrefix = UProtokitePlaytestSettings::PlaytestVersionPrefix;
+
+	/** What is wrong with Playtest ID, whether or not Enable Playtesting is on; unset when it is empty or resolved. */
+	static TOptional<FProtokitePlaytestSetupFinding> FindWhatIsWrongWithPlaytestId(const FProtokitePlaytestSetupInput& Input);
 
 	/** Findings for these settings, most serious first. Empty means nothing stands in a playtest's way. */
 	static TArray<FProtokitePlaytestSetupFinding> Evaluate(const FProtokitePlaytestSetupInput& Input);
