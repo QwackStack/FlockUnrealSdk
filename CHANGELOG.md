@@ -70,6 +70,18 @@ left behind. What the SDK read while offline no longer outlives the connection's
   now clear the editor's undo history when they delete.
 - A sync that finds nothing changed writes nothing. It saved every generated asset again.
 - A generated C++ struct takes a suffix when a `USTRUCT` or `UCLASS` of the project or the engine already has its name. The project stopped compiling.
+- **Two copies of a game on one machine could lose or swap the saved sign-in.** Renewing one player's sign-in replaced the one the other
+  copy had saved since for another player, and a refused renewal deleted it. Each now touches only its own player's. `Logout` and a new
+  sign-in work as before.
+- **A sign-in renewed with an answer for another player was used**, so the game went on as that player. An answer with no access token,
+  as from a proxy, signed the player out. Neither is used now: the player stays signed in, the log says why, and the next call that
+  needs it asks again.
+- **A server answer with nothing in it, as a proxy may send, counts as no answer.** An empty object used to pass for a real one on some calls: a
+  queued player data save was dropped as saved, `AddGameFunds` succeeded with an empty row, and an empty shop replaced the saved copy. Now
+  the save stays queued, `AddGameFunds` fails with `bOutcomeUnknown` set, and the saved shop is served. A call that is safe to send twice, a store
+  receipt among them, is sent again; it failed at once before.
+- When a handler of `OnNotificationReceived` ends the sign-in or shuts Flock down, the rest of the page is no longer announced to whoever comes
+  next. It comes at that player's next read once they are back.
 - **Analytics an earlier launch had queued was sent although the player had said no**, or before they answered in a build with Analytics
   Require Explicit Consent on. Nothing queued is sent now without consent; what waits for a first answer is sent once the player agrees.
 - **A recording could still be uploaded after the player said no** (Protokite Playtest). When the first attempt failed, the second went out without

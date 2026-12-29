@@ -252,7 +252,7 @@ public:
 		return true;
 	}
 
-	/** Deserializes a bare (non-enveloped) JSON object body directly into a USTRUCT. */
+	/** Deserializes a bare (non-enveloped) JSON object body directly into a USTRUCT. An object with nothing in it fails: it is no answer. */
 	template <typename T>
 	static bool WireJsonToStruct(const FString& Json, T& OutStruct, FString& OutError)
 	{
@@ -260,6 +260,11 @@ public:
 		if (!TryParseObject(Json, Root) || !Root.IsValid())
 		{
 			OutError = TEXT("The server's answer could not be read as JSON");
+			return false;
+		}
+		if (Root->Values.Num() == 0)
+		{
+			OutError = TEXT("The server's answer had nothing in it");
 			return false;
 		}
 		return WireObjectToStruct(Root.ToSharedRef(), OutStruct, OutError);

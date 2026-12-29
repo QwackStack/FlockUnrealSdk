@@ -1379,6 +1379,40 @@ bool FFlockNotificationRaisesNewOldestFirstTest::RunTest(const FString& Paramete
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockNotificationPageStopsTest, "Flock.Notification.Events.APageStopsWhenAHandlerEndsTheSignIn",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockNotificationPageStopsTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn();
+	F.Fake->On(TEXT("notification?"), FFlockFakeTransport::Ok(InboxOf({ RowAt(TEXT("n-1"), TEXT("2026-08-12T00:00:00Z")) })));
+	F.Provider->GetNotifications([](TFlockResult<FFlockNotificationPage>) {});
+	F.Fake->On(TEXT("notification?"), FFlockFakeTransport::Ok(InboxOf({
+		RowAt(TEXT("n-4"), TEXT("2026-08-15T00:00:00Z")),
+		RowAt(TEXT("n-3"), TEXT("2026-08-14T00:00:00Z")),
+		RowAt(TEXT("n-2"), TEXT("2026-08-13T00:00:00Z")),
+		RowAt(TEXT("n-1"), TEXT("2026-08-12T00:00:00Z")) })));
+	F.Listener->WhenNotified = [&F]() { F.Session->EndSignInForShutdown(); };
+	F.Provider->GetNotifications([](TFlockResult<FFlockNotificationPage>) {});
+	TestEqual(TEXT("the page stops at the first"), F.Listener->ReceivedNotifications.Num(), 1);
+
+	// The next start, as the same player: the rest, each once.
+	FFixture Next(F.Dir);
+	Next.SignIn();
+	Next.Fake->On(TEXT("notification?"), FFlockFakeTransport::Ok(InboxOf({
+		RowAt(TEXT("n-4"), TEXT("2026-08-15T00:00:00Z")),
+		RowAt(TEXT("n-3"), TEXT("2026-08-14T00:00:00Z")),
+		RowAt(TEXT("n-2"), TEXT("2026-08-13T00:00:00Z")) })));
+	Next.Provider->GetNotifications([](TFlockResult<FFlockNotificationPage>) {});
+	if (TestEqual(TEXT("the rest comes at the next start"), Next.Listener->ReceivedNotifications.Num(), 2))
+	{
+		TestEqual(TEXT("in order"), FlockTestAt(Next.Listener->ReceivedNotifications, 0).Id, FString(TEXT("n-3")));
+	}
+	Cleanup(F.Dir);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockNotificationWatermarkPlayerScopedTest, "Flock.Notification.Events.WatermarkIsPlayerScoped",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

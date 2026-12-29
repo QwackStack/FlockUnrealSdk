@@ -34,7 +34,7 @@ bool FFlockAuthSession::SetTokens(const FString& InAccessToken, const FString& I
 	return true;
 }
 
-bool FFlockAuthSession::AdoptTokens(const FString& InAccessToken, const FString& InRefreshToken, FString& OutError)
+bool FFlockAuthSession::AdoptTokens(const FString& InAccessToken, const FString& InRefreshToken, FString& OutError, bool bSave)
 {
 	// A sign-in answered after Flock shut down belongs to no initialization: the saved sign-in is the next one's.
 	if (bShutDown)
@@ -65,7 +65,10 @@ bool FFlockAuthSession::AdoptTokens(const FString& InAccessToken, const FString&
 		Logger->LogDebug(FString::Printf(TEXT("Token set for PlayerId: %s"), *Claims.GetValue().PlayerId));
 	}
 
-	Persist();
+	if (bSave)
+	{
+		Persist();
+	}
 	return true;
 }
 
@@ -300,7 +303,8 @@ void FFlockAuthSession::SendRefresh(const TSharedRef<FRefreshInFlight>& Refresh)
 			if (Refresh->SignInNumber != Self->SignInNumber)
 			{
 				Self->Logger->LogDebug(TEXT("Token refresh answered after the sign-in it was for had ended; the answer is not used"));
-				if (Result.bSuccess && !Result.Value.AccessToken.IsEmpty())
+				FString WhyNot;
+				if (Result.bSuccess && IsRenewedTokenOf(Refresh->PlayerId, Result.Value.AccessToken, WhyNot))
 				{
 					Self->SaveNewPairWhereTheSentOneIsStillSaved(*Refresh, Result.Value.AccessToken, Result.Value.RefreshToken);
 				}
@@ -339,19 +343,16 @@ void FFlockAuthSession::SendRefresh(const TSharedRef<FRefreshInFlight>& Refresh)
 				return;
 			}
 
-			if (Result.Value.AccessToken.IsEmpty())
+			// The same sign-in carries on with new tokens, so its number stays. An answer without this player's token is no refusal
+			// (a proxy answered, or answered with someone else's): the sign-in stays, and the next call that needs it asks again.
+			FString WhyNot;
+			if (!IsRenewedTokenOf(Refresh->PlayerId, Result.Value.AccessToken, WhyNot)
+				|| !Self->AdoptTokens(Result.Value.AccessToken, Result.Value.RefreshToken, WhyNot, !Self->IsAnotherPlayersSignInSaved(Refresh->PlayerId)))
 			{
-				Self->Logger->LogWarning(TEXT("Token refresh failed: empty access token from server"));
-				Self->FailRefreshAsExpired(Refresh);
-				return;
-			}
-
-			// The same sign-in carries on with new tokens, so its number stays.
-			FString SetError;
-			if (!Self->AdoptTokens(Result.Value.AccessToken, Result.Value.RefreshToken, SetError))
-			{
-				Self->Logger->LogWarning(FString::Printf(TEXT("Token refresh failed: %s"), *SetError));
-				Self->FailRefreshAsExpired(Refresh);
+				Self->Logger->LogError(FString::Printf(TEXT("Renewing the sign-in failed: %s. The player stays signed in, and it is asked for again when a ")
+					TEXT("call needs it. If it repeats, check that nothing between the game and the server (a proxy, a cache) answers or keeps "
+					"sign-in requests."), *WhyNot));
+				Self->FinishRefresh(Refresh, false);
 				return;
 			}
 
@@ -421,6 +422,34 @@ bool FFlockAuthSession::LoadSavedSignInOf(const TSharedPtr<IFlockTokenStore>& Fr
 		&& SavedClaims.PlayerId.Equals(PlayerId, ESearchCase::CaseSensitive);
 }
 
+bool FFlockAuthSession::IsAnotherPlayersSignInSaved(const FString& PlayerId) const
+{
+	FFlockStoredTokens Saved;
+	FFlockJwtClaims SavedClaims;
+	FString ParseError;
+	return Store.IsValid() && Store->Load(Saved) && FFlockJwt::Parse(Saved.AccessToken, SavedClaims, ParseError)
+		&& !SavedClaims.PlayerId.Equals(PlayerId, ESearchCase::CaseSensitive);
+}
+
+bool FFlockAuthSession::IsRenewedTokenOf(const FString& PlayerId, const FString& NewAccessToken, FString& OutWhy)
+{
+	FFlockJwtClaims Offered;
+	FString ParseError;
+	if (NewAccessToken.IsEmpty())
+	{
+		OutWhy = TEXT("the answer holds no access token");
+	}
+	else if (!FFlockJwt::Parse(NewAccessToken, Offered, ParseError))
+	{
+		OutWhy = TEXT("the answer's access token cannot be read");
+	}
+	else if (!Offered.PlayerId.Equals(PlayerId, ESearchCase::CaseSensitive))
+	{
+		OutWhy = TEXT("the answer is for another player");
+	}
+	return OutWhy.IsEmpty();
+}
+
 void FFlockAuthSession::FinishRefresh(const TSharedRef<FRefreshInFlight>& Refresh, bool bSuccess)
 {
 	if (RefreshInFlight == Refresh)
@@ -444,7 +473,15 @@ void FFlockAuthSession::FailRefreshAsExpired(const TSharedRef<FRefreshInFlight>&
 	{
 		BeforeExpiredSignInEnds();
 	}
-	ClearTokens();
+	// Another copy of the game may have saved another player's sign-in since: that one is not this refusal's to delete.
+	if (IsAnotherPlayersSignInSaved(Refresh->PlayerId))
+	{
+		ForgetTokensInMemory();
+	}
+	else
+	{
+		ClearTokens();
+	}
 	if (UFlockEvents* Hub = Events.Get())
 	{
 		Hub->InvokeAuthExpired();

@@ -893,9 +893,10 @@ FLOCK_STORE_TEST(FFlockStoreWalletItemTest, "AWalletItemWithTheStoreConnectedIsB
 bool FFlockStoreWalletItemTest::RunTest(const FString& Parameters)
 {
 	// The canonical suite's catalog and answer, verbatim: the gems and a potion priced in Gold.
+	const FString Potion = TEXT("{\"id\":\"potion\",\"name\":\"potion\",\"type\":\"consumable\",\"price\":20,\"currency\":\"Gold\",\"is_real_money\":false,\"store_skus\":{}}");
 	FFixture F(FFlockFakeTransport::Ok(Delivered), {
-		Item(TEXT("gems"), TEXT("currency_pack"), FString::Printf(TEXT("{\"google_play\":\"%s\"}"), *Gems)),
-		TEXT("{\"id\":\"potion\",\"name\":\"potion\",\"type\":\"consumable\",\"price\":20,\"currency\":\"Gold\",\"is_real_money\":false,\"store_skus\":{}}") });
+		Item(TEXT("gems"), TEXT("currency_pack"), FString::Printf(TEXT("{\"google_play\":\"%s\"}"), *Gems)), Potion });
+	F.Fake->On(TEXT("shop_item/potion"), FFlockFakeTransport::Ok(Potion));
 	F.Fake->On(TEXT("shop/transaction"), FFlockFakeTransport::Ok(TEXT("{\"purchase_id\":\"pur-wallet\",\"item_type\":\"consumable\"}")));
 	F.SignIn(TEXT("player-a"));
 	F.Connect();

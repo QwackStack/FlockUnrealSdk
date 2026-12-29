@@ -132,6 +132,8 @@ Things worth knowing about it:
   realtime channel; a push wakes the OS, not your `UObject`.
 - **The first read for a player is silent.** A player who already has mail would otherwise get their whole
   history as a burst of events the first time your game asks.
+- **It stops when your handler ends the sign-in** (a sign-out, another sign-in, a shut-down). The rest comes at that player's first
+  read after they are back.
 - **It survives a sign-out.** The watermark behind it is per-player state rather than cache, so signing out
   and back in does not re-announce everything, and a shared device never applies one account's cutoff to
   another's inbox.

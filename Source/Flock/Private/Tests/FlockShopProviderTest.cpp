@@ -445,6 +445,34 @@ bool FFlockShopGetAllSnapshotTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ── An answer of {} (a proxy's) is no shop: the saved copy serves and stays saved ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockShopEmptyAnswerTest, "Flock.Shop.Provider.AnEmptyAnswerNeverReplacesTheSavedShop",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockShopEmptyAnswerTest::RunTest(const FString& Parameters)
+{
+	const FString Dir = TempRoot();
+	const FFlockHttpResponse Answers[] = { FFlockFakeTransport::Ok(ShopBody(TEXT("shop-1"))), FFlockFakeTransport::Ok(TEXT("{}")), FFlockFakeTransport::Offline() };
+	for (const FFlockHttpResponse& Answer : Answers)
+	{
+		FFixture Launch(NoRetry(), Dir);
+		Launch.Fake->On(TEXT("shop/shop-1"), Answer);
+		FFlockShop Shop;
+		Launch.Provider->GetById(TEXT("shop-1"), [&Shop](TFlockResult<FFlockShop> R) { Shop = R.Value; });
+		TestEqual(FString::Printf(TEXT("answered '%s': the shop"), *Answer.Body.Left(2)), Shop.Id, FString(TEXT("shop-1")));
+	}
+	Cleanup(Dir);
+
+	// With no saved copy it is a failure, not an empty shop.
+	FFixture Fresh;
+	Fresh.Fake->On(TEXT("shop/shop-1"), FFlockFakeTransport::Ok(TEXT("{}")));
+	bool bSucceeded = true;
+	Fresh.Provider->GetById(TEXT("shop-1"), [&bSucceeded](TFlockResult<FFlockShop> R) { bSucceeded = R.bSuccess; });
+	TestFalse(TEXT("nothing saved: fails"), bSucceeded);
+	Cleanup(Fresh.Dir);
+	return true;
+}
+
 // ── Items-by-shop reads the enveloped-list shape and honours patch_id ──
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockShopItemsByShopTest, "Flock.Shop.Provider.ItemsByShopEnvelopedList",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -2282,7 +2310,9 @@ bool FFlockRedeemNamesNoPurchaseTest::RunTest(const FString& Parameters)
 			static_cast<int32>(Result.Error.Type), static_cast<int32>(EFlockErrorType::Serialization));
 		TestTrue(FString::Printf(TEXT("%s: whose fix is to send the same receipt again"), Body),
 			Result.Error.Hint.Contains(TEXT("send the same receipt again"), ESearchCase::CaseSensitive));
-		TestEqual(FString::Printf(TEXT("%s: not sent again by itself"), Body), Fx.Fake->CountTo(Route), 1);
+		// The server makes one purchase per store transaction, so an answer with nothing in it is asked for again.
+		const bool bNothingInIt = FCString::Strlen(Body) <= 2;
+		TestEqual(FString::Printf(TEXT("%s: sent again only when nothing was in it"), Body), Fx.Fake->CountTo(Route), bNothingInIt ? 4 : 1);
 		TestFalse(FString::Printf(TEXT("%s: its wallet never reaches the cache"), Body), Fx.CachedGold() == 999);
 		TestEqual(FString::Printf(TEXT("%s: the cached player data is dropped, so a wallet read asks the server"), Body), Fx.CachedGold(), -1);
 		TestEqualSensitive(FString::Printf(TEXT("%s: the failure names the call"), Body), Result.Error.Operation, FString(TEXT("Redeem store receipt")));

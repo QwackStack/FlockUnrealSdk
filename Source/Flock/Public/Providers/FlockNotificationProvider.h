@@ -388,7 +388,7 @@ private:
 	FFlockNotificationWatermark LoadWatermark() const;
 
 	/** Persists the watermark under the player-scoped key. No-op without a snapshot store. */
-	void SaveWatermark(const FFlockNotificationWatermark& Mark) const;
+	void SaveWatermark(const FFlockNotificationWatermark& Mark, const FString& Scope) const;
 
 	/**
 	 * Raises OnNotificationReceived once per notification newer than the watermark, oldest first, then

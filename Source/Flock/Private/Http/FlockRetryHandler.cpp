@@ -2,6 +2,7 @@
 
 #include "Http/FlockRetryHandler.h"
 #include "Containers/Ticker.h"
+#include "Http/FlockJsonUtils.h"
 
 namespace
 {
@@ -14,6 +15,37 @@ namespace
 		}
 		const float JitterFactor = 0.75f + FMath::FRand() * 0.5f;
 		return FMath::Min(BaseDelaySeconds * JitterFactor, Policy.MaxDelaySeconds);
+	}
+
+	/** A 2xx with nothing in it, as a proxy or a network's sign-in page may send: no answer, rather than one that cannot be read. */
+	bool IsEmptyAnswer(const FFlockError& Error)
+	{
+		if (Error.StatusCode < 200 || Error.StatusCode > 299)
+		{
+			return false;
+		}
+		if (Error.Body.TrimStartAndEnd().IsEmpty())
+		{
+			return true;
+		}
+		TSharedPtr<FJsonObject> Root;
+		if (!FFlockJsonUtils::TryParseObject(Error.Body, Root) || !Root.IsValid())
+		{
+			return false;
+		}
+		const auto IsNothing = [](const TSharedPtr<FJsonValue>& Value) { return !Value.IsValid() || Value->IsNull(); };
+		if (Root->HasField(TEXT("result")) || Root->HasField(TEXT("error")) || Root->HasField(TEXT("response")))
+		{
+			return IsNothing(Root->TryGetField(TEXT("result")));
+		}
+		for (const auto& Field : Root->Values)
+		{
+			if (!IsNothing(Field.Value))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 }
 
@@ -38,9 +70,10 @@ bool FFlockRetryHandler::ShouldRetry(const FFlockError& Error, bool bIdempotent)
 	case EFlockErrorType::Cancelled:
 	case EFlockErrorType::Auth:
 	case EFlockErrorType::Validation:
-	case EFlockErrorType::Serialization:
 	case EFlockErrorType::Store:
 		return false;
+	case EFlockErrorType::Serialization:
+		return bIdempotent && IsEmptyAnswer(Error);
 	default:
 		break; // Network / Timeout / Connection — potentially retryable
 	}

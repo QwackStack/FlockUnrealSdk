@@ -183,6 +183,7 @@ private:
 			}
 			return Route.Sticky;
 		}
-		return Ok(TEXT("{}"));
+		// An unrouted session start is answered as the server does: with nothing in the answer, its retries would run on into the next tests.
+		return Ok(Request.Url.EndsWith(TEXT("analytics/sessions")) ? TEXT("{\"session_id\":\"srv-unrouted\"}") : TEXT("{}"));
 	}
 };

@@ -967,13 +967,14 @@ bool FFlockAnalyticsSessionEndSurvivesAuthTest::RunTest(const FString& Parameter
 	Fix.Provider->StartSession(TEXT("p-1"));
 
 	Fix.OnClose(TEXT("srv-1"), FFlockFakeTransport::Status(401, TEXT("{}")));
+	Fix.Fake->On(TEXT("token/refresh"), FFlockFakeTransport::Status(401, TEXT("{}")));
 	Fix.Provider->EndSession(EFlockSessionEndReason::Logout);
 
 	// A 4xx, but not one to drop the record for: the token went bad, which is temporary.
 	TestEqual(TEXT("kept for the next sign-in"), Fix.EndCache->PendingCount(), 1);
 
-	// The 401 took the session down with it — the provider base tried a silent refresh, the refresh
-	// failed, and a failed refresh clears the tokens. So the record waits for a real sign-in, not
+	// The 401 took the session down with it — the provider base tried a silent refresh, the server
+	// refused it, and a refused refresh clears the tokens. So the record waits for a real sign-in, not
 	// merely for the route to start answering.
 	TestFalse(TEXT("the 401 signed the session out"), Fix.Session->IsAuthenticated());
 

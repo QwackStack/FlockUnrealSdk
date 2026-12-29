@@ -824,6 +824,43 @@ bool FFlockCommandFlushHaltTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ── An answer of {} (a proxy's) does not say the write was saved: it stays queued, and funds are never sent twice for it ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandEmptyAnswerTest, "Flock.Command.Provider.AnEmptyAnswerIsNotASavedWrite",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockCommandEmptyAnswerTest::RunTest(const FString& Parameters)
+{
+	FFixture Fx(WithRetries());
+	Fx.SignIn();
+	Fx.PrimePlayerCache();
+	Fx.bReachable = false;
+	Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), 250), nullptr);
+	Fx.bReachable = true;
+	Fx.Fake->On(TEXT("game_command/update_player_data"), FFlockFakeTransport::Ok(TEXT("{}")));
+	Fx.Commands->FlushPendingWrites(nullptr);
+	FlockTestRetries::Pump();
+	TestEqual(TEXT("still queued"), Fx.Commands->GetPendingWriteCount(), 1);
+	TestEqual(TEXT("asked again, as it is safe to"), Fx.Fake->CountTo(TEXT("update_player_data")), 3);
+
+	Fx.Fake->On(TEXT("game_command/update_player_data"), FFlockFakeTransport::Ok(PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 250)));
+	Fx.Commands->FlushPendingWrites(nullptr);
+	TestEqual(TEXT("delivered once the server answers"), Fx.Commands->GetPendingWriteCount(), 0);
+
+	for (const TCHAR* Nothing : { TEXT("{}"), TEXT("") })
+	{
+		Fx.Fake->Requests.Reset();
+		Fx.Fake->On(TEXT("game_command/add_game_funds"), FFlockFakeTransport::Ok(Nothing));
+		TFlockResult<FFlockPlayerData> Funds;
+		Fx.Commands->AddGameFunds(TEXT("coins"), 250, TEXT("tmpl-1"), [&Funds](TFlockResult<FFlockPlayerData> R) { Funds = R; });
+		FlockTestRetries::Pump();
+		TestEqual(FString::Printf(TEXT("funds answered '%s': sent once"), Nothing), Fx.Fake->CountTo(TEXT("add_game_funds")), 1);
+		TestFalse(FString::Printf(TEXT("funds answered '%s': not a success"), Nothing), Funds.bSuccess);
+		TestTrue(FString::Printf(TEXT("funds answered '%s': the outcome is unknown"), Nothing), Funds.Error.bOutcomeUnknown);
+	}
+	Cleanup(Fx.Dir);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandFlushDropTest, "Flock.Command.Provider.FlushDropsRejectedWriteAndEvictsOptimisticRow",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

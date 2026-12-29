@@ -106,7 +106,17 @@ public:
 	void HandleUnreadCountChanged(int32 Count) { ++UnreadCountChangedCount; LastUnreadCount = Count; }
 
 	UFUNCTION()
-	void HandleNotificationReceived(const FFlockNotification& Notification) { ReceivedNotifications.Add(Notification); }
+	void HandleNotificationReceived(const FFlockNotification& Notification)
+	{
+		ReceivedNotifications.Add(Notification);
+		if (WhenNotified)
+		{
+			WhenNotified();
+		}
+	}
+
+	/** What the game does on each notification. */
+	TFunction<void()> WhenNotified;
 };
 
 /** Bind target for the auth async-node pin tests (dynamic delegates need UFUNCTION handlers). */

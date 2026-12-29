@@ -29,6 +29,19 @@ bool FFlockRetryClassificationTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("serialization no retry"), FFlockRetryHandler::ShouldRetry(FFlockError::Make(EFlockErrorType::Serialization, TEXT("x")), true));
 	TestFalse(TEXT("cancelled no retry"), FFlockRetryHandler::ShouldRetry(FFlockError::Make(EFlockErrorType::Cancelled, TEXT("x")), true));
 
+	// A 2xx with nothing in it is no answer, so a call that may be sent twice is; one with something unreadable is an answer.
+	const auto Answered = [](const TCHAR* Body) { return FFlockError::Make(EFlockErrorType::Serialization, TEXT("x"), 200, Body); };
+	for (const TCHAR* Nothing : { TEXT(""), TEXT("{}"), TEXT("{\"error\":null,\"response\":null}"), TEXT("{\"error\":null,\"response\":\"ok\",\"result\":null}"),
+		TEXT("{\"error\":{\"code\":null},\"response\":{\"message\":null,\"code\":null}}"), TEXT(" \r\n") })
+	{
+		TestTrue(FString::Printf(TEXT("nothing in it ('%s'): retry"), Nothing), FFlockRetryHandler::ShouldRetry(Answered(Nothing), true));
+		TestFalse(FString::Printf(TEXT("nothing in it ('%s'): a call that must not repeat does not"), Nothing), FFlockRetryHandler::ShouldRetry(Answered(Nothing), false));
+	}
+	for (const TCHAR* Something : { TEXT("<html>sign in</html>"), TEXT("{\"result\":5}"), TEXT("{\"items\":\"x\"}") })
+	{
+		TestFalse(FString::Printf(TEXT("'%s': no retry"), Something), FFlockRetryHandler::ShouldRetry(Answered(Something), true));
+	}
+
 	// Idempotent network failures.
 	TestTrue(TEXT("500 retry"), FFlockRetryHandler::ShouldRetry(Net(500), true));
 	TestFalse(TEXT("404 permanent no retry"), FFlockRetryHandler::ShouldRetry(Net(404), true));

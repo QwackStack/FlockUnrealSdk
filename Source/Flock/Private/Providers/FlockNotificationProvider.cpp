@@ -231,10 +231,9 @@ FFlockNotificationWatermark FFlockNotificationProvider::LoadWatermark() const
 	return Mark;
 }
 
-void FFlockNotificationProvider::SaveWatermark(const FFlockNotificationWatermark& Mark) const
+void FFlockNotificationProvider::SaveWatermark(const FFlockNotificationWatermark& Mark, const FString& Scope) const
 {
 	const TSharedPtr<FFlockSnapshotStore> Store = GetSnapshotStore();
-	const FString Scope = PlayerStateScope();
 	if (!Store.IsValid() || Scope.IsEmpty())
 	{
 		// Cache disabled, or nobody signed in: the events still fire this run, they just cannot survive a
@@ -294,7 +293,8 @@ void FFlockNotificationProvider::RaiseNewNotifications(const TArray<FFlockNotifi
 	}
 
 	// Persisted *before* anything is raised, so a handler that throws or re-enters cannot make the same
-	// notification fire twice.
+	// notification fire twice. The scope names the signed-in player, whom a handler may sign out, so it is read here.
+	const FString Scope = PlayerStateScope();
 	if (bFirstEver || Newest > Cutoff)
 	{
 		Mark.Seeded = true;
@@ -302,13 +302,20 @@ void FFlockNotificationProvider::RaiseNewNotifications(const TArray<FFlockNotifi
 		{
 			Mark.NewestCreatedAt = Newest.ToIso8601();
 		}
-		SaveWatermark(Mark);
+		SaveWatermark(Mark, Scope);
 	}
 
 	// The page arrives newest-first, so walk it backwards and hand the game its mail in creation order.
 	for (int32 Index = Fresh.Num() - 1; Index >= 0; --Index)
 	{
 		Hub->InvokeNotificationReceived(Fresh[Index]);
+		if (Index > 0 && Session->GetSignInNumber() != ForSignIn)
+		{
+			// The handler ended the sign-in: the rest is this player's own and comes when they are back.
+			Mark.NewestCreatedAt = Fresh[Index].CreatedAt;
+			SaveWatermark(Mark, Scope);
+			return;
+		}
 	}
 }
 

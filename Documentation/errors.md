@@ -138,7 +138,8 @@ cannot flood a log line.
 ## Which failures are worth retrying yourself
 
 Mostly none — the SDK already retries transient failures with backoff, honours `Retry-After`, and never
-retries Auth, Validation, Serialization, Cancelled or Store. What is left for you:
+retries Auth, Validation, Cancelled or Store. A Serialization failure is retried only when the answer had nothing in it, as a proxy
+may send, and only for a call that is safe to send twice. What is left for you:
 
 | Failure | What happened | What to do |
 |---|---|---|
