@@ -38,6 +38,9 @@ public:
 	/** Builds a client over the default engine-HTTP adapter, hiding the HTTP module from callers. */
 	static TSharedRef<FFlockHttpClient> CreateDefault(float TimeoutSeconds, const TSharedRef<IFlockLogger>& Logger);
 
+	/** How long a request may go unanswered. */
+	float GetTimeoutSeconds() const { return TimeoutSeconds; }
+
 	// ── Reachability latch ──
 	//
 	// The offline signal the snapshot layer runs on. It lives here because this is the one object every
@@ -151,7 +154,7 @@ public:
 		const double StartedAt = FPlatformTime::Seconds();
 		return Adapter->SendAsync(Request, [Self, OnComplete, Url, StartedAt, Origin, ExpectedCode](FFlockHttpResponse Response)
 		{
-			Self->NoteReachability(Response);
+			Self->NoteReachability(Response, Url);
 			Self->LogResponse(TEXT("GET"), Url, Response, StartedAt, Origin, ExpectedCode);
 			if (!OnComplete)
 			{
@@ -239,7 +242,7 @@ public:
 		const double StartedAt = FPlatformTime::Seconds();
 		return Adapter->SendAsync(Request, [Self, OnComplete, Url, StartedAt, Origin, ExpectedCode](FFlockHttpResponse Response)
 		{
-			Self->NoteReachability(Response);
+			Self->NoteReachability(Response, Url);
 			Self->LogResponse(TEXT("GET"), Url, Response, StartedAt, Origin, ExpectedCode);
 			if (!OnComplete)
 			{
@@ -318,9 +321,13 @@ private:
 	 * Timeout deliberately does nothing: a slow server is not a dead network, and the two mistakes are not
 	 * symmetric. A false offline serves stale cache without ever attempting the network; a false online
 	 * costs one attempt and then falls back correctly. So the latch under-reports offline on purpose.
-	 * Cancelled says nothing about the network either — the caller stopped it.
+	 * Cancelled says nothing about the network either — the caller stopped it. Nor does a live updates request that lost its
+	 * connection: it is held open for long, and networks that work drop such a one.
 	 */
-	void NoteReachability(const FFlockHttpResponse& Response);
+	void NoteReachability(const FFlockHttpResponse& Response, const FString& Url);
+
+	/** The request the server holds until something changes. No failure of it is one a game should hear of or act on. */
+	static bool IsForLiveUpdates(const FString& Url);
 
 	template <typename T>
 	TFlockResult<T> ParseInto(const FFlockHttpResponse& Response, EBodyReading Reading) const
@@ -371,7 +378,7 @@ private:
 		// for the origin, ambient state that moves on), while this completion runs long after both.
 		return Adapter->SendAsync(Request, [Self, Reading, OnComplete, Method, Url, StartedAt, Origin, ExpectedCode](FFlockHttpResponse Response)
 		{
-			Self->NoteReachability(Response);
+			Self->NoteReachability(Response, Url);
 			Self->LogResponse(Method, Url, Response, StartedAt, Origin, ExpectedCode);
 			if (!OnComplete)
 			{

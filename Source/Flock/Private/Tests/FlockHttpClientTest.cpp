@@ -351,6 +351,16 @@ bool FFlockHttpClientNoSearchTraceTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the player has no search"), FFlockRecordingLogger::AnyContains(Log->Debugs, TEXT("the player has no search")));
 	TestEqual(TEXT("no warning"), Log->Warnings.Num(), 0);
 
+	// The player's session is asked for as often, and is still a warning by its id.
+	const FString NoSession = TEXT("{\"detail\":{\"code\":\"multiplayer.session_not_found\",\"message\":\"Session not found\"}}");
+	Fake->On(TEXT("sessions/current"), FFlockFakeTransport::Status(404, NoSession));
+	Fake->On(TEXT("sessions/01SESSION"), FFlockFakeTransport::Status(404, NoSession));
+	Client->Get<FFlockGameVersionSchema>(TEXT("http://x/v1/multiplayer/sessions/current"), {}, [](TFlockResult<FFlockGameVersionSchema>) {});
+	TestTrue(TEXT("the player has no session"), FFlockRecordingLogger::AnyContains(Log->Debugs, TEXT("the player has no session")));
+	TestEqual(TEXT("no warning either"), Log->Warnings.Num(), 0);
+	Client->Get<FFlockGameVersionSchema>(TEXT("http://x/v1/multiplayer/sessions/01SESSION"), {}, [](TFlockResult<FFlockGameVersionSchema>) {});
+	TestEqual(TEXT("a session read by its id and not found warns"), Log->Warnings.Num(), 1);
+
 	// Counter-cases, each still a warning: the same code from another route, and another code from this route.
 	const TSharedRef<FFlockRecordingLogger> TicketLog = MakeShared<FFlockRecordingLogger>();
 	const TSharedRef<FFlockHttpClient> TicketClient = MakeShared<FFlockHttpClient>(Fake, TicketLog);

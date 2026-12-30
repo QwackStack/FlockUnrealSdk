@@ -2149,7 +2149,7 @@ bool FFlockSessionEveryRouteTest::RunTest(const FString& Parameters)
 	const TCHAR* Routes[] = { TEXT("Host"), TEXT("Join"), TEXT("Read"), TEXT("ReadCurrent"), TEXT("Heartbeat"), TEXT("Leave"), TEXT("End"),
 		TEXT("MakeHost"), TEXT("PublishConnection"), TEXT("PublishSeatConnection"), TEXT("RequestJoinToken"), TEXT("VerifyJoinToken"),
 		TEXT("ReadStunServers"), TEXT("RelayLogins"), TEXT("QuickJoin"), TEXT("JoinById"), TEXT("Browse"), TEXT("Update"), TEXT("Kick"), TEXT("NewJoinCode"),
-		TEXT("FindReplacementPlayers"), TEXT("StopFindingReplacementPlayers") };
+		TEXT("FindReplacementPlayers"), TEXT("StopFindingReplacementPlayers"), TEXT("WaitForUpdates") };
 	// Every route the file defines is one of these, so a route added without its line here fails.
 	const FString Definition = TEXT("FFlockRequestHandle FFlockMultiplayerSessionRequests::");
 	for (int32 At = Text.Find(Definition, ESearchCase::CaseSensitive); At != INDEX_NONE;
@@ -2202,7 +2202,7 @@ bool FFlockSessionEveryRouteTest::RunTest(const FString& Parameters)
 	{
 		TestEqualSensitive(FString::Printf(TEXT("%s went out as A"), *Request.Url), FFlockFakePartyServer::PlayerOf(Request), SessionPlayerA);
 	}
-	TestEqual(TEXT("seventeen routes were driven, and a read of the session a stop found no search in"), F.Server->Requests.Num(), 18);
+	TestEqual(TEXT("eighteen routes were driven, and a read of the session a stop found no search in"), F.Server->Requests.Num(), 19);
 	return true;
 }
 

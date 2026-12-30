@@ -127,6 +127,12 @@ default, about 6 requests a minute per player; 0 turns it off), after each chang
 `GetMyParty`. Only the newest reading changes the party: a reading sent before another one landed, or before one of
 the game's own changes finished, changes nothing, so the party never steps back to an older state.
 
+Between those reads the server tells the SDK that something changed, and the party is read again within about two seconds: another
+player's change does not wait for the refresh. While a party, a search or a session is held, the SDK keeps one request open for this,
+which the server answers when there is news or after at most 20 seconds. Nothing depends on it: where it cannot run (a server without live
+updates, or an **Http Timeout Seconds** under 1.5), the reads go on at their intervals. With Party Refresh Seconds at 0 the party is
+not read this way either.
+
 | Event | Raised when |
 |---|---|
 | `OnMembersChanged` | someone joined, left or was removed |
@@ -352,7 +358,8 @@ While the player holds a session, the SDK keeps the seat with a **heartbeat** at
 game's timeouts (every 20 s at the defaults). Every session route answers the whole session, so each heartbeat's answer,
 and each call's, brings the session up to date: the game needs no reads of its own to see players come and go. Only the
 newest reading changes the session; one sent before another landed, or before one of the game's own changes finished,
-changes nothing.
+changes nothing. The server also tells the SDK when the session changed, and it is then read at once rather than at the next
+heartbeat (see [Keeping it current](#keeping-it-current)).
 
 The server gives a seat up when it stops hearing from the player (90 s by default; 60 s for the host, after which hosting
 moves on). Heartbeats run from the core ticker, which keeps ticking while a desktop game is minimized or covered; a game
@@ -629,7 +636,8 @@ Session->StopFindingReplacementPlayers(nullptr);   // players already seated kee
 
 ### How a search ends
 
-The SDK checks a search every 3 seconds (2.25 to 3.75, so players do not ask in step). `FFlockMatchmakingResult` holds how
+The SDK checks a search every 3 seconds (2.25 to 3.75, so players do not ask in step), and as soon as the server tells it that the
+search changed. `FFlockMatchmakingResult` holds how
 it ended:
 
 | `Outcome` | When |
@@ -1028,8 +1036,9 @@ Called again for the session the game plays, Travel To Session does this device'
 | a player | a player | waits for the new host in the level it is in, then connects; the engine closes the old connection as it sets off |
 | a player in the host's game | a player, the same host | answers `connected` at once and keeps its connection: a level's Begin Play that calls it runs on every player that arrives |
 
-Games hear On Host Changed within about 20 s of a host leaving (the next heartbeat brings the change) and are back in the new
-host's game about 10 s later (measured with three players through the relay: told 18 s on, back 31 s on); a host's game that stops
+Games hear On Host Changed within a second or two of a host leaving, or within about 20 s, at the next heartbeat, where the server
+sends no live updates. They are back in the new host's game about 10 s later (measured with three players through the relay, before
+live updates: told 18 s on, back 31 s on); a host's game that stops
 without leaving is replaced a little over a minute on (Flock's host timeout of 60 s, then its sweep; measured: told 65 s on, back
 80 s on). Everything the old host held is gone: its
 actors, its game state and its level's state. Keep what a new host needs on every player, and rebuild from it.

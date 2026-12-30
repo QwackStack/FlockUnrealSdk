@@ -188,6 +188,9 @@ namespace FlockEndpoints
 	inline constexpr const TCHAR* CommandAddGameFunds = TEXT("game_command/add_game_funds");
 
 	// Matchmaking — the queue list needs only the API key; queues are found by name from it, so one read serves every name.
+	/** Held by the server until something changes for the signed-in player, or the wait asked for is over. */
+	inline constexpr const TCHAR* LiveUpdates = TEXT("live/updates");
+
 	inline constexpr const TCHAR* MatchmakingQueues = TEXT("matchmaking/queues");
 	/** The same list in the same order (oldest first) by page, for a game with more queues than one read returns. */
 	inline constexpr const TCHAR* MatchmakingQueuesPage = TEXT("matchmaking/queues/page");

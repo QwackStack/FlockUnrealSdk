@@ -1,6 +1,7 @@
 // Copyright 2022, Qwacks. Licensed under the MIT License - see LICENSE.md.
 
 #include "Multiplayer/FlockMatchmaking.h"
+#include "Multiplayer/FlockLiveUpdates.h"
 #include "Dom/JsonObject.h"
 #include "Http/FlockErrorHints.h"
 #include "Multiplayer/FlockMultiplayerSession.h"
@@ -73,6 +74,8 @@ struct FFlockMatchmaking::FSearch
 	bool bCallerGaveUpWhileEnding = false;
 
 	UFlockParty* GetParty() const { return Party.Get(); }
+	/** True for any ticket while the leader's is still waited for. */
+	bool IsOfTicket(const FString& Id) const { return TicketId.IsEmpty() || TicketId.Equals(Id, ESearchCase::CaseSensitive); }
 	bool IsOfParty(const UFlockParty* Other) const { return bForParty && Other != nullptr && Party.Get() == Other; }
 };
 
@@ -857,6 +860,19 @@ void FFlockMatchmaking::Check(const TSharedRef<FSearch>& Checked)
 				Self->CheckStopped(Stopped.ToSharedRef(), Failure);
 			}
 		});
+	if (Checked->Check.IsValid())
+	{
+		Checked->Check->SetHears(Checked->Check->GetName(), [WeakSearch](const FFlockLiveUpdate* Update)
+		{
+			const TSharedPtr<FSearch> Hearing = WeakSearch.Pin();
+			return Update == nullptr || (Hearing.IsValid() && Update->IsAboutASearch() && Hearing->IsOfTicket(Update->TicketId));
+		});
+	}
+}
+
+bool FFlockMatchmaking::IsChecking(const FString& TicketId) const
+{
+	return Search.IsValid() && Search->Check.IsValid() && Search->Check->IsRunning() && Search->IsOfTicket(TicketId);
 }
 
 void FFlockMatchmaking::StopChecking(const TSharedRef<FSearch>& Checked)
@@ -936,7 +952,9 @@ FFlockRequestHandle FFlockMatchmaking::ReadForParty(int32 SignInNumber, TFunctio
 			return;
 		}
 		Log->LogDebug(FString::Printf(TEXT("The party refresh could not read the player's search this time: %s"), *Read.Error.Message));
-		OnRead(FFlockMatchmakingTicketRead());
+		FFlockMatchmakingTicketRead NotRead;
+		NotRead.RetryAfterSeconds = Read.Error.RetryAfterSeconds;
+		OnRead(NotRead);
 	});
 }
 

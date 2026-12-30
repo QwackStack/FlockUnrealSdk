@@ -1,6 +1,7 @@
 // Copyright 2022, Qwacks. Licensed under the MIT License - see LICENSE.md.
 
 #include "Multiplayer/FlockMultiplayerSessions.h"
+#include "Multiplayer/FlockLiveUpdates.h"
 #include "Http/FlockErrorHints.h"
 #include "Multiplayer/Relay/FlockBridgeMessages.h"
 #include "UObject/Package.h"
@@ -650,11 +651,16 @@ FFlockRequestHandle FFlockMultiplayerSessions::ReadForParty(int32 SignInNumber, 
 	return ReadNumbered(SignInNumber, FString(), MoveTemp(OnRead), /*bTryOnce*/ true);
 }
 
+bool FFlockMultiplayerSessions::LeavesToAnotherAnswer(const FFlockNumberedSessionReading& Read)
+{
+	// A host or join on its way, or one given up, says itself what the player is seated in.
+	return Read.bFound && !HoldsSession(Read.Session.Id) && (Read.Number <= ReadsSettledThrough || SeatingCalls->IsAnyUnsettled());
+}
+
 UFlockMultiplayerSession* FFlockMultiplayerSessions::TakeForParty(const FFlockNumberedSessionReading& Read, const FString& PlayerId,
 	const TArray<FFlockPartyMember>& Members)
 {
-	// A host or join on its way, or one given up, says itself what the player is seated in.
-	if (!Read.bFound || !IsStillCurrent(Read.SignInNumber) || Read.Number <= ReadsSettledThrough || SeatingCalls->IsAnyUnsettled())
+	if (!Read.bFound || !IsStillCurrent(Read.SignInNumber) || LeavesToAnotherAnswer(Read))
 	{
 		return nullptr;
 	}
@@ -983,15 +989,12 @@ void FFlockMultiplayerSessions::KeepReadingForRelayedPlayers()
 				Self->RelayedPlayersReadStopped(SessionId, ReadFor, Failure);
 			}
 		});
+	LetHear(RelayedPlayersRead);
 }
 
 void FFlockMultiplayerSessions::StopReadingForRelayedPlayers()
 {
-	if (RelayedPlayersRead.IsValid())
-	{
-		RelayedPlayersRead->Stop();
-		RelayedPlayersRead.Reset();
-	}
+	StopReader(RelayedPlayersRead);
 	RelayedPlayersReadFor.Reset();
 }
 
@@ -1009,6 +1012,7 @@ void FFlockMultiplayerSessions::RelayedPlayersReadStopped(const FString& Session
 		LearnWhyItEnded(HeldNow, Failure, nullptr, []() {});
 		return;
 	}
+	HandOn(RelayedPlayersRead);
 	Logger->LogWarning(FString::Printf(TEXT("The session is no longer read every 2 s for players joining through Flock's relay: %s. The heartbeats "
 		"still bring their relay addresses, about every 20 s."), *Failure.ReasonAndFix()));
 }
@@ -1263,15 +1267,63 @@ void FFlockMultiplayerSessions::KeepReadingForConnection()
 				Self->ConnectionWaitStopped(SessionId, Failure);
 			}
 		});
+	LetHear(ConnectionWait);
+}
+
+const TSharedPtr<FFlockRepeatingCall>& FFlockMultiplayerSessions::SessionReader() const
+{
+	return ConnectionWait.IsValid() && ConnectionWait->IsRunning() ? ConnectionWait
+		: RelayedPlayersRead.IsValid() && RelayedPlayersRead->IsRunning() ? RelayedPlayersRead : Heartbeat;
+}
+
+void FFlockMultiplayerSessions::LetHear(const TSharedPtr<FFlockRepeatingCall>& Reader)
+{
+	if (!Reader.IsValid())
+	{
+		return;
+	}
+	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
+	const TWeakPtr<FFlockRepeatingCall> WeakReader = Reader;
+	Reader->SetHears(TEXT("Session"), [WeakSelf, WeakReader](const FFlockLiveUpdate* Update)
+	{
+		const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
+		if (!Self.IsValid() || Self->SessionReader() != WeakReader.Pin())
+		{
+			return false;
+		}
+		const UFlockMultiplayerSession* HeldNow = Self->Held.Get();
+		return Update == nullptr
+			|| (HeldNow != nullptr && Update->IsAboutASession() && Update->SessionId.Equals(HeldNow->Id, ESearchCase::CaseSensitive));
+	});
+}
+
+void FFlockMultiplayerSessions::StopReader(TSharedPtr<FFlockRepeatingCall>& Reader)
+{
+	if (!Reader.IsValid())
+	{
+		return;
+	}
+	const TSharedPtr<FFlockRepeatingCall> Stopped = Reader;
+	const bool bWasRunning = Stopped->IsRunning();
+	Stopped->Stop();
+	Reader.Reset();
+	if (bWasRunning)
+	{
+		HandOn(Stopped);
+	}
+}
+
+void FFlockMultiplayerSessions::HandOn(const TSharedPtr<FFlockRepeatingCall>& Stopped)
+{
+	if (Stopped.IsValid() && Stopped->OwesARead())
+	{
+		RepeatingCalls->SendSoon(SessionReader());
+	}
 }
 
 void FFlockMultiplayerSessions::StopReadingForConnection()
 {
-	if (ConnectionWait.IsValid())
-	{
-		ConnectionWait->Stop();
-		ConnectionWait.Reset();
-	}
+	StopReader(ConnectionWait);
 }
 
 void FFlockMultiplayerSessions::ConnectionWaitStopped(const FString& SessionId, const FFlockError& Failure)
@@ -1286,6 +1338,7 @@ void FFlockMultiplayerSessions::ConnectionWaitStopped(const FString& SessionId, 
 		LearnWhyItEnded(HeldNow, Failure, nullptr, []() {});
 		return;
 	}
+	HandOn(ConnectionWait);
 	Logger->LogWarning(FString::Printf(TEXT("The session is no longer read while waiting for the host's address: %s. The heartbeats still "
 		"bring it, about every 20 s."), *Failure.Message));
 }
@@ -1569,6 +1622,11 @@ void FFlockMultiplayerSessions::SettleReadsSentSoFar(int32 SignInNumber)
 	if (SignInNumber == CurrentSignInNumber())
 	{
 		ReadsSettledThrough = ReadsSent;
+		// The reading an update asked for is dropped now, and may be the only one to show what changed after this did.
+		if (const TSharedPtr<FFlockRepeatingCall> Reader = SessionReader(); Reader.IsValid() && Reader->IsWaitingForAnswer() && Reader->OwesARead())
+		{
+			RepeatingCalls->SendSoon(Reader);
+		}
 	}
 }
 
@@ -2022,6 +2080,7 @@ void FFlockMultiplayerSessions::KeepHeartbeating()
 	{
 		return;
 	}
+	const TSharedPtr<FFlockRepeatingCall> Before = Heartbeat;
 	StopHeartbeating();
 	const FString SessionId = HeldNow->Id;
 	const int32 SignInNumber = HeldNow->SignInNumber;
@@ -2050,6 +2109,14 @@ void FFlockMultiplayerSessions::KeepHeartbeating()
 				Self->HeartbeatStopped(SessionId, Failure);
 			}
 		});
+	// Its interval stays, as it is also what keeps the seat.
+	LetHear(Heartbeat);
+	HandOn(Before);
+	// A change heard while the call that brought the session was on its way concerned nothing held yet.
+	if (!Before.IsValid() && RepeatingCalls->IsRunning(FFlockLiveUpdates::CallName))
+	{
+		RepeatingCalls->SendSoon(Heartbeat);
+	}
 }
 
 void FFlockMultiplayerSessions::StopHeartbeating()

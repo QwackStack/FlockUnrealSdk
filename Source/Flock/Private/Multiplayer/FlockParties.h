@@ -32,6 +32,10 @@ struct FFlockPartyRefresh
 	FFlockMatchmakingTicketRead Ticket;
 	/** The session the player is seated in, which is how a member's game learns of one the leader hosted; bFound false when it was not read. */
 	FFlockNumberedSessionReading Session;
+	/** Asked for by a live update, which may be about any of the three. */
+	bool bAskedFor = false;
+	bool bSessionReadFailed = false;
+	double SessionRetryAfterSeconds = 0.0;
 };
 
 /**
@@ -159,6 +163,8 @@ private:
 	/** Kept alive by this while it is the player's. */
 	TStrongObjectPtr<UFlockParty> Held;
 	TSharedPtr<FFlockRepeatingCall> Refresh;
+	/** The refresh on its way repeats one that could not read what changed. */
+	bool bRefreshingOnceMore = false;
 	int32 ReadsSent = 0;
 	/** Reads numbered at or below this change nothing when they land. */
 	int32 ReadsSettledThrough = 0;

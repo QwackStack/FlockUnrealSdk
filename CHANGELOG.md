@@ -55,6 +55,11 @@ matchmaking fill the seats of players who left.
 
 ### Changed
 
+- **Changes to a party, a search or a session are heard within about two seconds**, where they waited for the next background read (up to 10 seconds
+  for a party, 20 for a session). While one is held, the SDK keeps one request open that the server answers when something changed. The
+  background reads go on as before, so a server without live updates changes nothing. A party is not read this way either with Party Refresh
+  Seconds at 0. **What you need to do:** nothing.
+- **Asking for the player's session when they have none is no longer a warning in the log.** It is an ordinary answer, now logged with debug logs on.
 - **A playtest build with an ordinary Game Version and no Playtest ID joins the game's newest playtest** (Protokite Playtest). It found no playtest
   before. **What you need to do:** set Playtest ID in a build you send to players. Turn Enable Playtesting off in a build that must join none.
   A game that starts the Flock SDK from code with a playtest's version ID, and a Game Version that is not that playtest's `pt-` name, must set

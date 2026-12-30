@@ -292,7 +292,7 @@ bool FFlockConnectingPortRangeTest::RunTest(const FString& Parameters)
 	const TSharedRef<FSessionAnswer> Edge = F.Publish(Session, 65535);
 	F.FramesUntil([&]() { return Edge->bAnswered; });
 	TestTrue(TEXT("65535 is a port"), Edge->Succeeded());
-	TestEqual(TEXT("the relay route and one publish"), F.Server->Requests.Num(), Before + 2);
+	TestEqual(TEXT("the relay route, one publish and the wait for live updates"), F.Server->Requests.Num(), Before + 3);
 	return true;
 }
 

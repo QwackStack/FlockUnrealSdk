@@ -1,6 +1,7 @@
 // Copyright 2022, Qwacks. Licensed under the MIT License - see LICENSE.md.
 
 #include "Multiplayer/FlockParties.h"
+#include "Multiplayer/FlockLiveUpdates.h"
 #include "Http/FlockErrorHints.h"
 #include "UObject/Package.h"
 
@@ -682,6 +683,14 @@ void FFlockParties::TakeRefresh(const FFlockPartyRefresh& Refreshed)
 	{
 		return;
 	}
+	// Once more and no further, so a server that keeps failing is asked at the refresh's interval.
+	const bool bMissedWhatChanged = Refreshed.bAskedFor
+		&& (!Refreshed.Ticket.bRead || Refreshed.bSessionReadFailed || Sessions->LeavesToAnotherAnswer(Refreshed.Session));
+	bRefreshingOnceMore = bMissedWhatChanged && !bRefreshingOnceMore;
+	if (bRefreshingOnceMore)
+	{
+		RepeatingCalls->SendSoon(Refresh, RepeatingCalls->Now() + FMath::Max(Refreshed.Ticket.RetryAfterSeconds, Refreshed.SessionRetryAfterSeconds));
+	}
 	const TStrongObjectPtr<UFlockMultiplayerSession> Hosted(Sessions->TakeForParty(Refreshed.Session, Party->PlayerId, Party->Members));
 	// The session held until now ended to make way, and a handler of its end may have signed out or left the party.
 	if (Hosted.IsValid() && !Hosted->HasEnded() && !Party->HasEnded())
@@ -694,9 +703,10 @@ FFlockRequestHandle FFlockParties::ReadForRefresh(int32 SignInNumber, TFunction<
 {
 	const TSharedRef<FFlockRequestsInTurn> InTurn = FFlockRequestsInTurn::Make();
 	const TWeakPtr<FFlockParties> WeakSelf = AsShared();
+	const bool bAskedFor = Refresh.IsValid() && Refresh->OwesARead();
 	InTurn->Send([&]()
 	{
-		return ReadNumbered(SignInNumber, FString(), [WeakSelf, SignInNumber, InTurn, OnRead](TFlockResult<FFlockPartyRead> Read)
+		return ReadNumbered(SignInNumber, FString(), [WeakSelf, SignInNumber, InTurn, bAskedFor, OnRead](TFlockResult<FFlockPartyRead> Read)
 		{
 			if (!Read.bSuccess)
 			{
@@ -718,11 +728,12 @@ FFlockRequestHandle FFlockParties::ReadForRefresh(int32 SignInNumber, TFunction<
 			const FFlockPartyRead PartyRead = Read.Value;
 			InTurn->Send([&]()
 			{
-				return Self->Matchmaking->ReadForParty(SignInNumber, [WeakSelf, SignInNumber, InTurn, PartyRead, OnRead](const FFlockMatchmakingTicketRead& Ticket)
+				return Self->Matchmaking->ReadForParty(SignInNumber, [WeakSelf, SignInNumber, InTurn, PartyRead, bAskedFor, OnRead](const FFlockMatchmakingTicketRead& Ticket)
 				{
 					FFlockPartyRefresh Refreshed;
 					Refreshed.Party = PartyRead;
 					Refreshed.Ticket = Ticket;
+					Refreshed.bAskedFor = bAskedFor;
 					const TSharedPtr<FFlockParties> Reader = WeakSelf.Pin();
 					// A leader hosts for the party with this game's own call, so one already in a session has none to learn of.
 					const bool bLeadsInASession = Reader.IsValid() && Reader->Sessions->GetHeld() != nullptr
@@ -738,6 +749,8 @@ FFlockRequestHandle FFlockParties::ReadForRefresh(int32 SignInNumber, TFunction<
 						{
 							// A failed read leaves the session to the next refresh; the party's own reading stands.
 							FFlockPartyRefresh WithSession = Refreshed;
+							WithSession.bSessionReadFailed = !Seated.bSuccess;
+							WithSession.SessionRetryAfterSeconds = Seated.Error.RetryAfterSeconds;
 							WithSession.Session = Seated.bSuccess ? Seated.Value : FFlockNumberedSessionReading();
 							OnRead(TFlockResult<FFlockPartyRefresh>::Ok(WithSession));
 						});
@@ -778,6 +791,11 @@ void FFlockParties::SettleReadsSentSoFar(int32 SignInNumber)
 	if (SignInNumber == CurrentSignInNumber())
 	{
 		ReadsSettledThrough = ReadsSent;
+		// The refresh an update asked for is dropped now, and may be the only one to show what changed after this did.
+		if (Refresh.IsValid() && Refresh->IsWaitingForAnswer() && Refresh->OwesARead())
+		{
+			RepeatingCalls->SendSoon(Refresh);
+		}
 	}
 }
 
@@ -852,6 +870,21 @@ void FFlockParties::KeepRefreshing()
 		{
 			Log->LogWarning(FString::Printf(TEXT("The party is no longer refreshed: %s. GetMyParty starts it again."), *Failure.Message));
 		});
+	if (Refresh.IsValid())
+	{
+		// A refresh reads the player's own search and session too, which is how a member's game learns of the leader's.
+		Refresh->SetHears(Refresh->GetName(), [WeakSelf](const FFlockLiveUpdate* Update)
+		{
+			const TSharedPtr<FFlockParties> Self = WeakSelf.Pin();
+			return Self.IsValid() && (Update == nullptr || Update->IsAboutAParty() || Update->SaysTheyWereSeated()
+				|| (Update->IsAboutASearch() && !Self->Matchmaking->IsChecking(Update->TicketId)));
+		});
+		// A change heard while the call that brought the party was on its way concerned nothing held yet.
+		if (RepeatingCalls->IsRunning(FFlockLiveUpdates::CallName))
+		{
+			RepeatingCalls->SendSoon(Refresh);
+		}
+	}
 }
 
 void FFlockParties::StopRefreshing()
@@ -861,6 +894,7 @@ void FFlockParties::StopRefreshing()
 		Refresh->Stop();
 		Refresh.Reset();
 	}
+	bRefreshingOnceMore = false;
 }
 
 bool FFlockParties::RequireSignedIn(int32& OutSignInNumber, FString& OutPlayerId, const FFlockOnParty& OnComplete) const

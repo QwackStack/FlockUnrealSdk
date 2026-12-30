@@ -25,6 +25,8 @@ struct FFlockMatchmakingTicketRead
 	bool bRead = false;
 	bool bHasTicket = false;
 	FFlockMatchmakingTicketReading Ticket;
+	/** How long the server asked to wait, for one it did not answer. */
+	double RetryAfterSeconds = 0.0;
 };
 
 /**
@@ -55,6 +57,9 @@ public:
 
 	/** True while a search of this party is known here and has not ended. */
 	bool IsSearching(const UFlockParty* Party) const;
+
+	/** Whether a check of this ticket runs, or of the party's search still waited for: it hears what changes on it. */
+	bool IsChecking(const FString& TicketId) const;
 
 	/**
 	 * The player's own ticket, read with each party refresh so a member's game learns of the leader's search. A read that

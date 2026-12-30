@@ -79,6 +79,8 @@ public:
 	 * hosted for the party. Tried once: the next refresh asks again.
 	 */
 	FFlockRequestHandle ReadForParty(int32 SignInNumber, TFunction<void(TFlockResult<FFlockNumberedSessionReading>)> OnRead);
+	/** Whether the reading found a session this game does not hold and TakeForParty leaves to a host, join or change still settling, so it is worth reading again. */
+	bool LeavesToAnotherAnswer(const FFlockNumberedSessionReading& Read);
 	/** Holds the session that reading brought when a member of the party hosts it and this game did not have it; null for any other. */
 	UFlockMultiplayerSession* TakeForParty(const FFlockNumberedSessionReading& Read, const FString& PlayerId, const TArray<FFlockPartyMember>& Members);
 	FFlockRequestHandle PublishConnection(UFlockMultiplayerSession* Session, const FString& Mode, const FFlockCommandData& Values,
@@ -281,6 +283,14 @@ private:
 	/** Reads the held session every 2 s while any call waits for its address; its answers are readings like a heartbeat's. */
 	void KeepReadingForConnection();
 	void StopReadingForConnection();
+	/** The running call whose answers bring the held session up to date soonest: a wait's read, else the relayed players', else the heartbeat. */
+	const TSharedPtr<FFlockRepeatingCall>& SessionReader() const;
+	/** Has Reader hear changes to the held session while it is the session's reader. */
+	void LetHear(const TSharedPtr<FFlockRepeatingCall>& Reader);
+	/** Stops it; the read an update asked of it is left to the reader after it. */
+	void StopReader(TSharedPtr<FFlockRepeatingCall>& Reader);
+	/** Has the reader after it make the read an update asked of Stopped and it did not make. */
+	void HandOn(const TSharedPtr<FFlockRepeatingCall>& Stopped);
 	/** A seat the server no longer has ends the session; any other refusal leaves the wait to the heartbeats' answers. */
 	void ConnectionWaitStopped(const FString& SessionId, const FFlockError& Failure);
 

@@ -18,6 +18,7 @@ class FFlockMatchmaking;
 class FFlockMatchmakingRequests;
 class FFlockMultiplayerSessions;
 class FFlockParties;
+class FFlockLiveUpdates;
 class FFlockPartyRequests;
 
 /**
@@ -168,5 +169,6 @@ private:
 	TSharedRef<FFlockMultiplayerSessions> Sessions;
 	TSharedRef<FFlockMatchmaking> Matchmaking;
 	TSharedRef<FFlockParties> Parties;
+	TSharedRef<FFlockLiveUpdates> LiveUpdates;
 	FTSTicker::FDelegateHandle TickerHandle;
 };

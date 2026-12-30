@@ -84,6 +84,9 @@ public:
 	/** Every request this fake served itself (party and session requests go to their own fakes), in order. */
 	TArray<FFlockHttpRequest> Requests;
 
+	/** Answers, holds or passes on a request before any fake here sees it; true when it took it. */
+	TFunction<bool(const FFlockHttpRequest&, const TFunction<void(FFlockHttpResponse)>&, FFlockRequestHandle&)> TakesFirst;
+
 	FFlockFakeMatchmakingServer()
 	{
 		const TSharedRef<FFlockFakePartyServer> PartiesHeld = Parties;
@@ -275,6 +278,11 @@ public:
 
 	virtual FFlockRequestHandle SendAsync(const FFlockHttpRequest& Request, TFunction<void(FFlockHttpResponse)> OnComplete) override
 	{
+		FFlockRequestHandle Taken;
+		if (TakesFirst && TakesFirst(Request, OnComplete, Taken))
+		{
+			return Taken;
+		}
 		FString Path;
 		Request.Url.Split(TEXT("/v1/"), nullptr, &Path);
 		if (Path == TEXT("party") || Path.StartsWith(TEXT("party/"), ESearchCase::CaseSensitive))

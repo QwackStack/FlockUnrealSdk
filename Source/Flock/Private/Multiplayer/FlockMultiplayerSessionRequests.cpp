@@ -121,6 +121,25 @@ FFlockRequestHandle FFlockMultiplayerSessionRequests::Browse(int32 SignInNumber,
 		MoveTemp(OnComplete));
 }
 
+FFlockRequestHandle FFlockMultiplayerSessionRequests::WaitForUpdates(int32 SignInNumber, const FString& Cursor, int32 WaitSeconds,
+	TFunction<void(TFlockResult<FFlockLiveUpdatesReading>)> OnComplete)
+{
+	const TSharedRef<FFlockHttpClient> ClientRef = Client;
+	FString RequestUrl = FString::Printf(TEXT("%s?wait=%d"), *Url(FlockEndpoints::LiveUpdates), WaitSeconds);
+	if (!Cursor.IsEmpty())
+	{
+		RequestUrl += TEXT("&after=") + FlockEndpoints::Encode(Cursor);
+	}
+	return SendAs<FFlockLiveUpdatesReading>(SignInNumber, TEXT("Wait for live updates"), /*bIdempotent*/ true,
+		[ClientRef, RequestUrl](const TMap<FString, FString>& Headers, TFunction<void(TFlockResult<FFlockLiveUpdatesReading>)> OnResult)
+		{
+			return ClientRef->Get<FFlockLiveUpdatesReading>(RequestUrl, Headers, MoveTemp(OnResult));
+		},
+		MoveTemp(OnComplete),
+		// The reads go on at their intervals whatever happens to this one, so no failure of it is logged as a failed call.
+		[](const FFlockError&) { return true; }, /*MaxRetriesOverride*/ 0);
+}
+
 FFlockRequestHandle FFlockMultiplayerSessionRequests::Update(int32 SignInNumber, const FString& SessionId,
 	const FFlockMultiplayerSessionSettings& Settings, FOnSession OnComplete)
 {

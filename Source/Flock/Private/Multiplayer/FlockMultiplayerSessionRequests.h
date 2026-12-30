@@ -7,6 +7,7 @@
 #include "Http/FlockProviderBase.h"
 #include "Models/FlockCommandModels.h"
 #include "Models/FlockMultiplayerModels.h"
+#include "Multiplayer/FlockLiveUpdates.h"
 #include "Multiplayer/Relay/FlockRelayLogin.h"
 
 /**
@@ -36,6 +37,13 @@ public:
 	/** Mode and Map empty ask for any. */
 	FFlockRequestHandle Browse(int32 SignInNumber, const FString& Mode, const FString& Map, int32 Page, int32 Limit,
 		TFunction<void(TFlockResult<TFlockPage<FFlockMultiplayerSessionListing>>)> OnComplete);
+
+	/**
+	 * What changed for the player after Cursor (empty for the first request), held by the server for up to WaitSeconds. Never sent
+	 * again by itself: one that ends without news is normal, and the next asks from the same place.
+	 */
+	FFlockRequestHandle WaitForUpdates(int32 SignInNumber, const FString& Cursor, int32 WaitSeconds,
+		TFunction<void(TFlockResult<FFlockLiveUpdatesReading>)> OnComplete);
 
 	/** Retried: the same settings given again change nothing. */
 	FFlockRequestHandle Update(int32 SignInNumber, const FString& SessionId, const FFlockMultiplayerSessionSettings& Settings, FOnSession OnComplete);

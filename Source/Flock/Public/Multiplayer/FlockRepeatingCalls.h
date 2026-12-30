@@ -9,6 +9,8 @@
 #include "Http/FlockResult.h"
 #include "Http/FlockRetryHandler.h"
 
+struct FFlockLiveUpdate;
+
 /** What every repeating call shares with its owner: the current sign-in, the clock, the jitter and the log. */
 struct FFlockRepeatingCallsShared
 {
@@ -16,6 +18,10 @@ struct FFlockRepeatingCallsShared
 	TFunction<double()> Now;
 	TFunction<double()> NextRoll;
 	TSharedPtr<IFlockLogger> Logger;
+	/** When a call may be brought forward to, by what it reads and its sign-in: calls that read the same thing share it. */
+	TMap<FString, double> NotBefore;
+	/** Until when the server asked a call to wait, by its name and sign-in, so one started again under the name waits too. */
+	TMap<FString, double> PausedUntil;
 };
 
 /** One call the SDK repeats. Stop() ends it, and nothing it was waiting for is used afterwards. */
@@ -26,6 +32,7 @@ public:
 		double InIntervalSeconds)
 		: Shared(InShared)
 		, Name(InName)
+		, Reads(InName)
 		, SignInNumber(InSignInNumber)
 		, IntervalSeconds(InIntervalSeconds)
 	{
@@ -38,6 +45,20 @@ public:
 
 	/** Repeats at another interval from now on: a shorter one brings the next request forward, a longer one starts after it. */
 	void SetIntervalSeconds(double Seconds);
+
+	/**
+	 * Says which of the server's live updates this call's answer would show, so one goes out as soon as such an update comes. It gets
+	 * null when any update may have been missed. A call never given one hears none. InReads names what it reads, the same for calls that
+	 * read the same thing.
+	 */
+	void SetHears(const FString& InReads, TFunction<bool(const FFlockLiveUpdate*)> InHears)
+	{
+		Reads = InReads;
+		Hears = MoveTemp(InHears);
+	}
+
+	/** Asked for by SendSoon and not answered since; whoever stops the call hands that on. */
+	bool OwesARead() const { return bOwesARead; }
 
 	/** False once stopped, or once the sign-in it started under has ended. */
 	bool IsRunning() const { return !bStopped && SignInNumber == Shared->CurrentSignInNumber(); }
@@ -55,14 +76,30 @@ public:
 
 private:
 	friend class FFlockRepeatingCalls;
+	friend class FFlockLiveUpdates;
+
+	FString InThisSignIn(const FString& What) const { return FString::Printf(TEXT("%s %d"), *What, SignInNumber); }
+	/** Asked for sooner than its interval, it goes no earlier than this: a moment after the last request for the same thing, or when the server said. */
+	double GetNotBefore() const { return Shared->NotBefore.FindRef(InThisSignIn(Reads)); }
+	double GetPausedUntil() const { return Shared->PausedUntil.FindRef(InThisSignIn(Name)); }
+	void HoldUntil(double Time)
+	{
+		double& NotBefore = Shared->NotBefore.FindOrAdd(InThisSignIn(Reads));
+		NotBefore = FMath::Max(NotBefore, Time);
+	}
 
 	TSharedRef<FFlockRepeatingCallsShared> Shared;
 	FString Name;
+	FString Reads;
 	int32 SignInNumber = 0;
 	double IntervalSeconds = 0.0;
 	double DueAt = 0.0;
 	bool bWaitingForAnswer = false;
 	bool bStopped = false;
+	/** Asked for while its answer was on its way, which may be older than what changed. */
+	bool bAskedAgain = false;
+	bool bOwesARead = false;
+	TFunction<bool(const FFlockLiveUpdate*)> Hears;
 	FFlockRequestHandle InFlight;
 	TFunction<void()> SendOnce;
 };
@@ -110,16 +147,20 @@ public:
 				return;
 			}
 			Sending->bWaitingForAnswer = true;
+			Sending->HoldUntil(SharedState->Now() + (Sending->Hears ? ShortestSecondsBetweenReads : ShortestSeconds));
 			const double Roll = SharedState->NextRoll();
 			const TSharedRef<FFlockRepeatingCall> Answering = Sending.ToSharedRef();
 			Sending->InFlight = Send([Answering, SharedState, Roll, UseAnswer, StoppedByFailure](TFlockResult<T> Result)
 			{
 				double RetryAfter = 0.0;
+				bool bAnswered = false;
 				// Stopped, or its sign-in ended, while the answer was on its way: nothing is used.
 				if (Answering->IsRunning())
 				{
 					if (Result.bSuccess)
 					{
+						bAnswered = true;
+						Answering->bOwesARead = Answering->bAskedAgain;
 						if (UseAnswer)
 						{
 							UseAnswer(Result.Value);
@@ -128,6 +169,11 @@ public:
 					else if (IsWorthAnotherTry(Result.Error))
 					{
 						RetryAfter = Result.Error.bHasRetryAfter ? Result.Error.RetryAfterSeconds : 0.0;
+						if (RetryAfter > 0.0)
+						{
+							Answering->HoldUntil(SharedState->Now() + RetryAfter);
+							SharedState->PausedUntil.Add(Answering->InThisSignIn(Answering->Name), SharedState->Now() + RetryAfter);
+						}
 						SharedState->Logger->LogDebug(FString::Printf(TEXT("%s failed, trying again in %.1f s: %s"),
 							*Answering->Name, FMath::Max(JitteredWait(Answering->IntervalSeconds, Roll), RetryAfter), *Result.Error.Message));
 					}
@@ -143,15 +189,34 @@ public:
 				Answering->bWaitingForAnswer = false;
 				// The interval as the answer left it.
 				Answering->DueAt = SharedState->Now() + FMath::Max(JitteredWait(Answering->IntervalSeconds, Roll), RetryAfter);
+				const bool bGoesSoon = bAnswered && Answering->bAskedAgain;
+				Answering->bAskedAgain = false;
+				if (bGoesSoon)
+				{
+					BringForward(*Answering);
+				}
 			});
 		};
-		Call->DueAt = Shared->Now() + JitteredWait(IntervalSeconds, Shared->NextRoll());
+		ForgetTimesPast();
+		Call->DueAt = FMath::Max(Shared->Now() + JitteredWait(IntervalSeconds, Shared->NextRoll()), Call->GetPausedUntil());
 		Calls.Add(Call);
 		return Call;
 	}
 
 	/** Sends every call that is due and not waiting for an answer; run once a frame. */
 	void SendThoseDue();
+
+	/** Whether a call that hears the server's live updates runs. */
+	bool AnyHearsUpdates() const;
+
+	/** Sends every call this update concerns as soon as it may go; null concerns them all. */
+	void SendThoseThatHear(const FFlockLiveUpdate* Update);
+
+	/** Sends the call without waiting for its interval: once the answer on its way is in, when there is one, as that may be older than what changed. Never before NotBefore, on Now()'s clock. */
+	void SendSoon(const TSharedPtr<FFlockRepeatingCall>& Call, double NotBefore = 0.0);
+
+	/** Whether a call of that name runs. */
+	bool IsRunning(const FString& Name) const;
 
 	/** Stops every call and cancels the requests on their way: Flock shutting down. */
 	void StopAll();
@@ -176,6 +241,17 @@ public:
 	static bool IsWorthAnotherTry(const FFlockError& Failure);
 
 private:
+	/** A call asked for before its interval waits this long after its last request, so one always asked for goes once a second at most. */
+	static constexpr double ShortestSeconds = 1.0;
+	/** The same for a call that hears updates: one party refresh is three requests, and the server allows a player 120 reads a minute. */
+	static constexpr double ShortestSecondsBetweenReads = 2.0;
+
+	/** Due as soon as it may go, never later than it was. */
+	static void BringForward(FFlockRepeatingCall& Call) { Call.DueAt = FMath::Min(Call.DueAt, FMath::Max(Call.Shared->Now(), Call.GetNotBefore())); }
+
+	/** Some names carry an id, so the times kept would otherwise grow with every one. */
+	void ForgetTimesPast();
+
 	bool CanStart(const FString& Name, double IntervalSeconds, bool bHasSend) const;
 
 	TSharedRef<FFlockRepeatingCallsShared> Shared;

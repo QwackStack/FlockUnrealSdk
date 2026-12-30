@@ -1,6 +1,7 @@
 // Copyright 2022, Qwacks. Licensed under the MIT License - see LICENSE.md.
 
 #include "Providers/FlockMultiplayerProvider.h"
+#include "Multiplayer/FlockLiveUpdates.h"
 #include "Multiplayer/FlockMatchmaking.h"
 #include "Multiplayer/FlockMatchmakingRequests.h"
 #include "Multiplayer/FlockMultiplayerSessionRequests.h"
@@ -28,6 +29,9 @@ FFlockMultiplayerProvider::FFlockMultiplayerProvider(const TSharedRef<FFlockHttp
 	, Parties(MakeShared<FFlockParties>(
 		MakeShared<FFlockPartyRequests>(InClient, InPolicy, InLogger, InSession, InVersionedApiUrl),
 		RepeatingCalls, Matchmaking, Sessions, InSession, InLogger, InPartyRefreshSeconds))
+	, LiveUpdates(MakeShared<FFlockLiveUpdates>(
+		MakeShared<FFlockMultiplayerSessionRequests>(InClient, InPolicy, InLogger, InSession, InVersionedApiUrl),
+		RepeatingCalls, InSession, InLogger, InClient->GetTimeoutSeconds()))
 {
 	SetAuthSession(InSession);
 }
@@ -72,6 +76,7 @@ bool FFlockMultiplayerProvider::Tick(float DeltaSeconds)
 	Matchmaking->EndIfSignInEnded();
 	Sessions->EndIfSignInEnded();
 	Sessions->MoveConnectingOn();
+	LiveUpdates->KeepListening();
 	RepeatingCalls->SendThoseDue();
 	return true;
 }
