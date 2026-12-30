@@ -3207,20 +3207,25 @@ bool FFlockHttpAnswerHeardAtTheEndTest::RunTest(const FString& Parameters)
 		FlockFinishRequestsBeforeShutdown();
 		TestEqual(TEXT("a request sent by an answer is heard before the wait ends"), FString::Join(Next->Answers, TEXT(",")), FString(TEXT("success")));
 	}
+	// The wait covers every request the engine has open, so the editor's own can make one long. A wait for itself is long every time.
+	constexpr int32 Tries = 3;
 	for (const bool bElsewhere : { true, false })
 	{
 		// A game may shut Flock down from what it does with an answer, which waits for the requests on their way.
-		const TSharedRef<FHeardHere> Heard = MakeShared<FHeardHere>();
-		double Waited = 0.0;
-		Send(Heard, 0.f, [&Waited]()
+		double Waited = 1.0;
+		for (int32 Try = 0; Try < Tries && Waited >= 1.0; ++Try)
 		{
-			const double Started = FPlatformTime::Seconds();
-			FlockFinishRequestsBeforeShutdown();
-			Waited = FPlatformTime::Seconds() - Started;
-		}, bElsewhere);
-		RunFrames(Heard);
-		TestEqual(TEXT("an answer that waits for the others is heard once"), FString::Join(Heard->Answers, TEXT(",")), FString(TEXT("success")));
-		TestTrue(TEXT("and does not wait for itself"), Waited < 1.0);
+			const TSharedRef<FHeardHere> Heard = MakeShared<FHeardHere>();
+			Send(Heard, 0.f, [&Waited]()
+			{
+				const double Started = FPlatformTime::Seconds();
+				FlockFinishRequestsBeforeShutdown();
+				Waited = FPlatformTime::Seconds() - Started;
+			}, bElsewhere);
+			RunFrames(Heard);
+			TestEqual(TEXT("an answer that waits for the others is heard once"), FString::Join(Heard->Answers, TEXT(",")), FString(TEXT("success")));
+		}
+		TestTrue(FString::Printf(TEXT("and does not wait for itself (%.2f s, heard on %s thread)"), Waited, bElsewhere ? TEXT("the engine's") : TEXT("the game")), Waited < 1.0);
 	}
 	{
 		const TSharedRef<FHeardHere> Heard = MakeShared<FHeardHere>();
@@ -3231,16 +3236,21 @@ bool FFlockHttpAnswerHeardAtTheEndTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("a cancelled one is answered once, as cancelled"), FString::Join(Heard->Answers, TEXT(",")), FString(TEXT("cancelled")));
 	}
 	{
-		AddExpectedMessagePlain(TEXT("No URL was specified"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+		AddExpectedMessagePlain(TEXT("No URL was specified"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 0);
 		FFlockHttpRequest Refused;
 		Refused.Method = TEXT("GET");
 		Refused.WhenAnswered = [](const FFlockHttpResponse&) {};
-		int32 Answers = 0;
-		Adapter.SendAsync(Refused, [&Answers](FFlockHttpResponse) { ++Answers; });
-		const double Started = FPlatformTime::Seconds();
-		FlockFinishRequestsBeforeShutdown();
-		TestEqual(TEXT("a request the engine refuses to start is answered once"), Answers, 1);
-		TestTrue(TEXT("and is not waited for"), FPlatformTime::Seconds() - Started < 1.0);
+		double Waited = 1.0;
+		for (int32 Try = 0; Try < Tries && Waited >= 1.0; ++Try)
+		{
+			int32 Answers = 0;
+			Adapter.SendAsync(Refused, [&Answers](FFlockHttpResponse) { ++Answers; });
+			const double Started = FPlatformTime::Seconds();
+			FlockFinishRequestsBeforeShutdown();
+			Waited = FPlatformTime::Seconds() - Started;
+			TestEqual(TEXT("a request the engine refuses to start is answered once"), Answers, 1);
+		}
+		TestTrue(FString::Printf(TEXT("and is not waited for (%.2f s)"), Waited), Waited < 1.0);
 	}
 	return true;
 }
