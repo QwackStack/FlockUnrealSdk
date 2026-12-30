@@ -469,7 +469,7 @@ bool FFlockMatchmakingSecondSearchTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-FLOCK_MATCHMAKING_TEST(FFlockMatchmakingSignInTest, "SignedOutIsRefusedWithoutARequestAndASignInThatEndsMidSearchEndsItSendingNothingMore")
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingSignInTest, "SignedOutIsRefusedWithoutARequestAndASignInThatEndsMidSearchCancelsItAsThatPlayer")
 bool FFlockMatchmakingSignInTest::RunTest(const FString& Parameters)
 {
 	FMatchmakingFixture F;
@@ -490,8 +490,16 @@ bool FFlockMatchmakingSignInTest::RunTest(const FString& Parameters)
 	F.Advance(3.0);
 	F.Advance(3.0);
 	TestEqual(TEXT("no check as the next player"), F.Server->Count(ERoute::ReadTicket), Checks);
-	TestEqual(TEXT("nothing sent as the next player"), F.Server->Count(ERoute::Cancel), 0);
+	TestEqualSensitive(TEXT("cancelled once, as the player who searched"), FString::Join(F.Server->PlayersOf(ERoute::Cancel), TEXT(",")), PlayerA);
+	TestEqualSensitive(TEXT("so nobody is matched with a player who left"), F.StatusOf(PlayerA), FString(TEXT("cancelled")));
 	TestFalse(TEXT("nothing held here"), F.Matchmaking().HasSearchForTesting());
+
+	// A sign-out does the same.
+	const FSearchAnswerRef Again = F.Find(FServer::Trio);
+	F.SignOut();
+	F.Frame();
+	TestTrue(TEXT("ended with the sign-out"), Again->WasCancelled());
+	TestEqualSensitive(TEXT("cancelled on the server too"), F.StatusOf(PlayerC), FString(TEXT("cancelled")));
 	return true;
 }
 
@@ -1050,7 +1058,8 @@ bool FFlockMatchmakingSwitchWhileMakingTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("the next player's search is made at once"), F.Server->Count(ERoute::Create), 2);
 	TestFalse(TEXT("and runs"), Next->bAnswered);
 	Making->Release();
-	TestEqual(TEXT("the old search's answer sends nothing as the next player"), F.Server->Count(ERoute::Cancel), 0);
+	TestEqualSensitive(TEXT("the old search is cancelled once it lands, as the player who made it"), FString::Join(F.Server->PlayersOf(ERoute::Cancel), TEXT(",")), PlayerA);
+	TestEqualSensitive(TEXT("the next player's search goes on"), F.StatusOf(PlayerC), FString(TEXT("queued")));
 	TestEqual(TEXT("answered once"), Found->Answers, 1);
 	TestEqual(TEXT("never checked"), F.Server->Count(ERoute::ReadTicket), 0);
 	Next->Handle.Cancel();
@@ -1385,6 +1394,180 @@ bool FFlockMatchmakingReadRefusedTest::RunTest(const FString& Parameters)
 		const TSharedPtr<FJsonObject> Object = JsonOf(Body);
 		TestFalse(FString::Printf(TEXT("refused: %s"), Body), Object.IsValid() && FFlockMatchmakingTicketsMade::FromWireObject(Object.ToSharedRef(), Made, Error));
 	}
+	return true;
+}
+
+// ---- a cancel the server did not take ----
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingCancelFailedTest, "ACancelThatFailedWithTheSearchStillRunningIsSaidAsAFailure")
+bool FFlockMatchmakingCancelFailedTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	const FSearchAnswerRef Found = F.Find(FServer::Trio);
+	F.Server->AnswerNext(ERoute::Cancel, FServer::Refused(500, TEXT("server.error")));
+	Found->Handle.Cancel();
+	TestTrue(TEXT("answered"), Found->bAnswered && !Found->Result.bSuccess);
+	TestFalse(TEXT("not as cancelled: the search still runs"), Found->WasCancelled());
+	TestTrue(TEXT("says a match may still be found"), Found->Result.Error.Message.Contains(TEXT("may still find a match")));
+	TestTrue(TEXT("and what to do"), Found->Result.Error.Hint.Contains(TEXT("GetMySession")));
+	TestEqual(TEXT("answered once"), Found->Answers, 1);
+	TestFalse(TEXT("a search alone is let go, so the next one replaces it"), F.Matchmaking().HasSearchForTesting());
+	const FSearchAnswerRef Next = F.Find(FServer::Trio);
+	TestFalse(TEXT("the next search runs"), Next->bAnswered);
+	Next->Handle.Cancel();
+	TestTrue(TEXT("and cancels"), Next->WasCancelled());
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingCancelFailedMatchedTest, "ACancelThatFailedWithTheSearchMatchedMeanwhileGivesTheSeatUp")
+bool FFlockMatchmakingCancelFailedMatchedTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	F.Server->QueuedBy(FServer::DuelId, PlayerB);
+	const FSearchAnswerRef Found = F.Find(FServer::Duel);
+	const TArray<TSharedRef<FServer::FMatch>> Matches = F.Server->FormMatches();
+	if (!TestEqual(TEXT("precondition: matched"), Matches.Num(), 1))
+	{
+		return false;
+	}
+	F.Server->AnswerNext(ERoute::Cancel, FServer::Refused(500, TEXT("server.error")));
+	Found->Handle.Cancel();
+	const TSharedPtr<FFlockFakeSessionServer::FSession> Matched = F.Server->Sessions->ById(Matches[0]->SessionId);
+	TestTrue(TEXT("the seat the match gave was let go"), Matched.IsValid() && !Matched->IsSeated(PlayerA));
+	TestTrue(TEXT("so the call is cancelled"), Found->WasCancelled());
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingCancelFailedPartyTest, "APartysCancelThatFailedKeepsItsSearchFollowed")
+bool FFlockMatchmakingCancelFailedPartyTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	F.PartyOf(PlayerA, { PlayerB });
+	UFlockParty* Held = F.MyParty(*this);
+	if (Held == nullptr)
+	{
+		return false;
+	}
+	UFlockPartyTestListener* Listener = F.Listen(Held);
+	const FSearchAnswerRef Found = F.FindAsParty(Held, FServer::Trio);
+	F.Server->AnswerNext(ERoute::Cancel, FServer::Refused(500, TEXT("server.error")));
+	Found->Handle.Cancel();
+	TestTrue(TEXT("the call says so"), Found->bAnswered && !Found->Result.bSuccess && !Found->WasCancelled());
+	TestTrue(TEXT("the party still searches"), Held->IsSearching());
+	TestEqualSensitive(TEXT("and hears no end"), Joined(Listener->SearchHeard), FString(TEXT("started")));
+	F.Server->QueuedBy(FServer::TrioId, PlayerC);
+	F.Server->FormMatches();
+	F.Advance(3.0);
+	F.Advance(3.0);
+	TestEqualSensitive(TEXT("its match is told to the party"), Joined(Listener->SearchHeard), FString(TEXT("started,ended matched")));
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingCancelFailedPartyAgainTest, "APartysSearchWhoseCancelFailedIsStoppedAsItsFixSays")
+bool FFlockMatchmakingCancelFailedPartyAgainTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	F.PartyOf(PlayerA, { PlayerB });
+	UFlockParty* Held = F.MyParty(*this);
+	if (Held == nullptr)
+	{
+		return false;
+	}
+	UFlockPartyTestListener* Listener = F.Listen(Held);
+	const FSearchAnswerRef Found = F.FindAsParty(Held, FServer::Trio);
+	F.Server->AnswerNext(ERoute::Cancel, FServer::Refused(500, TEXT("server.error")));
+	Found->Handle.Cancel();
+	TestTrue(TEXT("the fix is a party's: a new FindMatch does not replace its search"), Found->Result.Error.Hint.Contains(TEXT("party's FindMatch"))
+		&& !Found->Result.Error.Hint.Contains(TEXT("replaces")));
+	const FSearchAnswerRef Again = F.FindAsParty(Held, FServer::Trio);
+	TestFalse(TEXT("waits for the running search"), Again->bAnswered);
+	Again->Handle.Cancel();
+	TestTrue(TEXT("cancelled now"), Again->WasCancelled() && !Held->IsSearching());
+	TestEqualSensitive(TEXT("and the party hears it"), Joined(Listener->SearchHeard), FString(TEXT("started,ended cancelled")));
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingCancelToldOnceTest, "APartyRefreshWhileItsSearchIsBeingCancelledTellsTheEndOnce")
+bool FFlockMatchmakingCancelToldOnceTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F(5.0);
+	F.SignIn(PlayerA);
+	F.PartyOf(PlayerA, { PlayerB });
+	UFlockParty* Held = F.MyParty(*this);
+	if (Held == nullptr)
+	{
+		return false;
+	}
+	UFlockPartyTestListener* Listener = F.Listen(Held);
+	const FSearchAnswerRef Found = F.FindAsParty(Held, FServer::Trio);
+	const auto Cancelling = F.Server->HoldNext(ERoute::Cancel);
+	Found->Handle.Cancel();
+	F.Advance(5.0);
+	TestEqualSensitive(TEXT("precondition: the refresh told it"), Joined(Listener->SearchHeard), FString(TEXT("started,ended cancelled")));
+	Cancelling->Release();
+	F.Advance(5.0);
+	TestTrue(TEXT("the call is cancelled"), Found->WasCancelled());
+	TestEqualSensitive(TEXT("told once"), Joined(Listener->SearchHeard), FString(TEXT("started,ended cancelled")));
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingSignOutRenewedTest, "SigningOutCancelsTheSearchWithTheTokenRenewedMeanwhile")
+bool FFlockMatchmakingSignOutRenewedTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	F.Find(FServer::Trio);
+	const FString Renewed = MatchmakingJwt(PlayerA) + TEXT("-renewed");
+	const TSharedRef<FJsonObject> TokenReply = MakeShared<FJsonObject>();
+	TokenReply->SetStringField(TEXT("player_id"), PlayerA);
+	TokenReply->SetStringField(TEXT("access_token"), Renewed);
+	TokenReply->SetStringField(TEXT("refresh_token"), TEXT("r-2"));
+	F.Server->AnswerNext(ERoute::ReadTicket, FServer::Refused(401, TEXT("player.invalid_access_token")));
+	F.Server->AnswerNext(ERoute::Other, FFlockFakePartyServer::Answer(200, TokenReply));
+	F.Advance(3.0);
+	TestEqual(TEXT("precondition: the check was sent again after the renewal"), F.Server->Count(ERoute::ReadTicket), 2);
+	F.SignOut();
+	F.Frame();
+	const TArray<FFlockHttpRequest> Cancels = F.Server->RequestsTo(ERoute::Cancel);
+	if (TestEqual(TEXT("cancelled once"), Cancels.Num(), 1))
+	{
+		TestEqualSensitive(TEXT("with the renewed token: the first one is refused by now"), Cancels[0].Headers.FindRef(TEXT("Authorization")), TEXT("Bearer ") + Renewed);
+	}
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingCancelFailedSignOutTest, "SigningOutCancelsASearchWhoseCancelFailed")
+bool FFlockMatchmakingCancelFailedSignOutTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	const FSearchAnswerRef Found = F.Find(FServer::Trio);
+	F.Server->AnswerNext(ERoute::Cancel, FServer::Refused(500, TEXT("server.error")));
+	Found->Handle.Cancel();
+	TestEqualSensitive(TEXT("precondition: still queued"), F.StatusOf(PlayerA), FString(TEXT("queued")));
+	F.SignOut();
+	F.Frame();
+	TestEqualSensitive(TEXT("cancelled, so nobody is matched with a player who left"), F.StatusOf(PlayerA), FString(TEXT("cancelled")));
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockMatchmakingCancelWhileMakingFailedTest, "ACancelThatFailsAfterASearchWasGivenUpWhileBeingMadeIsLogged")
+bool FFlockMatchmakingCancelWhileMakingFailedTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	const auto Making = F.Server->HoldNext(ERoute::Create);
+	const FSearchAnswerRef Found = F.Find(FServer::Trio);
+	Found->Handle.Cancel();
+	TestTrue(TEXT("cancelled at once"), Found->WasCancelled());
+	F.Server->AnswerNext(ERoute::Cancel, FServer::Refused(500, TEXT("server.error")));
+	Making->Release();
+	const auto IsSaid = [](const FString& Line) { return Line.Contains(TEXT("may still find a match")) && Line.Contains(TEXT("GetMySession")); };
+	TestTrue(TEXT("said once in the log, with what to do"), F.Log->Warnings.FilterByPredicate(IsSaid).Num() == 1);
 	return true;
 }
 

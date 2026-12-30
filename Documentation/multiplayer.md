@@ -87,10 +87,11 @@ Flock->GetMultiplayerProvider()->GetMyParty([](TFlockResult<UFlockParty*> Result
 | `JoinParty(InviteCode, OnComplete)` | Joins by code. Joining the party the player is already in returns it. |
 | `GetMyParty(OnComplete)` | The player's party, read now, or null. The same object each time while it lasts. |
 
-Each call returns an `FFlockRequestHandle`; cancelling it stops the request on its way. A create or join the server had
-already taken can still answer `Cancelled`, with the player now in the party: `GetMyParty` returns it. A cancel that lands
-once the SDK holds the party (while it reads the player's search for a match, each call's last step) hands the party over
-instead.
+Each call returns an `FFlockRequestHandle`; cancelling it completes the call as `Cancelled`. A create or join the server had
+already taken is left in the background, and the next `CreateParty` or `JoinParty` is sent once that is done, so it is not
+refused as already in a party. When the connection failed and the server's answer never came, the SDK cannot leave it:
+`GetMyParty` finds the party a next call is refused for (`PartyAlreadyInParty`). A cancel that lands once the SDK holds the party (while it reads the player's search for a
+match, each call's last step) hands the party over instead.
 
 ### The party object
 
@@ -218,7 +219,7 @@ Each call returns an `FFlockRequestHandle`; cancelling it stops the request on i
 
 | Read | Gives |
 |---|---|
-| `GetId()`, `GetJoinCode()` | the session, and the code others join with |
+| `GetId()`, `GetJoinCode()` | the session, and the code others join with. Only the host reads the code of a private session, which every hosted session is; it is empty for the other players, so the host hands it out |
 | `GetHostPlayerId()`, `IsHost()` | who hosts, and whether it is the signed-in player |
 | `GetPlayers()` | the players seated now, longest seated first; when the host leaves, the first of the others hosts |
 | `GetMaxPlayers()` | how many players it takes |
@@ -253,7 +254,8 @@ changes nothing.
 
 The server gives a seat up when it stops hearing from the player (90 s by default; 60 s for the host, after which hosting
 moves on). Heartbeats run from the core ticker, which keeps ticking while a desktop game is minimized or covered; a game
-that is paused past the timeouts loses its seat, and the first heartbeat back ends the session as `dropped`. A heartbeat
+that is paused past the timeouts loses its seat, and the first heartbeat back ends the session as `dropped`. A player the host
+removed hears it the same way, as `kicked`. A heartbeat
 the server refuses for another reason stops with one warning; the next `GetSession` or `GetMySession` starts them again.
 
 | Event | Raised when |
@@ -277,11 +279,13 @@ a default:
 | `empty` | every player left |
 | `left` | the player left it, with `Leave` or from another device; the game's own leave is `left` even when it closed the session |
 | `dropped` | the server stopped hearing from the player and gave the seat up |
+| `kicked` | the host removed the player, who cannot join this session again |
 | `moved_to_another_session` | the player hosted or joined another session |
 | `signed_out` | the player signed out or another player signed in. The session reads as ended at once, and `OnEnded` is raised on the next frame. |
 
-A call that finds the player out of the session (`MultiplayerSessionNotFound`, `MultiplayerNotAParticipant`) reads the
-session once to learn why, ends it with that reason, then fails with its own code.
+A call that finds the player out of the session (`MultiplayerSessionNotFound`, `MultiplayerNotAParticipant`,
+`MultiplayerKicked`) reads the session once to learn why, ends it with that reason, then fails with its own code. A player
+dropped or removed before the session itself ended hears `dropped` or `kicked`, not the session's own reason.
 
 ### Quitting
 
@@ -303,6 +307,8 @@ Every session request is sent only for the sign-in it was made under, so a retry
 |---|---|
 | `MultiplayerInvalidJoinCode` | no open session has that code |
 | `MultiplayerSessionFull` | no free seats |
+| `MultiplayerSessionClosed` | the host closed the session to new players |
+| `MultiplayerKicked` | the host removed this player, who cannot join the session again |
 | `MultiplayerVersionMismatch` | the session keeps to another Game Version |
 | `MultiplayerNotHost` | only the host can do that |
 | `MultiplayerTargetNotAParticipant` | that player holds no seat in it |
@@ -328,7 +334,8 @@ FFlockRequestHandle Searching = Flock->GetMultiplayerProvider()->FindMatch(TEXT(
     {
         if (!Result.IsSuccess())
         {
-            // Cancelled when the game cancelled the handle (the search is cancelled on the server too);
+            // Cancelled when the game cancelled the handle (the search is cancelled on the server too); any other type
+            // after a cancel means the server did not take it, and the search may still find a match;
             // MatchmakingQueueNotFound when no queue has that name.
             UE_LOG(LogTemp, Warning, TEXT("%s"), *Result.Error.ToDisplayText());
             return;
@@ -340,7 +347,7 @@ FFlockRequestHandle Searching = Flock->GetMultiplayerProvider()->FindMatch(TEXT(
         }
         else if (Result.Value.Outcome.Equals(FlockMatchmakingOutcomes::Expired, ESearchCase::CaseSensitive))
         {
-            UE_LOG(LogTemp, Display, TEXT("Nobody found in 5 minutes. Search again?"));
+            UE_LOG(LogTemp, Display, TEXT("Nobody found in time. Search again?"));
         }
         else
         {
@@ -399,7 +406,12 @@ void UMyLobbyWidget::HandleSearchEnded(const FFlockMatchmakingResult& Result)
 
 Each `FindMatch` returns an `FFlockRequestHandle`. Cancelling it cancels the search on the server (a party's, for every
 member) and completes the call as `Cancelled`; a match that landed while the cancel was on its way gives its seat up
-first. `FFlockMatchmakingOptions::Attributes` passes your own data with a search, keys as written; matching does not use
+first. When the server does not take the cancel, the call fails with the server's reason instead: the search still runs, until
+its queue's search time runs out (5 minutes by default), and a match it finds seats the player. Search again to replace it, or
+find that session with `GetMySession` and leave it. A party's search goes on for every member, and `OnSearchEnded` says how it
+ends; to stop it, call the party's `FindMatch`, which waits for the running search, and cancel that call. A search cancelled
+while it is still being made completes as `Cancelled` at once, and a cancel that fails after that is a warning in the log.
+`FFlockMatchmakingOptions::Attributes` passes your own data with a search, keys as written; matching does not use
 it.
 
 ### Region and skill
@@ -448,7 +460,7 @@ it ended:
 | `Outcome` | When |
 |---|---|
 | `FlockMatchmakingOutcomes::Matched` | `Session` is where the players play, held like any other session; `PlayerIds` lists them, the longest waiting first. `Session` is null when reading it failed (`GetMySession` finds it) or when "Create a session when a match forms" is off in the dashboard, which logs one warning a match; your game then makes the session itself. |
-| `FlockMatchmakingOutcomes::Expired` | nobody was found within 5 minutes |
+| `FlockMatchmakingOutcomes::Expired` | nobody was found within the queue's search time, 5 minutes by default |
 | `FlockMatchmakingOutcomes::PartyChanged` | a player joined or left the party during the search, so the server stopped it; the leader searches again |
 | `FlockMatchmakingOutcomes::Cancelled` | another game stopped it: a party member's, or the player's own on another device |
 
@@ -466,8 +478,10 @@ would stop it for everyone.
 ### Sign-ins, quitting and shutting down
 
 Every matchmaking request is sent only for the sign-in it was made under. When the player signs out or another player
-signs in, the search ends as `Cancelled` on the next frame and nothing more is sent for it; it stays on the server until it
-is matched or expires.
+signs in, the search ends as `Cancelled` on the next frame, and is cancelled on the server as the player who searched, so
+nobody is matched with a player who left. That cancel is sent once: with no connection, the search stays until it is matched
+or expires. In a party's search it stops the search for every member, as quitting does, and their `OnSearchEnded` says
+`cancelled`.
 
 When the game quits (its game instance shuts down, Play In Editor stopping included), the search is cancelled on the way out
 without waiting for the answer, so nobody who has gone is matched, and the call completes as `Cancelled`. A search still being
@@ -858,7 +872,7 @@ Session brings.
 | Call | Who | Does |
 |---|---|---|
 | `PublishDirectConnection(Port, OnComplete)` | host | Publishes how to reach this device on `Port`, the port its game listens on. Refused (`Validation`) before any request for a port outside 1 to 65535. |
-| `WaitForConnection(TimeoutSeconds, OnComplete)` | player | Completes with the session once the host has published (`HasConnection()`), once the session has ended (`HasEnded()`), or with neither when the time runs out. Reads the session every 2 s meanwhile; a host change clears the address without ending the wait. Completes at once when the host has already published. |
+| `WaitForConnection(TimeoutSeconds, OnComplete)` | player | Completes with the session once the host has published (`HasConnection()`), once the session has ended (`HasEnded()`), or with neither when the time runs out. Reads the session every 2 s meanwhile; a host change clears the address without ending the wait, unless this player is the new host: the wait then completes at once, with `IsHost()` true, as this device is the one to publish. Completes at once when the host has already published. |
 | `FindDirectAddress(OnComplete)` | player | The address and port to connect to (`FFlockDirectAddress`): the host's LAN address when this device shares its public address, the published address otherwise. `Address` is empty when the host published no dotted IPv4 address and whole port from 1 to 65535 (a port sent as text, "7777", counts). |
 
 A direct connection holds `mode` `direct` and four values; the server checks none of them, so the SDK does:
@@ -990,7 +1004,7 @@ Ended, Not Host, Refused By The Game, Join Check Missing, Relay Only), **Flock R
 The Host, Server Not Listed, Paused, Too Many Logins, Not In Session, Flock Unreachable, Logins Refused, Unreachable, Wrong
 Login, Full, Open Refused, Refused, Lost, Closed, No Thread), **Flock Matchmaking Outcome** (Matched, Expired, Party Changed,
 Cancelled), **Flock Session End Reason** (Ended By Host, Host Left, Expired, Empty, Left, Dropped, Moved To Another Session,
-Signed Out), **Flock Connection Mode Direct** and **Relay**, **Flock Direct Connection Value** (Address, Port, LAN Address,
+Signed Out, Kicked), **Flock Connection Mode Direct** and **Relay**, **Flock Direct Connection Value** (Address, Port, LAN Address,
 Public Address), **Flock Relay Connection Value** (Relay Address, Relay Server), and **Is Matched**. Travel To Session's
 Options carry **Relay** (When Needed, Always or Never).
 

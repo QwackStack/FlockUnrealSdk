@@ -58,6 +58,14 @@ namespace
 			TEXT(R"BODY({"detail":{"code":"multiplayer.invalid_join_token","message":"Join token is not valid"}})BODY") },
 		{ 500, EFlockErrorType::Network, TEXT("multiplayer.join_code_unavailable"), EFlockErrorCode::MultiplayerJoinCodeUnavailable,
 			TEXT(R"BODY({"detail":{"code":"multiplayer.join_code_unavailable","message":"Could not allocate a join code, try again"}})BODY") },
+		{ 400, EFlockErrorType::Validation, TEXT("multiplayer.cannot_kick_host"), EFlockErrorCode::MultiplayerCannotKickHost,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.cannot_kick_host","message":"The host cannot be kicked; leave or hand over hosting instead"}})BODY") },
+		{ 403, EFlockErrorType::Auth, TEXT("multiplayer.kicked"), EFlockErrorCode::MultiplayerKicked,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.kicked","message":"You were removed from this session and cannot rejoin it"}})BODY") },
+		{ 409, EFlockErrorType::Network, TEXT("multiplayer.max_players_below_seated"), EFlockErrorCode::MultiplayerMaxPlayersBelowSeated,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.max_players_below_seated","message":"max_players cannot go below the number of players seated"}})BODY") },
+		{ 409, EFlockErrorType::Network, TEXT("multiplayer.session_closed"), EFlockErrorCode::MultiplayerSessionClosed,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.session_closed","message":"This session is not accepting players"}})BODY") },
 		{ 429, EFlockErrorType::Network, TEXT("multiplayer.mint_rate_limited"), EFlockErrorCode::MultiplayerMintRateLimited,
 			TEXT(R"BODY({"detail":{"code":"multiplayer.mint_rate_limited","message":"This player has requested relay credentials too frequently"}})BODY") },
 		{ 404, EFlockErrorType::Network, TEXT("multiplayer.not_a_participant"), EFlockErrorCode::MultiplayerNotAParticipant,
@@ -104,8 +112,8 @@ bool FFlockMultiplayerRefusalsParseTest::RunTest(const FString& Parameters)
 	const TSharedRef<FFlockFakeTransport> Fake = MakeShared<FFlockFakeTransport>();
 	const TSharedRef<FFlockHttpClient> Client = MakeShared<FFlockHttpClient>(Fake, MakeShared<FFlockNullLogger>());
 
-	TestEqual(TEXT("one row for each of the 30 multiplayer codes, and a second for a party too large for a team"),
-		static_cast<int32>(UE_ARRAY_COUNT(MultiplayerRefusals)), 31);
+	TestEqual(TEXT("one row for each of the 34 multiplayer codes, and a second for a party too large for a team"),
+		static_cast<int32>(UE_ARRAY_COUNT(MultiplayerRefusals)), 35);
 
 	for (const FMultiplayerRefusal& Refusal : MultiplayerRefusals)
 	{

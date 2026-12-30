@@ -174,6 +174,8 @@ private:
 	/** Everywhere this link sent, for a test that has it filter as a home router does. */
 	TSet<FFlockRelayPeer> SentTo;
 	bool bOfferNow = false;
+	/** Sent through the relay by the tick, once the lock is let go. */
+	bool bTellThemItGaveUp = false;
 	int32 AddressAsksMade = 0;
 	double NextAddressAskAt = 0.0;
 	double NextOfferAt = 0.0;

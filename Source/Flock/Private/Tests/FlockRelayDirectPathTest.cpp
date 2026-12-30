@@ -1229,4 +1229,31 @@ bool FFlockDirectLinesTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+FLOCK_DIRECT_PATH_TEST(FFlockDirectGaveUpTellsTest, "AnEndThatGivesUpProbing_TellsTheOther_WhichGoesBackToTheRelayAtOnce")
+bool FFlockDirectGaveUpTellsTest::RunTest(const FString& Parameters)
+{
+	FDirectFixture F;
+	// The quiet of its own would take longer than this test waits.
+	FFlockDirectLink::FTiming Timing = QuickLinks();
+	Timing.QuietForSeconds = 6.0;
+	FFlockDirectLink::TimingForTesting = Timing;
+	FPair Pair;
+	FPairOptions Options;
+	Options.bLetIn = false;
+	if (!F.Paired(*this, Pair, Options))
+	{
+		return false;
+	}
+	Pair.PlayersLink()->bDropsAnswersForTesting = true;
+	Pair.Host->LetIn(Pair.PlayersAddress());
+	if (!TestTrue(TEXT("precondition: the host went direct, the player did not"), F.Settle([&]() { return Pair.HostsLink().IsValid() && Pair.HostsLink()->IsDirect(); }, 3.0)))
+	{
+		return false;
+	}
+	TestTrue(TEXT("the player gave up"), F.Settle([&]() { return Pair.PlayersLink()->HasStopped(); }, 4.0));
+	TestTrue(TEXT("the host follows on the word"), F.Settle([&]() { return Pair.HostsLink()->HasStopped(); }, 1.0));
+	F.OneEachWay(*this, Pair, TEXT("relayed-again"));
+	return true;
+}
+
 #endif

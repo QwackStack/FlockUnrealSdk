@@ -52,14 +52,12 @@ void FFlockRelayRenewals::BindChannel(const FFlockRelayPeer& Peer, uint16 Channe
 
 void FFlockRelayRenewals::RenewDue(double Now)
 {
-	// A renewal sent here may be answered, and the relay lost, only on a later turn; the list does not change under this walk.
+	// An opening let go to make room for a seated player's is not renewed.
+	Renewals.RemoveAll([this](const FRenewalRef& Renewal) { return Renewal->Kind == EKind::Opening && !Packets.IsOpenedTo(Renewal->Address); });
+	// A renewal sent here may be answered, and the relay lost, only on a later turn; only this walk itself changes the list.
 	for (int32 Index = 0; Index < Renewals.Num(); ++Index)
 	{
 		const FRenewalRef Renewal = Renewals[Index];
-		if (Renewal->bRefused)
-		{
-			continue;
-		}
 		if (Renewal->Kind == EKind::Channel)
 		{
 			if (Renewal->bBound && Now > Renewal->GoodUntil)
@@ -70,6 +68,15 @@ void FFlockRelayRenewals::RenewDue(double Now)
 			}
 			// No longer wanted (a player that left): not renewed, so it lapses; wanted again, it is renewed on its number.
 			if (!Packets.KeepsChannelTo(Renewal->Peer))
+			{
+				if (!Renewal->bBound && !Renewal->bSent && Now > Renewal->MayBeBoundUntil + Timing.ForgetChannelsAfterSeconds
+					&& Packets.ForgetChannel(Renewal->Peer, Renewal->Channel))
+				{
+					Renewals.RemoveAt(Index--);
+				}
+				continue;
+			}
+			if (Renewal->bRefused)
 			{
 				continue;
 			}
@@ -86,6 +93,7 @@ void FFlockRelayRenewals::RenewDue(double Now)
 			continue;
 		}
 		Renewal->bSent = true;
+		Renewal->MayBeBoundUntil = Now + Timing.ChannelLastsSeconds;
 		Send(Renewal);
 	}
 }
@@ -119,6 +127,10 @@ void FFlockRelayRenewals::Send(const FRenewalRef& Renewal)
 void FFlockRelayRenewals::Renewed(const FRenewalRef& Renewal, int32 Code, const FString& Words, const FFlockRelayMessage* Answer)
 {
 	Renewal->bSent = false;
+	if (Renewal->Kind == EKind::Opening && !Packets.IsOpenedTo(Renewal->Address))
+	{
+		return;
+	}
 	const double Now = FPlatformTime::Seconds();
 	if (Code == 0)
 	{

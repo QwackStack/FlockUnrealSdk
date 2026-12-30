@@ -74,6 +74,16 @@ public:
 	const TSharedPtr<FFlockRepeatingCall>& GetRefreshForTesting() const { return Refresh; }
 
 private:
+	/**
+	 * Sends a create or a join. Cancelling the handle answers at once; a party the server had put the player in by then is left once
+	 * the answer names it, and a create or join asked meanwhile is sent after that, or it would be refused as already in a party.
+	 */
+	FFlockRequestHandle SendOrLeave(int32 SignInNumber, TFunction<void(FFlockPartyRequests::FOnParty)> Send, FFlockPartyRequests::FOnParty OnAnswer);
+	/** The answer to a call counted in PartiesGivenUp: leaves the party it names, unless the game holds it, then settles the call. */
+	void LeaveGivenUp(int32 SignInNumber, const TFlockResult<FFlockPartyReading>& Landed);
+	void SettleGivenUp();
+	bool HoldsParty(const FString& PartyId);
+
 	/** A change keeps the party: once the server has it, the party is read again, so its events come from one place. */
 	FFlockRequestHandle Change(UFlockParty* Party, TFunction<FFlockRequestHandle(FFlockPartyRequests::FOnParty)> Send,
 		FFlockOnParty OnComplete);
@@ -146,6 +156,10 @@ private:
 	/** A leave or disband on its way, and the party it is for: a reading that finds the player out of that party is its doing, not a removal. */
 	EFlockPartyEndReason EndingByThisGame = EFlockPartyEndReason::None;
 	FString EndingPartyId;
+	/** Creates and joins the game gave up on their way, until each has failed or its party was left. */
+	int32 PartiesGivenUp = 0;
+	/** Creates and joins asked meanwhile. */
+	TArray<TFunction<void()>> AfterGivenUpAreLeft;
 	/** Flock shut down: an answer still on its way holds nothing. */
 	bool bStopped = false;
 };

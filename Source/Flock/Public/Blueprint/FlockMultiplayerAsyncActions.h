@@ -332,8 +332,8 @@ public:
 
 	/**
 	 * Searches for a match alone in the queue named exactly Queue Name (letter case included). A search the server ends without
-	 * a match (nobody found within 5 minutes, or another game of this player stopping it) fires On No Match. Cancel stops the
-	 * search on the server; a match that landed meanwhile gives its seat up.
+	 * a match (nobody found within the queue's search time, 5 minutes by default, or another game of this player stopping
+	 * it) fires On No Match. Cancel stops the search on the server; a match that landed meanwhile gives its seat up.
 	 */
 	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
 		DisplayName = "Flock Find Match", AutoCreateRefTerm = "Options"), Category = "Flock|Multiplayer")
@@ -488,7 +488,7 @@ public:
 	UPROPERTY(BlueprintAssignable)
 	FFlockMultiplayerSessionPin OnSessionEnded;
 
-	/** Timeout Seconds ran out with nothing published. */
+	/** Timeout Seconds ran out with nothing published, or hosting moved to this player (the session's Is Host), who then publishes. */
 	UPROPERTY(BlueprintAssignable)
 	FFlockMultiplayerSessionPin OnTimedOut;
 
@@ -497,7 +497,8 @@ public:
 
 	/**
 	 * Waits for the host to publish how to reach it, reading the session every 2 s meanwhile. A host change clears the address
-	 * without ending the wait. Answers at once when the host has already published. Travel To Session waits itself.
+	 * without ending the wait, unless hosting moved to this player: On Timed Out fires at once then, with Is Host true. Answers
+	 * at once when the host has already published. Travel To Session waits itself.
 	 */
 	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
 		DisplayName = "Flock Wait For Connection"), Category = "Flock|Multiplayer")

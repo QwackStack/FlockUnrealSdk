@@ -34,6 +34,9 @@ public:
 	/** The live session the player is seated in, found without its id; refused with session_not_found when seated nowhere. */
 	FFlockRequestHandle ReadCurrent(int32 SignInNumber, FOnSession OnComplete);
 
+	/** The refusal says the player holds no seat in the session: it is over, the seat was given up, or the host removed them. */
+	static bool IsOutOfTheSession(const FFlockError& Failure);
+
 	/** Keeps the seat and answers the session as it is now; a second beat after a lost answer only keeps it again. */
 	FFlockRequestHandle Heartbeat(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete);
 

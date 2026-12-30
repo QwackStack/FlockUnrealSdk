@@ -44,9 +44,14 @@ FFlockRequestHandle FFlockParties::Create(TOptional<int32> MaxSize, const FFlock
 	}
 	const TWeakPtr<FFlockParties> WeakSelf = AsShared();
 	const TSharedRef<FFlockRequestsInTurn> InTurn = FFlockRequestsInTurn::Make();
+	const TSharedRef<FFlockPartyRequests> RequestsRef = Requests;
 	InTurn->Send([&]()
 	{
-		return Requests->Create(SignInNumber, MaxSize, Settings,
+		return SendOrLeave(SignInNumber,
+			[RequestsRef, SignInNumber, MaxSize, Settings](FFlockPartyRequests::FOnParty OnSent)
+			{
+				RequestsRef->Create(SignInNumber, MaxSize, Settings, MoveTemp(OnSent));
+			},
 			[WeakSelf, InTurn, SignInNumber, PlayerId, OnComplete](TFlockResult<FFlockPartyReading> Created)
 			{
 				const TSharedPtr<FFlockParties> Self = WeakSelf.Pin();
@@ -66,7 +71,9 @@ FFlockRequestHandle FFlockParties::Create(TOptional<int32> MaxSize, const FFlock
 				}
 				// A new party is newer than every reading on its way; its only member is the player who made it, its leader.
 				Self->SettleReadsSentSoFar(SignInNumber);
-				UFlockParty* Party = Self->Hold(SignInNumber, PlayerId, Created.Value, { Created.Value.LeaderPlayerId });
+				// Read before this answer came, the party is held already, and that reading may know of players who joined since.
+				UFlockParty* Party = Self->HoldsParty(Created.Value.Id) ? Self->Held.Get()
+					: Self->Hold(SignInNumber, PlayerId, Created.Value, { Created.Value.LeaderPlayerId });
 				Self->Watched(Party, InTurn, OnComplete);
 			});
 	});
@@ -89,9 +96,12 @@ FFlockRequestHandle FFlockParties::Join(const FString& InviteCode, FFlockOnParty
 	}
 	const TWeakPtr<FFlockParties> WeakSelf = AsShared();
 	const TSharedRef<FFlockRequestsInTurn> InTurn = FFlockRequestsInTurn::Make();
+	const TSharedRef<FFlockPartyRequests> RequestsRef = Requests;
 	InTurn->Send([&]()
 	{
-		return Requests->Join(SignInNumber, InviteCode, [WeakSelf, InTurn, SignInNumber, PlayerId, OnComplete](TFlockResult<FFlockPartyReading> Joined)
+		return SendOrLeave(SignInNumber,
+			[RequestsRef, SignInNumber, InviteCode](FFlockPartyRequests::FOnParty OnSent) { RequestsRef->Join(SignInNumber, InviteCode, MoveTemp(OnSent)); },
+			[WeakSelf, InTurn, SignInNumber, PlayerId, OnComplete](TFlockResult<FFlockPartyReading> Joined)
 		{
 			const TSharedPtr<FFlockParties> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
@@ -105,14 +115,9 @@ FFlockRequestHandle FFlockParties::Join(const FString& InviteCode, FFlockOnParty
 				return;
 			}
 			Self->SettleReadsSentSoFar(SignInNumber);
-			if (InTurn->IsCancelled())
-			{
-				Answer(OnComplete, TFlockResult<UFlockParty*>::Fail(FFlockError::Make(EFlockErrorType::Cancelled, TEXT("Request cancelled"))));
-				return;
-			}
 			// The join answer carries no members, so the party is read before it is handed over.
 			Self->ReadUntilNewest(SignInNumber, Joined.Value.Id, InTurn, 1,
-				[WeakSelf, InTurn, SignInNumber, PlayerId, OnComplete](TFlockResult<FFlockPartyRead> Read)
+				[WeakSelf, InTurn, SignInNumber, PlayerId, Joined, OnComplete](TFlockResult<FFlockPartyRead> Read)
 				{
 					const TSharedPtr<FFlockParties> Reader = WeakSelf.Pin();
 					if (!Reader.IsValid())
@@ -122,6 +127,9 @@ FFlockRequestHandle FFlockParties::Join(const FString& InviteCode, FFlockOnParty
 					}
 					if (!Read.bSuccess)
 					{
+						// The game holds no party from this call, so the player is not left in one it cannot see.
+						++Reader->PartiesGivenUp;
+						Reader->LeaveGivenUp(SignInNumber, Joined);
 						Answer(OnComplete, TFlockResult<UFlockParty*>::Fail(Read.Error));
 						return;
 					}
@@ -133,6 +141,123 @@ FFlockRequestHandle FFlockParties::Join(const FString& InviteCode, FFlockOnParty
 		});
 	});
 	return InTurn->GetHandle();
+}
+
+FFlockRequestHandle FFlockParties::SendOrLeave(int32 SignInNumber, TFunction<void(FFlockPartyRequests::FOnParty)> Send,
+	FFlockPartyRequests::FOnParty OnAnswer)
+{
+	struct FCall
+	{
+		FFlockPartyRequests::FOnParty OnAnswer;
+		bool bSent = false;
+		bool bAnswered = false;
+
+		/** Lets go of OnAnswer: it holds the handle whose cancel holds this call, which would keep the game's completion for good. */
+		void Answer(const TFlockResult<FFlockPartyReading>& Result)
+		{
+			bAnswered = true;
+			const FFlockPartyRequests::FOnParty Then = MoveTemp(OnAnswer);
+			OnAnswer = nullptr;
+			Then(Result);
+		}
+	};
+	const TSharedRef<FCall> Call = MakeShared<FCall>();
+	Call->OnAnswer = MoveTemp(OnAnswer);
+	const TWeakPtr<FFlockParties> WeakSelf = AsShared();
+	TFunction<void()> SendNow = [WeakSelf, Call, SignInNumber, Send]()
+	{
+		if (Call->bAnswered)
+		{
+			return;
+		}
+		const TSharedPtr<FFlockParties> Self = WeakSelf.Pin();
+		if (!Self.IsValid() || Self->bStopped)
+		{
+			Call->Answer(TFlockResult<FFlockPartyReading>::Fail(ShutDownError()));
+			return;
+		}
+		Call->bSent = true;
+		Send([WeakSelf, Call, SignInNumber](TFlockResult<FFlockPartyReading> Answered)
+		{
+			if (!Call->bAnswered)
+			{
+				Call->Answer(Answered);
+			}
+			else if (const TSharedPtr<FFlockParties> Leaver = WeakSelf.Pin())
+			{
+				Leaver->LeaveGivenUp(SignInNumber, Answered);
+			}
+		});
+	};
+	const TSharedRef<FFlockCancelToken> Token = MakeShared<FFlockCancelToken>();
+	// The request itself goes on: the server may have the player in the party already, and only its answer says which one to leave.
+	Token->Canceller = [WeakSelf, Call]()
+	{
+		if (Call->bAnswered)
+		{
+			return;
+		}
+		const TSharedPtr<FFlockParties> Self = WeakSelf.Pin();
+		if (Call->bSent && Self.IsValid())
+		{
+			++Self->PartiesGivenUp;
+		}
+		Call->Answer(TFlockResult<FFlockPartyReading>::Fail(FFlockError::Make(EFlockErrorType::Cancelled, TEXT("Request cancelled"))));
+	};
+	if (PartiesGivenUp > 0 && !bStopped)
+	{
+		AfterGivenUpAreLeft.Add(MoveTemp(SendNow));
+	}
+	else
+	{
+		SendNow();
+	}
+	return FFlockRequestHandle(Token);
+}
+
+void FFlockParties::LeaveGivenUp(int32 SignInNumber, const TFlockResult<FFlockPartyReading>& Landed)
+{
+	// Joining the party already held, or one the game has read since, leaves that party the game's.
+	if (!Landed.bSuccess || bStopped || SignInNumber != CurrentSignInNumber() || HoldsParty(Landed.Value.Id))
+	{
+		SettleGivenUp();
+		return;
+	}
+	const TWeakPtr<FFlockParties> WeakSelf = AsShared();
+	const FString PartyId = Landed.Value.Id;
+	Requests->Leave(SignInNumber, PartyId, [WeakSelf, SignInNumber, PartyId](TFlockResult<FFlockPartyReading> Left)
+	{
+		if (const TSharedPtr<FFlockParties> Self = WeakSelf.Pin())
+		{
+			Self->SettleReadsSentSoFar(SignInNumber);
+			// A reading answered before the leave went through may have made it the game's.
+			if (Left.bSuccess && Self->HoldsParty(PartyId))
+			{
+				Self->End(Self->Held.Get(), EFlockPartyEndReason::Left);
+			}
+			Self->SettleGivenUp();
+		}
+	});
+}
+
+void FFlockParties::SettleGivenUp()
+{
+	if (--PartiesGivenUp > 0)
+	{
+		return;
+	}
+	const TArray<TFunction<void()>> Waiting = MoveTemp(AfterGivenUpAreLeft);
+	AfterGivenUpAreLeft.Reset();
+	for (const TFunction<void()>& SendNow : Waiting)
+	{
+		SendNow();
+	}
+}
+
+bool FFlockParties::HoldsParty(const FString& PartyId)
+{
+	EndIfSignInEnded();
+	return Held.IsValid() && Held->Id.Equals(PartyId, ESearchCase::CaseSensitive);
 }
 
 FFlockRequestHandle FFlockParties::GetMine(FFlockOnParty OnComplete)
@@ -329,6 +454,13 @@ void FFlockParties::StopForShutdown()
 		End(Party, EFlockPartyEndReason::SignedOut, /*bRaise*/ false);
 	}
 	StopRefreshing();
+	// A create or join waiting for a given up one to be left is answered now, sending nothing.
+	const TArray<TFunction<void()>> Waiting = MoveTemp(AfterGivenUpAreLeft);
+	AfterGivenUpAreLeft.Reset();
+	for (const TFunction<void()>& SendNow : Waiting)
+	{
+		SendNow();
+	}
 }
 
 FFlockRequestHandle FFlockParties::Change(UFlockParty* Party, TFunction<FFlockRequestHandle(FFlockPartyRequests::FOnParty)> Send,
@@ -394,6 +526,8 @@ bool FFlockParties::TakeChangeAnswer(UFlockParty* Party, int32 SignInNumber, con
 		// A party the server no longer has for this player is over here too, whichever call found out.
 		if (Answered.Error.ErrorCode == EFlockErrorCode::PartyNotFound && Party != nullptr)
 		{
+			// A reading sent before this answer may still list the party.
+			SettleReadsSentSoFar(SignInNumber);
 			End(Party, EndingOf(Party));
 		}
 		Answer(OnComplete, TFlockResult<UFlockParty*>::Fail(Answered.Error));

@@ -117,6 +117,8 @@ namespace FlockMultiplayerSessionEndReasons
 	inline constexpr const TCHAR* MovedToAnotherSession = TEXT("moved_to_another_session");
 	/** The sign-in the session belonged to ended: a sign-out, another player signing in, or Flock shutting down. */
 	inline constexpr const TCHAR* SignedOut = TEXT("signed_out");
+	/** The host removed the player, who cannot join this session again. */
+	inline constexpr const TCHAR* Kicked = TEXT("kicked");
 }
 
 /** One player seated in a multiplayer session. */
@@ -462,10 +464,11 @@ namespace FlockMultiplayerSessionWireValues
 {
 	inline constexpr const TCHAR* SeatJoined = TEXT("joined");
 	inline constexpr const TCHAR* SeatDropped = TEXT("dropped");
+	inline constexpr const TCHAR* SeatKicked = TEXT("kicked");
 	inline constexpr const TCHAR* SessionEnded = TEXT("ended");
 }
 
-/** One seat of a session, as the session's answer lists it; Status is the server's "joined", "left" or "dropped". */
+/** One seat of a session, as the session's answer lists it; Status is the server's "joined", "left", "dropped" or "kicked". */
 USTRUCT()
 struct FLOCK_API FFlockMultiplayerSessionSeat
 {
@@ -559,7 +562,7 @@ namespace FlockMatchmakingOutcomes
 {
 	/** Players were matched; the result's Session is the session the match seats them in. */
 	inline constexpr const TCHAR* Matched = TEXT("matched");
-	/** No match was found within the server's time for a search (5 minutes). Search again to keep looking. */
+	/** No match was found within the queue's search time (5 minutes by default). Search again to keep looking. */
 	inline constexpr const TCHAR* Expired = TEXT("expired");
 	/** A player joined or left the party while it searched, so the server stopped the search; the leader searches again. */
 	inline constexpr const TCHAR* PartyChanged = TEXT("party_changed");

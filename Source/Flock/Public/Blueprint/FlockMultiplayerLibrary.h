@@ -57,6 +57,10 @@ public:
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Flock Session End Reason Signed Out"), Category = "Flock|Multiplayer")
 	static FString SessionEndReasonSignedOut() { return FlockMultiplayerSessionEndReasons::SignedOut; }
 
+	/** The host removed the player, who cannot join this session again. */
+	UFUNCTION(BlueprintPure, meta = (DisplayName = "Flock Session End Reason Kicked"), Category = "Flock|Multiplayer")
+	static FString SessionEndReasonKicked() { return FlockMultiplayerSessionEndReasons::Kicked; }
+
 	// ── How Travel To Session ended (its result's Outcome) ──
 
 	/** This game hosts: its level opened listening for players, and how to reach it is published. */
@@ -209,7 +213,7 @@ public:
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Flock Matchmaking Outcome Matched"), Category = "Flock|Multiplayer")
 	static FString MatchmakingOutcomeMatched() { return FlockMatchmakingOutcomes::Matched; }
 
-	/** No match was found within the server's time for a search (5 minutes). Search again to keep looking. */
+	/** No match was found within the queue's search time (5 minutes by default). Search again to keep looking. */
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Flock Matchmaking Outcome Expired"), Category = "Flock|Multiplayer")
 	static FString MatchmakingOutcomeExpired() { return FlockMatchmakingOutcomes::Expired; }
 

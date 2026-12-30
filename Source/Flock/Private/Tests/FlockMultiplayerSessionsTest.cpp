@@ -2207,6 +2207,147 @@ bool FFlockSessionHintsTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ---- a player the host removed ----
+
+FLOCK_SESSION_TEST(FFlockSessionKickedTest, "AHeartbeatOfAPlayerTheHostRemovedEndsTheSessionAsKicked")
+bool FFlockSessionKickedTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->MakesHost(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->Kicks(F.Server->Sessions[0], SessionPlayerA);
+	UFlockSessionTestListener* Listener = F.Listen(Session);
+	F.Advance(20.0);
+	TestEqualSensitive(TEXT("ended as kicked"), Listener->EndedAs(), FString(TEXT("kicked")));
+	TestNull(TEXT("no longer held"), F.Held());
+	F.Advance(20.0);
+	TestEqual(TEXT("no heartbeat after"), F.Server->Count(ERoute::Heartbeat), 1);
+	TestEqual(TEXT("an outcome the game hears of, not a failed call"), F.Log->Errors.Num(), 0);
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionKickedUnreadableTest, "ACallRefusedAsKickedWhoseSessionCannotBeReadEndsAsKicked")
+bool FFlockSessionKickedUnreadableTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->MakesHost(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->Kicks(F.Server->Sessions[0], SessionPlayerA);
+	UFlockSessionTestListener* Listener = F.Listen(Session);
+	F.Server->AnswerNext(ERoute::Read, FFlockFakeSessionServer::Refused(404, TEXT("multiplayer.session_not_found")));
+	const TSharedRef<FTokenAnswer> Token = MakeShared<FTokenAnswer>();
+	Session->RequestJoinToken(Into(Token));
+	TestTrue(TEXT("the call failed"), Token->FailureType() == EFlockErrorType::Auth);
+	TestEqualSensitive(TEXT("ended as kicked"), Listener->EndedAs(), FString(TEXT("kicked")));
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionSeatGoneThenEndedTest, "ASeatRemovedOrDroppedBeforeTheSessionEndedTellsHowThatSeatWent")
+bool FFlockSessionSeatGoneThenEndedTest::RunTest(const FString& Parameters)
+{
+	const auto EndsAs = [this](TFunctionRef<void(FSessionsFixture&)> Happens)
+	{
+		FSessionsFixture F;
+		F.SignIn(SessionPlayerA);
+		UFlockMultiplayerSession* Session = F.Hosted(*this);
+		if (Session == nullptr)
+		{
+			return FString();
+		}
+		F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+		F.Server->MakesHost(F.Server->Sessions[0], SessionPlayerB);
+		UFlockSessionTestListener* Listener = F.Listen(Session);
+		Happens(F);
+		F.Advance(20.0);
+		return Listener->EndedAs();
+	};
+	TestEqualSensitive(TEXT("dropped, then the session ended"), EndsAs([](FSessionsFixture& F)
+	{
+		F.Server->Drops(F.Server->Sessions[0], SessionPlayerA);
+		F.Server->Ends(F.Server->Sessions[0]);
+	}), FString(FlockMultiplayerSessionEndReasons::Dropped));
+	TestEqualSensitive(TEXT("removed, then the session ended"), EndsAs([](FSessionsFixture& F)
+	{
+		F.Server->Kicks(F.Server->Sessions[0], SessionPlayerA);
+		F.Server->Ends(F.Server->Sessions[0]);
+	}), FString(TEXT("kicked")));
+	TestEqualSensitive(TEXT("control: seated until the end, the session's own reason"), EndsAs([](FSessionsFixture& F)
+	{
+		F.Server->Ends(F.Server->Sessions[0]);
+	}), FString(FlockMultiplayerSessionEndReasons::EndedByHost));
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionNoSeatsReadTest, "AReadingWithNoSeatsAtAllEndsNothing")
+bool FFlockSessionNoSeatsReadTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	UFlockSessionTestListener* Listener = F.Listen(Session);
+	const TArray<FFlockFakeSessionServer::FSeat> Seats = F.Server->Sessions[0]->Seats;
+	const TSharedRef<FFlockFakePartyServer::FHeld> Beat = F.Server->HoldNext(ERoute::Heartbeat);
+	F.Advance(20.0);
+	TSharedPtr<FJsonObject> Body;
+	FJsonSerializer::Deserialize(TJsonReaderFactory<TCHAR>::Create(Beat->Response.Body), Body);
+	if (!TestTrue(TEXT("precondition: the heartbeat's answer"), Body.IsValid() && Body->HasField(TEXT("result"))))
+	{
+		return false;
+	}
+	Body->GetObjectField(TEXT("result"))->SetArrayField(TEXT("participants"), TArray<TSharedPtr<FJsonValue>>());
+	Beat->Response = FFlockFakePartyServer::Answer(200, Body.ToSharedRef());
+	Beat->Release();
+	TestTrue(TEXT("still held"), F.Held() == Session && !Session->HasEnded());
+	TestEqual(TEXT("its players stay as they were"), Session->GetPlayers().Num(), 1);
+	TestEqualSensitive(TEXT("nothing raised"), Listener->EndedAs(), FString());
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionRefusedBeatNoSeatsTest, "AHeartbeatRefusedWithAReadingOfNoSeatsAfterItStillEndsTheSession")
+bool FFlockSessionRefusedBeatNoSeatsTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->MakesHost(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->Kicks(F.Server->Sessions[0], SessionPlayerA);
+	UFlockSessionTestListener* Listener = F.Listen(Session);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Read = F.Server->HoldNext(ERoute::Read);
+	F.Advance(20.0);
+	TSharedPtr<FJsonObject> Body;
+	FJsonSerializer::Deserialize(TJsonReaderFactory<TCHAR>::Create(Read->Response.Body), Body);
+	if (!TestTrue(TEXT("precondition: the reading after the refusal"), Body.IsValid() && Body->HasField(TEXT("result"))))
+	{
+		return false;
+	}
+	Body->GetObjectField(TEXT("result"))->SetArrayField(TEXT("participants"), TArray<TSharedPtr<FJsonValue>>());
+	Read->Response = FFlockFakePartyServer::Answer(200, Body.ToSharedRef());
+	Read->Release();
+	TestEqualSensitive(TEXT("ended as the refusal said, not held with nothing keeping it"), Listener->EndedAs(), FString(TEXT("kicked")));
+	return true;
+}
+
 #undef FLOCK_SESSION_TEST
 
 #endif // WITH_AUTOMATION_TESTS

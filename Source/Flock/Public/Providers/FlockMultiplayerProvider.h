@@ -78,10 +78,11 @@ public:
 
 	/**
 	 * Searches for a match alone in the queue named exactly QueueName (letter case included), and hands back the session the
-	 * match seats the player in, held like any other. A search the server ends without a match (nobody found within 5 minutes,
-	 * or another game of this player stopping it) completes with its outcome, not a failure. Cancelling the handle cancels the
-	 * search on the server (a match that landed meanwhile gives its seat up) and completes the call as Cancelled. A search of
-	 * the player's own left from an earlier launch is cancelled first. To search as a party, use the party's FindMatch.
+	 * match seats the player in, held like any other. A search the server ends without a match (nobody found within the
+	 * queue's search time, 5 minutes by default, or another game of this player stopping it) completes with its outcome, not a
+	 * failure. Cancelling the handle cancels the search on the server (a match that landed meanwhile gives its seat up) and completes the call as Cancelled; when the
+	 * server does not take the cancel, it fails with the server's reason, as the search still runs. A search of the player's
+	 * own left from an earlier launch is cancelled first. To search as a party, use the party's FindMatch.
 	 */
 	FFlockRequestHandle FindMatch(const FString& QueueName, const FFlockMatchmakingOptions& Options, FFlockOnMatchmakingResult OnComplete);
 

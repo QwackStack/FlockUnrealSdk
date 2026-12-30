@@ -45,7 +45,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	FString GetId() const { return Id; }
 
-	/** The code other players join with (Join Session). Letter case does not matter. */
+	/**
+	 * The code other players join with (Join Session). Letter case does not matter. Only the host reads a private session's; it is
+	 * empty for the others.
+	 */
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	FString GetJoinCode() const { return JoinCode; }
 
@@ -144,7 +147,8 @@ public:
 	/**
 	 * Waits for the host to publish how to reach it, reading the session every 2 s meanwhile, and answers the session: Has
 	 * Connection is true once the host has published, Has Ended once the session ended, and neither when TimeoutSeconds ran
-	 * out. A host change clears the address without ending the wait. Answers at once when the host has already published.
+	 * out. A host change clears the address without ending the wait, unless hosting moved to this player: it answers at once
+	 * then, with Is Host true, as this device is the one to publish. Answers at once when the host has already published.
 	 */
 	FFlockRequestHandle WaitForConnection(float TimeoutSeconds, FFlockOnMultiplayerSession OnComplete);
 

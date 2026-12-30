@@ -782,6 +782,7 @@ bool FFlockNodesConstantsTest::RunTest(const FString& Parameters)
 		{ L::RelayConnectionValueRelayServer(), TEXT("relay_server") },
 		{ L::RefusedReasonNoJoinToken(), TEXT("no_join_token") },
 		{ L::RefusedReasonJoinTokenInvalid(), TEXT("join_token_invalid") },
+		{ L::SessionEndReasonKicked(), TEXT("kicked") },
 		{ L::RefusedReasonAlreadyConnected(), TEXT("already_connected") },
 		{ L::RefusedReasonFlockUnreachable(), TEXT("flock_unreachable") },
 		{ L::RefusedReasonSessionEnded(), TEXT("session_ended") },

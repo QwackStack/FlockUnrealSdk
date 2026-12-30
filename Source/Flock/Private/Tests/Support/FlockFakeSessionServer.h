@@ -207,6 +207,9 @@ public:
 	/** The server's sweep after it stopped hearing from the player. */
 	void Drops(const FSessionRef& Session, const FString& PlayerId) { GivesUp(*Session, PlayerId, TEXT("dropped")); }
 
+	/** The host removes the player: every route of a seat refuses them from then on with multiplayer.kicked; the session is still theirs to read. */
+	void Kicks(const FSessionRef& Session, const FString& PlayerId) { GivesUp(*Session, PlayerId, TEXT("kicked")); }
+
 	void Ends(const FSessionRef& Session, const FString& Reason = TEXT("ended_by_host")) { Close(*Session, Reason); }
 
 	void Publishes(const FSessionRef& Session, const TSharedRef<FJsonObject>& Connection)
@@ -582,6 +585,14 @@ private:
 		const TSharedPtr<FSession> Session = ById(SessionId);
 		const bool bLive = Session.IsValid() && Session->IsLive();
 		const bool bSeated = Session.IsValid() && Session->IsSeated(Player);
+		const bool bKicked = bLive && Session->Seats.ContainsByPredicate([&](const FSeat& Seat)
+		{
+			return Seat.PlayerId.Equals(Player, ESearchCase::CaseSensitive) && Seat.Status == TEXT("kicked");
+		});
+		if (bKicked && (Route == ERoute::Heartbeat || Route == ERoute::JoinToken || Route == ERoute::Publish || Route == ERoute::PublishSeat))
+		{
+			return Refused(403, TEXT("multiplayer.kicked"));
+		}
 
 		switch (Route)
 		{

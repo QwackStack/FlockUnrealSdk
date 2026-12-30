@@ -1707,6 +1707,225 @@ bool FFlockPartyTokenEachTryTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ---- readings and calls that cross ----
+
+FLOCK_PARTY_TEST(FFlockPartyGoneStaysGoneTest, "AReadingSentBeforeAChangeFoundThePartyGoneDoesNotBringItBack")
+bool FFlockPartyGoneStaysGoneTest::RunTest(const FString& Parameters)
+{
+	FPartiesFixture F;
+	F.SignIn(PlayerA);
+	UFlockParty* Party = F.MadeParty(*this);
+	if (Party == nullptr)
+	{
+		return false;
+	}
+	F.Server->Joins(Party->GetId(), PlayerB);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Older = F.Server->HoldNext(ERoute::Mine);
+	const FPartyAnswerRef Mine = F.GetMine();
+	TestTrue(TEXT("precondition: a reading that lists the party is on its way"), Older->bArrived);
+	F.Server->Disbands(Party->GetId());
+	const FPartyAnswerRef Kicked = MakeShared<FPartyAnswer>();
+	Party->Kick(PlayerB, Into(Kicked));
+	TestTrue(TEXT("precondition: the kick found the party gone"), Party->HasEnded());
+	Older->Release();
+	TestNull(TEXT("the party does not come back"), F.Held());
+	TestTrue(TEXT("the read answers none"), Mine->Succeeded() && Mine->Party() == nullptr);
+	return true;
+}
+
+FLOCK_PARTY_TEST(FFlockPartyCreateAfterReadingTest, "ACreateAnsweredAfterANewerReadingOfThePartyKeepsThatReading")
+bool FFlockPartyCreateAfterReadingTest::RunTest(const FString& Parameters)
+{
+	FPartiesFixture F;
+	F.SignIn(PlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Making = F.Server->HoldNext(ERoute::Create);
+	const FPartyAnswerRef Created = F.Create();
+	const FFlockFakePartyServer::FParty* Made = F.Server->PartyOf(PlayerA);
+	if (!TestTrue(TEXT("precondition: made on the server, its answer on its way"), Making->bArrived && Made != nullptr))
+	{
+		return false;
+	}
+	F.Server->Joins(Made->Id, PlayerB);
+	UFlockParty* Read = F.GetMine()->Party();
+	UFlockPartyTestListener* Listener = F.Listen(Read);
+	if (!TestTrue(TEXT("precondition: a newer reading, with B in it"), Read != nullptr && Read->GetMembers().Num() == 2))
+	{
+		return false;
+	}
+	Making->Release();
+	TestTrue(TEXT("the create answers the party the game holds"), Created->Succeeded() && Created->Party() == Read);
+	TestTrue(TEXT("still held, not ended"), F.Held() == Read && !Read->HasEnded());
+	TestEqual(TEXT("B is still in it"), Read->GetMembers().Num(), 2);
+	TestEqualSensitive(TEXT("nothing ended"), F.EndedAs(Listener), FString());
+	return true;
+}
+
+FLOCK_PARTY_TEST(FFlockPartyCancelledCreateTest, "ACreateCancelledOnItsWayIsLeftBeforeTheNextOneIsSent")
+bool FFlockPartyCancelledCreateTest::RunTest(const FString& Parameters)
+{
+	FPartiesFixture F;
+	F.SignIn(PlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Making = F.Server->HoldNext(ERoute::Create);
+	const FPartyAnswerRef First = MakeShared<FPartyAnswer>();
+	FFlockRequestHandle Handle = F.Provider->CreateParty(TOptional<int32>(), FFlockCommandData(), Into(First));
+	TestTrue(TEXT("precondition: made on the server"), Making->bArrived);
+	Handle.Cancel();
+	TestEqual(TEXT("cancelled at once"), First->FailureType(), EFlockErrorType::Cancelled);
+	const FPartyAnswerRef Second = F.Create();
+	TestEqual(TEXT("the next create waits for the first one's end"), F.Server->Count(ERoute::Create), 1);
+	Making->Release();
+	TestEqual(TEXT("the party nobody holds is left"), F.Server->Count(ERoute::Leave), 1);
+	TestTrue(TEXT("then the next one is made"), Second->Succeeded());
+	TestTrue(TEXT("and held"), F.Held() != nullptr && F.Held() == Second->Party());
+	TestEqual(TEXT("two creates in all"), F.Server->Count(ERoute::Create), 2);
+	return true;
+}
+
+FLOCK_PARTY_TEST(FFlockPartyWaitingCreateTest, "ACreateWaitingForACancelledOneIsAnsweredWhenItIsCancelledOrFlockShutsDown")
+bool FFlockPartyWaitingCreateTest::RunTest(const FString& Parameters)
+{
+	{
+		FPartiesFixture F;
+		F.SignIn(PlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Making = F.Server->HoldNext(ERoute::Create);
+		F.Provider->CreateParty(TOptional<int32>(), FFlockCommandData(), Into(MakeShared<FPartyAnswer>())).Cancel();
+		const FPartyAnswerRef Waiting = MakeShared<FPartyAnswer>();
+		F.Provider->CreateParty(TOptional<int32>(), FFlockCommandData(), Into(Waiting)).Cancel();
+		TestEqual(TEXT("cancelled while it waits"), Waiting->FailureType(), EFlockErrorType::Cancelled);
+		Making->Release();
+		TestEqual(TEXT("the first is left"), F.Server->Count(ERoute::Leave), 1);
+		TestEqual(TEXT("and the second never sent"), F.Server->Count(ERoute::Create), 1);
+		TestTrue(TEXT("one asked after both is sent at once"), F.Create()->Succeeded());
+	}
+	{
+		FPartiesFixture F;
+		F.SignIn(PlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Making = F.Server->HoldNext(ERoute::Create);
+		F.Provider->CreateParty(TOptional<int32>(), FFlockCommandData(), Into(MakeShared<FPartyAnswer>())).Cancel();
+		const FPartyAnswerRef Waiting = F.Create();
+		F.Provider->Shutdown();
+		TestTrue(TEXT("answered at shutdown"), Waiting->bAnswered && !Waiting->Result.bSuccess);
+		TestEqual(TEXT("and never sent"), F.Server->Count(ERoute::Create), 1);
+	}
+	{
+		// The game asks again from the answer the shutdown hands it.
+		FPartiesFixture F;
+		F.SignIn(PlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Making = F.Server->HoldNext(ERoute::Create);
+		F.Provider->CreateParty(TOptional<int32>(), FFlockCommandData(), Into(MakeShared<FPartyAnswer>())).Cancel();
+		const FPartyAnswerRef Again = MakeShared<FPartyAnswer>();
+		FFlockMultiplayerProvider* Provider = &F.Provider.Get();
+		F.Provider->CreateParty(TOptional<int32>(), FFlockCommandData(), [Provider, Again](TFlockResult<UFlockParty*>)
+		{
+			Provider->CreateParty(TOptional<int32>(), FFlockCommandData(), Into(Again));
+		});
+		TestEqual(TEXT("precondition: it waits for the cancelled one"), F.Server->Count(ERoute::Create), 1);
+		F.Provider->Shutdown();
+		TestTrue(TEXT("one asked from the shutdown's answer is answered too"), Again->bAnswered && !Again->Result.bSuccess);
+	}
+	{
+		FPartiesFixture F;
+		F.SignIn(PlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Making = F.Server->HoldNext(ERoute::Create);
+		F.Provider->CreateParty(TOptional<int32>(), FFlockCommandData(), Into(MakeShared<FPartyAnswer>())).Cancel();
+		const FPartyAnswerRef Waiting = F.Create();
+		F.SignIn(PlayerB);
+		Making->Release();
+		TestTrue(TEXT("answered when another player signed in"), Waiting->bAnswered && !Waiting->Result.bSuccess);
+		TestEqual(TEXT("and never sent as that player"), F.Server->Count(ERoute::Create), 1);
+	}
+	return true;
+}
+
+FLOCK_PARTY_TEST(FFlockPartyReadBeforeLeaveTest, "APartyReadWhileACancelledCreateIsBeingLeftEndsAsLeft")
+bool FFlockPartyReadBeforeLeaveTest::RunTest(const FString& Parameters)
+{
+	FPartiesFixture F;
+	F.SignIn(PlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Making = F.Server->HoldNext(ERoute::Create);
+	F.Provider->CreateParty(TOptional<int32>(), FFlockCommandData(), Into(MakeShared<FPartyAnswer>())).Cancel();
+	const TSharedRef<FFlockFakePartyServer::FHeld> Reading = F.Server->HoldNext(ERoute::Mine);
+	const FPartyAnswerRef Read = F.GetMine();
+	const TSharedRef<FFlockFakePartyServer::FHeld> Leaving = F.Server->HoldNext(ERoute::Leave);
+	Making->Release();
+	Reading->Release();
+	UFlockParty* Party = Read->Party();
+	if (!TestTrue(TEXT("precondition: read as the player's while it is being left"), Leaving->bArrived && Party != nullptr && !Party->HasEnded()))
+	{
+		return false;
+	}
+	Leaving->Release();
+	TestTrue(TEXT("the game does not keep a party the player is out of"), Party->HasEnded() && F.Held() == nullptr);
+	return true;
+}
+
+FLOCK_PARTY_TEST(FFlockPartyCallbackFreedTest, "ACreateOrJoinThatFailedKeepsNothingOfTheGames")
+bool FFlockPartyCallbackFreedTest::RunTest(const FString& Parameters)
+{
+	FPartiesFixture F;
+	F.SignIn(PlayerA);
+	TSharedPtr<int32> OfTheGame = MakeShared<int32>(0);
+	const TWeakPtr<int32> Kept = OfTheGame;
+	F.Provider->JoinParty(TEXT("NOSUCH"), [OfTheGame](TFlockResult<UFlockParty*> Result) { *OfTheGame += Result.bSuccess ? 0 : 1; });
+	TestEqual(TEXT("precondition: refused"), *OfTheGame, 1);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Making = F.Server->HoldNext(ERoute::Create);
+	F.Provider->CreateParty(TOptional<int32>(), FFlockCommandData(), [OfTheGame](TFlockResult<UFlockParty*>) { ++*OfTheGame; }).Cancel();
+	Making->Release();
+	TestEqual(TEXT("precondition: cancelled"), *OfTheGame, 2);
+	OfTheGame.Reset();
+	TestFalse(TEXT("what the calls' completions held is freed"), Kept.IsValid());
+	return true;
+}
+
+FLOCK_PARTY_TEST(FFlockPartyCancelledJoinTest, "AJoinCancelledOnItsWayOrWhileItsPartyIsReadIsLeft")
+bool FFlockPartyCancelledJoinTest::RunTest(const FString& Parameters)
+{
+	{
+		FPartiesFixture F;
+		const FString Id = F.Server->MadeBy(PlayerB).Id;
+		F.SignIn(PlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::Join);
+		const FPartyAnswerRef Joined = MakeShared<FPartyAnswer>();
+		FFlockRequestHandle Handle = F.Provider->JoinParty(F.Server->PartyById(Id)->InviteCode, Into(Joined));
+		Handle.Cancel();
+		Joining->Release();
+		TestEqual(TEXT("cancelled"), Joined->FailureType(), EFlockErrorType::Cancelled);
+		TestEqual(TEXT("left once the join landed"), F.Server->Count(ERoute::Leave), 1);
+		TestFalse(TEXT("not a member on the server"), F.Server->PartyById(Id)->Members.Contains(PlayerA));
+	}
+	{
+		FPartiesFixture F;
+		const FString Id = F.Server->MadeBy(PlayerB).Id;
+		F.SignIn(PlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Reading = F.Server->HoldNext(ERoute::Read);
+		const FPartyAnswerRef Joined = MakeShared<FPartyAnswer>();
+		FFlockRequestHandle Handle = F.Provider->JoinParty(F.Server->PartyById(Id)->InviteCode, Into(Joined));
+		TestTrue(TEXT("precondition: joined, its party being read"), Reading->bArrived);
+		Handle.Cancel();
+		TestEqual(TEXT("cancelled"), Joined->FailureType(), EFlockErrorType::Cancelled);
+		TestEqual(TEXT("left"), F.Server->Count(ERoute::Leave), 1);
+		TestFalse(TEXT("not a member on the server"), F.Server->PartyById(Id)->Members.Contains(PlayerA));
+	}
+	{
+		// Joining the party already held changed nothing, so cancelling it leaves nothing.
+		FPartiesFixture F;
+		F.SignIn(PlayerA);
+		UFlockParty* Party = F.MadeParty(*this);
+		if (Party == nullptr)
+		{
+			return false;
+		}
+		const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::Join);
+		const FPartyAnswerRef Joined = MakeShared<FPartyAnswer>();
+		FFlockRequestHandle Handle = F.Provider->JoinParty(Party->GetInviteCode(), Into(Joined));
+		Handle.Cancel();
+		Joining->Release();
+		TestEqual(TEXT("control: the party held is not left"), F.Server->Count(ERoute::Leave), 0);
+		TestTrue(TEXT("control: still held"), F.Held() == Party && !Party->HasEnded());
+	}
+	return true;
+}
+
 #undef FLOCK_PARTY_TEST
 
 #endif // WITH_AUTOMATION_TESTS

@@ -94,15 +94,18 @@ FFlockRequestHandle FFlockMultiplayerSessionRequests::ReadCurrent(int32 SignInNu
 		[](const FFlockError& Failure) { return Failure.ErrorCode == EFlockErrorCode::MultiplayerSessionNotFound; });
 }
 
+bool FFlockMultiplayerSessionRequests::IsOutOfTheSession(const FFlockError& Failure)
+{
+	return Failure.ErrorCode == EFlockErrorCode::MultiplayerSessionNotFound || Failure.ErrorCode == EFlockErrorCode::MultiplayerNotAParticipant
+		|| Failure.ErrorCode == EFlockErrorCode::MultiplayerKicked;
+}
+
 FFlockRequestHandle FFlockMultiplayerSessionRequests::Heartbeat(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete)
 {
 	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Session heartbeat"), /*bIdempotent*/ true,
 		Url(FlockEndpoints::SessionHeartbeat(SessionId)), TEXT("{}"), MoveTemp(OnComplete),
-		// A seat the server gave up ends the session as dropped, an outcome the game hears of, so it is not logged as a failure.
-		[](const FFlockError& Failure)
-		{
-			return Failure.ErrorCode == EFlockErrorCode::MultiplayerSessionNotFound || Failure.ErrorCode == EFlockErrorCode::MultiplayerNotAParticipant;
-		});
+		// It ends the session with its reason, an outcome the game hears of, so it is not logged as a failure.
+		&FFlockMultiplayerSessionRequests::IsOutOfTheSession);
 }
 
 FFlockRequestHandle FFlockMultiplayerSessionRequests::Leave(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete)
@@ -110,10 +113,7 @@ FFlockRequestHandle FFlockMultiplayerSessionRequests::Leave(int32 SignInNumber, 
 	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Leave session"), /*bIdempotent*/ true,
 		Url(FlockEndpoints::SessionLeave(SessionId)), TEXT("{}"), MoveTemp(OnComplete),
 		// Out of the session already is what leaving asks for, so it is not logged as a failure.
-		[](const FFlockError& Failure)
-		{
-			return Failure.ErrorCode == EFlockErrorCode::MultiplayerNotAParticipant || Failure.ErrorCode == EFlockErrorCode::MultiplayerSessionNotFound;
-		});
+		&FFlockMultiplayerSessionRequests::IsOutOfTheSession);
 }
 
 FFlockRequestHandle FFlockMultiplayerSessionRequests::End(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete)

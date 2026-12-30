@@ -2426,4 +2426,146 @@ bool FFlockSessionRelayGivenBackTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ---- a relay that names no code for a wrong login ----
+
+FLOCK_RELAY_TEST(FFlockRelayBadRequestLoginTest, "ASignedReservationRefusedAsABadRequestFailsWrongLogin")
+bool FFlockRelayBadRequestLoginTest::RunTest(const FString& Parameters)
+{
+	FRelayFixture F;
+	F.Relay->RefuseReservationsWith = 400;
+	const TSharedRef<FOpening> Opening = F.Open(RelayPlayerA);
+	F.Until([&]() { return Opening->bAnswered; });
+	TestEqualSensitive(TEXT("wrong login"), Opening->Result.Failure.Reason, FString(FlockRelayFailureReasons::WrongLogin));
+	TestTrue(TEXT("the relay's own code is in the reason"), Opening->Result.Failure.Error.Message.Contains(TEXT("400")));
+
+	// Counter-case: refused before any login was sent, so the login is not to blame.
+	FRelayFixture Unsigned;
+	Unsigned.Relay->RefuseUnsignedWith = 400;
+	const TSharedRef<FOpening> Refused = Unsigned.Open(RelayPlayerA);
+	Unsigned.Until([&]() { return Refused->bAnswered; });
+	TestEqualSensitive(TEXT("refused, with no word of the login"), Refused->Result.Failure.Reason, FString(FlockRelayFailureReasons::Refused));
+	return true;
+}
+
+// ---- channels given to a new player once an earlier one's ended ----
+
+FLOCK_RELAY_TEST(FFlockRelayChannelsReusedTest, "Reach.APlayerPastTheMostChannelsGetsOneOnceAnEarlierPlayersEnded")
+bool FFlockRelayChannelsReusedTest::RunTest(const FString& Parameters)
+{
+	FRelayFixture F;
+	FFlockRelayTiming Timing = Quick();
+	Timing.RenewChannelsEverySeconds = 0.4;
+	Timing.ChannelLastsSeconds = 1.2;
+	Timing.ForgetChannelsAfterSeconds = 0.1;
+	const TSharedPtr<FFlockRelayConnection> Host = F.Opened(*this, RelayPlayerA, Timing);
+	if (!Host.IsValid())
+	{
+		return false;
+	}
+	const auto PlayerAt = [](int32 Index) { return FFlockRelayPeer(0xCB007101 + Index, 5000); };
+	const int32 Most = FFlockRelayPackets::MostChannels;
+	for (int32 Index = 0; Index < Most; ++Index)
+	{
+		Host->KeepChannelTo(PlayerAt(Index));
+	}
+	F.Until([&]() { return Host->ChannelNumberForTesting(PlayerAt(Most - 1)) != 0; }, 5.0);
+	TestNotEqual(TEXT("precondition: the most channels bound"), static_cast<int32>(Host->ChannelNumberForTesting(PlayerAt(Most - 1))), 0);
+	Host->KeepChannelTo(PlayerAt(Most));
+	F.RealSeconds(0.3);
+	TestEqual(TEXT("one more has none while they are all in use"), static_cast<int32>(Host->ChannelNumberForTesting(PlayerAt(Most))), 0);
+
+	// Let go and wanted again before it lapsed: the same number, or the relay would refuse the peer a second one.
+	const uint16 Before = Host->ChannelNumberForTesting(PlayerAt(1));
+	Host->LetChannelGo(PlayerAt(1));
+	Host->KeepChannelTo(PlayerAt(1));
+	Host->LetChannelGo(PlayerAt(0));
+	const uint16 Ended = Host->ChannelNumberForTesting(PlayerAt(0));
+	F.Until([&]() { return Host->ChannelNumberForTesting(PlayerAt(0)) == 0; }, 5.0);
+	F.RealSeconds(0.2);
+	Host->KeepChannelTo(PlayerAt(Most));
+	F.Until([&]() { return Host->ChannelNumberForTesting(PlayerAt(Most)) != 0; }, 3.0);
+	const uint16 Given = Host->ChannelNumberForTesting(PlayerAt(Most));
+	TestTrue(FString::Printf(TEXT("a channel once an earlier player's ended (%d after %d)"), Given, Ended), Given != 0);
+	TestNotEqual(TEXT("on a number of its own: a packet still on its way on the old one is not taken for this player's"), static_cast<int32>(Given), static_cast<int32>(Ended));
+	TestEqual(TEXT("the one wanted again kept its number"), static_cast<int32>(Host->ChannelNumberForTesting(PlayerAt(1))), static_cast<int32>(Before));
+	TestTrue(TEXT("the relay stayed"), Host->IsOpen());
+	TestEqual(TEXT("no channel refused"), F.Log->Warnings.Num(), 0);
+	return true;
+}
+
+FLOCK_RELAY_TEST(FFlockRelayChannelReturnsTest, "Reach.APlayerBackAfterItsChannelLapsedGetsTheSameNumber")
+bool FFlockRelayChannelReturnsTest::RunTest(const FString& Parameters)
+{
+	FRelayFixture F;
+	FFlockRelayTiming Timing = Quick();
+	Timing.RenewChannelsEverySeconds = 0.3;
+	Timing.ChannelLastsSeconds = 0.8;
+	const TSharedPtr<FFlockRelayConnection> Host = F.Opened(*this, RelayPlayerA, Timing);
+	if (!Host.IsValid())
+	{
+		return false;
+	}
+	const FFlockRelayPeer Player(0xCB007101, 5000);
+	Host->KeepChannelTo(Player);
+	F.Until([&]() { return Host->ChannelNumberForTesting(Player) != 0; }, 3.0);
+	const uint16 Before = Host->ChannelNumberForTesting(Player);
+	TestNotEqual(TEXT("precondition: a channel"), static_cast<int32>(Before), 0);
+	Host->LetChannelGo(Player);
+	F.Until([&]() { return Host->ChannelNumberForTesting(Player) == 0; }, 5.0);
+	F.RealSeconds(0.3);
+	Host->KeepChannelTo(Player);
+	F.Until([&]() { return Host->ChannelNumberForTesting(Player) != 0; }, 3.0);
+	TestEqual(TEXT("the relay may still keep the old number for this player, so it is asked for again"), static_cast<int32>(Host->ChannelNumberForTesting(Player)), static_cast<int32>(Before));
+	return true;
+}
+
+FLOCK_RELAY_TEST(FFlockRelayOpeningLetGoTest, "Reach.AnOpeningLetGoIsNotRenewedAndItsRefusedRenewalKeepsTheRelay")
+bool FFlockRelayOpeningLetGoTest::RunTest(const FString& Parameters)
+{
+	const FFlockRelayPeer First(0xCB007141, 5000);
+	const FFlockRelayPeer Second(0xCB007142, 5000);
+	for (const bool bRefuseRenewals : { false, true })
+	{
+		FRelayFixture F;
+		FFlockRelayTiming Timing = Quick();
+		Timing.RenewOpeningsEverySeconds = 0.4;
+		const TSharedPtr<FFlockRelayConnection> Host = F.Opened(*this, RelayPlayerA, Timing);
+		if (!Host.IsValid())
+		{
+			return false;
+		}
+		const auto OpeningsAsked = [&F]() { return F.Relay->Count(FFlockRelayWire::CreatePermissionMethod, 0); };
+		FFlockRelayConnection::MostOpeningsForTesting = 1;
+		Host->OpenTo(First, [](TFlockRelayResult<bool>) {});
+		F.Until([&]() { return Host->IsOpenTo(First); }, 3.0);
+		TestTrue(TEXT("precondition: open to the first"), Host->IsOpenTo(First));
+		if (bRefuseRenewals)
+		{
+			// The renewal is refused, and the first is let go before that answer arrives.
+			F.Relay->AnswerDelaySeconds = 0.8;
+			F.Relay->bRefuseOpeningsNamingNoCode = true;
+			const int32 Before = OpeningsAsked();
+			F.Until([&]() { return OpeningsAsked() > Before; }, 3.0);
+		}
+		Host->SeatedPlayersAreAt({ Second.Address });
+		Host->OpenTo(Second, [](TFlockRelayResult<bool>) {});
+		TestFalse(TEXT("the first is let go"), Host->IsOpenTo(First));
+		if (bRefuseRenewals)
+		{
+			F.RealSeconds(1.5);
+			TestTrue(TEXT("a refused renewal nobody needs keeps the relay"), Host->IsOpen());
+		}
+		else
+		{
+			F.Until([&]() { return Host->IsOpenTo(Second); }, 3.0);
+			const int32 Before = OpeningsAsked();
+			F.RealSeconds(1.6);
+			TestTrue(TEXT("the second's is renewed"), OpeningsAsked() > Before);
+			TestTrue(TEXT("and the first's no more"), OpeningsAsked() - Before <= 5);
+		}
+		FFlockRelayConnection::MostOpeningsForTesting = 0;
+	}
+	return true;
+}
+
 #endif

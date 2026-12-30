@@ -22,6 +22,9 @@ left behind. What the SDK read while offline no longer outlives the connection's
 - Error codes `ApiCallsLimitExceeded` and `AnalyticsEventsLimitExceeded`, for a studio that has used up its Flock plan for the
   period, and `ExtrasPaused`, for one whose multiplayer relay is paused over an unpaid bill, each with its own fix. They read `Unknown` before.
 - Error code `GameCommandCurrencyServerOnly`, for a game that lets only the server change currency, with its fix. It read `Unknown` before.
+- `FlockMultiplayerSessionEndReasons::Kicked` (`kicked`) and the node **Flock Session End Reason Kicked**: the host removed the player from the session.
+- Error codes `MultiplayerKicked`, `MultiplayerSessionClosed`, `MultiplayerCannotKickHost` and `MultiplayerMaxPlayersBelowSeated`, each with its fix. They
+  read `Unknown` before.
 - `FFlockErrorHints::NoWalletInThisVersion()` (C++ only): the fix shown for a player with no wallet.
 - `FFlockRepeatingCall::SetIntervalSeconds()` (C++ only) changes how often a repeating call is sent.
 - `FFlockError::IsAboutTheGamesKeyOrVersion()` (C++ only): true for any refusal about the build's API key or Game Version.
@@ -81,8 +84,31 @@ left behind. What the SDK read while offline no longer outlives the connection's
   the recording is deleted. An upload stopped by the next player's no keeps the last player's file, and `WhyNot` says the answer no
   longer allows it. **What you need to do:** nothing, unless your game tells the player the recording is kept to send later: show `WhyNot`.
 
+- **Signing out cancels a running search for a match** on the server, so nobody is matched with a player who left. It stayed there until its
+  queue's search time ran out. In a party's search it stops the search for every member, as quitting does.
+  **What you need to do:** nothing.
+- **A `FindMatch` you cancel fails with the server's reason when the cancel did not go through** and the search still runs. It completed as `Cancelled`, and a match
+  the search then found seated the player unseen. A party's search goes on for its members. **What you need to do:** if your game treats every failure after a cancel
+  as cancelled, check `Error.Type` for `Cancelled`; the error says how to go on. A search cancelled while it is still being made completes as `Cancelled` at once, as before.
+- **A player waiting for a host who becomes the host starts hosting** in Travel To Session, and `WaitForConnection` completes for them at once with `IsHost()` true (its
+  node fires On Timed Out). Both waited out their time before. **What you need to do:** nothing if your game uses Travel To Session. If it calls `WaitForConnection`
+  itself, host when `IsHost()` is true.
+- **A `CreateParty` or `JoinParty` you cancel no longer leaves the player in the party.** The party is left in the background, and the next one is sent after that.
+  **What you need to do:** nothing; `GetMyParty` is needed only when the server's answer never came and the next call is refused `PartyAlreadyInParty`.
+- **A player removed by the host has the session end as `kicked`.** **What you need to do:** give `kicked` its own text if your game shows why a session ended.
+
 ### Fixed
 
+- **A removed player's session went on in their game**: each heartbeat was refused and the session never ended.
+- **A player dropped or removed from a session that ended since** hears that reason instead of the session's own.
+- A reading of a session that lists no players no longer ends it for a player who is still seated.
+- **A party that was gone could come back** in the game when an older reading arrived after the call that found it gone, and creating a party could
+  replace a newer reading of it.
+- **A cancelled party call could block the next one** with `PartyAlreadyInParty`.
+- **Travel To Session said it hosts after the level had stopped listening** while its address was being published. It now answers `could_not_start`.
+- **A long session's relay stopped letting new players in** after many different players had come and gone. The place of one who left is given to the next.
+- **A failed direct path no longer drops packets for some seconds**: the player who gives it up tells the other, and both go back to the relay.
+- A wrong relay login at a relay that answers it as a bad request is reported as `relay_wrong_login`.
 - **A lost answer to a session's start could record the session several times.** The start is not sent again at once, and later tries wait longer each time, so
   far fewer extra sessions are recorded. With Analytics Heartbeat Interval at 0, a start that failed is sent again with a flush; it was not sent again while the session ran.
 - **A wrong API URL that answers 404 or 405 no longer empties the queues of analytics and player saves.** Session ends were dropped at once, and the rest at once or after

@@ -221,6 +221,15 @@ enum class EFlockErrorCode : uint8
 
 	/** game_command.currency_server_only: this game lets only the server change currency. */
 	GameCommandCurrencyServerOnly,
+
+	/** multiplayer.kicked: the host removed this player from the session, and a removed player cannot join it again. */
+	MultiplayerKicked,
+	/** multiplayer.session_closed: the host closed the session to new players. */
+	MultiplayerSessionClosed,
+	/** multiplayer.cannot_kick_host: the host tried to remove themselves. */
+	MultiplayerCannotKickHost,
+	/** multiplayer.max_players_below_seated: a session given fewer seats than it has players seated. */
+	MultiplayerMaxPlayersBelowSeated,
 };
 
 /** Parses the backend's coded-error string into EFlockErrorCode. */

@@ -1855,4 +1855,102 @@ bool FFlockTravelEngineSideTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ---- the host leaves while a player waits for it ----
+
+FLOCK_CONNECTING_TEST(FFlockConnectingWaiterHostsTest, "APlayerWaitingForTheHostWhoBecomesTheHostWaitsNoLonger")
+bool FFlockConnectingWaiterHostsTest::RunTest(const FString& Parameters)
+{
+	FConnectingFixture F;
+	FFlockFakeSessionServer::FSessionRef Served = MakeShared<FFlockFakeSessionServer::FSession>();
+	UFlockMultiplayerSession* Session = F.JoinedAsB(*this, Served);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	const TSharedRef<FSessionAnswer> Waiting = F.Wait(Session, 8.f);
+	F.Server->Leaves(Served, PlayerA);
+	for (int32 Step = 0; Step < 5; ++Step)
+	{
+		F.Advance(0.2);
+	}
+	TestTrue(TEXT("precondition: B hosts"), Session->IsHost());
+	TestTrue(TEXT("answered then, long before the time ran out"), Waiting->Succeeded());
+	TestFalse(TEXT("with no connection: B publishes it"), Session->HasConnection());
+	TestEqual(TEXT("nobody waits"), F.Sessions().GetConnectionWaitCountForTesting(), 0);
+	return true;
+}
+
+FLOCK_CONNECTING_TEST(FFlockConnectingHostWaitsTest, "AHostWaitingForItsOwnAddressWaitsOnUntilHostingComesBackToIt")
+bool FFlockConnectingHostWaitsTest::RunTest(const FString& Parameters)
+{
+	FConnectingFixture F;
+	F.SignIn(PlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	const FFlockFakeSessionServer::FSessionRef Served = F.Server->Sessions[0];
+	const TSharedRef<FSessionAnswer> Waiting = F.Wait(Session, 60.f);
+	F.Advance(2.0);
+	F.Advance(2.0);
+	TestFalse(TEXT("a host waits for the address its game publishes"), Waiting->bAnswered);
+	F.Server->Joins(Served, PlayerB);
+	F.Server->MakesHost(Served, PlayerB);
+	F.Advance(2.0);
+	TestFalse(TEXT("precondition: B hosts, and has published nothing"), Session->IsHost() || Waiting->bAnswered);
+	F.Server->MakesHost(Served, PlayerA);
+	F.Advance(2.0);
+	TestTrue(TEXT("hosting came back: answered at once"), Session->IsHost() && Waiting->Succeeded());
+	return true;
+}
+
+FLOCK_CONNECTING_TEST(FFlockTravelWaiterHostsTest, "Travel.APlayerTravelingWhoBecomesTheHostWhileItWaitsHosts")
+bool FFlockTravelWaiterHostsTest::RunTest(const FString& Parameters)
+{
+	FConnectingFixture F;
+	FFlockFakeSessionServer::FSessionRef Served = MakeShared<FFlockFakeSessionServer::FSession>();
+	const TSharedRef<FTravelAnswer> Travel = PlayerTravel(*this, F, Served);
+	F.Frame();
+	TestEqual(TEXT("precondition: waiting for the host"), F.Sessions().GetConnectionWaitCountForTesting(), 1);
+	F.Server->Leaves(Served, PlayerA);
+	for (int32 Step = 0; Step < 5; ++Step)
+	{
+		F.Advance(0.2);
+	}
+	if (!TestEqual(TEXT("its level opened listening"), F.Game->Opened.Num(), 1))
+	{
+		return false;
+	}
+	F.Game->Opens(7777);
+	F.FramesUntil([&]() { return Travel->bAnswered; });
+	TestTrue(TEXT("done"), Travel->Succeeded());
+	TestEqualSensitive(TEXT("started as host"), Travel->Result.Value.Outcome, FString(FlockTravelToSessionOutcomes::StartedAsHost));
+	TestTrue(TEXT("hosts"), Travel->Result.Value.bIsHost);
+	TestEqual(TEXT("published"), F.Server->Count(ERoute::Publish), 1);
+	return true;
+}
+
+FLOCK_CONNECTING_TEST(FFlockTravelStoppedWhilePublishingTest, "Travel.AHostWhoseLevelStopsListeningWhileItPublishesCouldNotStart")
+bool FFlockTravelStoppedWhilePublishingTest::RunTest(const FString& Parameters)
+{
+	FConnectingFixture F;
+	UFlockMultiplayerSession* Session = nullptr;
+	const TSharedRef<FTravelAnswer> Travel = HostTravel(*this, F, Session);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	const TSharedRef<FFlockFakePartyServer::FHeld> Publishing = F.Server->HoldNext(ERoute::Publish);
+	F.Game->Opens(7777);
+	F.FramesUntil([&]() { return Publishing->bArrived; });
+	F.Game->StopListening();
+	Publishing->Release();
+	F.FramesUntil([&]() { return Travel->bAnswered; });
+	TestTrue(TEXT("done"), Travel->Succeeded());
+	TestEqualSensitive(TEXT("nobody can join a level that no longer listens"), Travel->Result.Value.Outcome, FString(FlockTravelToSessionOutcomes::CouldNotStart));
+	TestEqual(TEXT("said"), F.WarningsContaining(TEXT("stopped listening for players")), 1);
+	return true;
+}
+
 #endif

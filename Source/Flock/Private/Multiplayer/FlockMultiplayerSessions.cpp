@@ -41,11 +41,6 @@ FFlockError FFlockMultiplayerSessions::ShutDownError()
 	return FFlockError::Make(EFlockErrorType::Cancelled, TEXT("Flock shut down while the session was on its way"));
 }
 
-bool FFlockMultiplayerSessions::IsOutOfTheSession(const FFlockError& Failure)
-{
-	return Failure.ErrorCode == EFlockErrorCode::MultiplayerSessionNotFound || Failure.ErrorCode == EFlockErrorCode::MultiplayerNotAParticipant;
-}
-
 bool FFlockMultiplayerSessions::IsGiven(const FString& Value, const TCHAR* Name, FFlockError& OutError)
 {
 	if (Value.IsEmpty())
@@ -67,9 +62,9 @@ void FFlockMultiplayerSessions::Ask(UFlockMultiplayerSession* Session, const TSh
 		return Send([WeakSelf, WeakSession, InTurn, OnAnswer](TFlockResult<T> Answered)
 		{
 			const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
-			if (Self.IsValid() && !Answered.bSuccess && IsOutOfTheSession(Answered.Error) && WeakSession.IsValid())
+			if (Self.IsValid() && !Answered.bSuccess && FFlockMultiplayerSessionRequests::IsOutOfTheSession(Answered.Error) && WeakSession.IsValid())
 			{
-				Self->LearnWhyItEnded(WeakSession.Get(), InTurn, [OnAnswer, Answered]() { OnAnswer(Answered); });
+				Self->LearnWhyItEnded(WeakSession.Get(), Answered.Error, InTurn, [OnAnswer, Answered]() { OnAnswer(Answered); });
 				return;
 			}
 			OnAnswer(Answered);
@@ -199,7 +194,7 @@ FFlockRequestHandle FFlockMultiplayerSessions::Leave(UFlockMultiplayerSession* S
 				return;
 			}
 			// Out of the session already is what leaving asks for; a retried leave whose first answer was lost lands here too.
-			if (!Answered.bSuccess && !IsOutOfTheSession(Answered.Error))
+			if (!Answered.bSuccess && !FFlockMultiplayerSessionRequests::IsOutOfTheSession(Answered.Error))
 			{
 				Self->ForgetLeaveOf(SessionId);
 				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Answered.Error));
@@ -277,7 +272,7 @@ FFlockRequestHandle FFlockMultiplayerSessions::RequestJoinToken(UFlockMultiplaye
 FFlockRequestHandle FFlockMultiplayerSessions::RequestJoinTokenToKeepOnHand(UFlockMultiplayerSession* Session,
 	TFunction<void(TFlockResult<FFlockMultiplayerSessionJoinToken>)> OnComplete)
 {
-	return AskForAJoinToken(Session, MoveTemp(OnComplete), &FFlockMultiplayerSessions::IsOutOfTheSession);
+	return AskForAJoinToken(Session, MoveTemp(OnComplete), &FFlockMultiplayerSessionRequests::IsOutOfTheSession);
 }
 
 FFlockRequestHandle FFlockMultiplayerSessions::AskForAJoinToken(UFlockMultiplayerSession* Session,
@@ -466,6 +461,17 @@ void FFlockMultiplayerSessions::OpenTheRelayToSeatedPlayers(UFlockMultiplayerSes
 	{
 		return;
 	}
+	// Who is seated now, before any is opened to: at the most openings, one kept for a player that left makes way.
+	TSet<uint32> SeatedAt;
+	for (const FFlockMultiplayerSessionSeat& Seat : Session->SeatsOnTheRelay)
+	{
+		FFlockRelayPeer Address;
+		if (FFlockRelayPeer::TryParse(Seat.RelayAddress, Address))
+		{
+			SeatedAt.Add(Address.Address);
+		}
+	}
+	RelayNow->SeatedPlayersAreAt(SeatedAt);
 	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
 	TSet<FFlockRelayPeer> ReadingBridgeMessages;
 	for (const FFlockMultiplayerSessionSeat& Seat : Session->SeatsOnTheRelay)
@@ -568,9 +574,9 @@ void FFlockMultiplayerSessions::RelayedPlayersReadStopped(const FString& Session
 	{
 		return;
 	}
-	if (IsOutOfTheSession(Failure))
+	if (FFlockMultiplayerSessionRequests::IsOutOfTheSession(Failure))
 	{
-		LearnWhyItEnded(HeldNow, nullptr, []() {});
+		LearnWhyItEnded(HeldNow, Failure, nullptr, []() {});
 		return;
 	}
 	Logger->LogWarning(FString::Printf(TEXT("The session is no longer read every 2 s for players joining through Flock's relay: %s. The heartbeats "
@@ -598,6 +604,7 @@ FFlockRequestHandle FFlockMultiplayerSessions::WaitForConnection(UFlockMultiplay
 	const FConnectionWaiterRef Waiter = MakeShared<FConnectionWaiter>();
 	Waiter->Session.Reset(Session);
 	Waiter->Deadline = RepeatingCalls->Now() + TimeoutSeconds;
+	Waiter->bHasStayedHost = Session->IsHost();
 	Waiter->OnComplete = MoveTemp(OnComplete);
 	ConnectionWaiters.Add(Waiter);
 	KeepReadingForConnection();
@@ -772,7 +779,8 @@ void FFlockMultiplayerSessions::SettleWaits()
 	for (const FConnectionWaiterRef& Waiter : Waiting)
 	{
 		const UFlockMultiplayerSession* Of = Waiter->Session.Get();
-		if (ConnectionWaiters.Contains(Waiter) && (Of->HasEnded() || Of->HasConnection()))
+		Waiter->bHasStayedHost &= Of->IsHost();
+		if (ConnectionWaiters.Contains(Waiter) && (Of->HasEnded() || Of->HasConnection() || (Of->IsHost() && !Waiter->bHasStayedHost)))
 		{
 			AnswerWait(Waiter, TFlockResult<UFlockMultiplayerSession*>::Ok(Waiter->Session.Get()));
 		}
@@ -843,9 +851,9 @@ void FFlockMultiplayerSessions::ConnectionWaitStopped(const FString& SessionId, 
 	{
 		return;
 	}
-	if (IsOutOfTheSession(Failure))
+	if (FFlockMultiplayerSessionRequests::IsOutOfTheSession(Failure))
 	{
-		LearnWhyItEnded(HeldNow, nullptr, []() {});
+		LearnWhyItEnded(HeldNow, Failure, nullptr, []() {});
 		return;
 	}
 	Logger->LogWarning(FString::Printf(TEXT("The session is no longer read while waiting for the host's address: %s. The heartbeats still "
@@ -935,9 +943,12 @@ FFlockRequestHandle FFlockMultiplayerSessions::Change(UFlockMultiplayerSession* 
 	return InTurn->GetHandle();
 }
 
-void FFlockMultiplayerSessions::LearnWhyItEnded(UFlockMultiplayerSession* Session, const TSharedPtr<FFlockRequestsInTurn>& InTurn,
-	TFunction<void()> Then)
+void FFlockMultiplayerSessions::LearnWhyItEnded(UFlockMultiplayerSession* Session, const FFlockError& Refusal,
+	const TSharedPtr<FFlockRequestsInTurn>& InTurn, TFunction<void()> Then)
 {
+	// What the refusal itself says, for a session that cannot be read any more.
+	const FString Unread = Refusal.ErrorCode == EFlockErrorCode::MultiplayerKicked ? FlockMultiplayerSessionEndReasons::Kicked
+		: FlockMultiplayerSessionEndReasons::Dropped;
 	const int32 Number = ++ReadsSent;
 	const int32 SignInNumber = Session->SignInNumber;
 	const FString SessionId = Session->Id;
@@ -945,11 +956,11 @@ void FFlockMultiplayerSessions::LearnWhyItEnded(UFlockMultiplayerSession* Sessio
 	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
 	auto SendRead = [&]()
 	{
-		return Requests->Read(SignInNumber, SessionId, [WeakSelf, WeakSession, Number, SignInNumber, Then](TFlockResult<FFlockMultiplayerSessionReading> Last)
+		return Requests->Read(SignInNumber, SessionId, [WeakSelf, WeakSession, Number, SignInNumber, Unread, Then](TFlockResult<FFlockMultiplayerSessionReading> Last)
 		{
 			if (const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin())
 			{
-				if (Last.bSuccess)
+				if (Last.bSuccess && !SaysNothingOfSeats(Last.Value))
 				{
 					if (Number > Self->ReadsSettledThrough)
 					{
@@ -960,7 +971,7 @@ void FFlockMultiplayerSessions::LearnWhyItEnded(UFlockMultiplayerSession* Sessio
 				else if (UFlockMultiplayerSession* Gone = WeakSession.Get())
 				{
 					// Not even readable any more, or the caller gave up: the seat was given up without a word, unless this game left it.
-					Self->MarkEnded(Gone, Self->EndingOf(Gone, FlockMultiplayerSessionEndReasons::Dropped));
+					Self->MarkEnded(Gone, Self->EndingOf(Gone, Unread));
 				}
 			}
 			Then();
@@ -1022,7 +1033,7 @@ void FFlockMultiplayerSessions::ReadUntilNewest(int32 SignInNumber, const FStrin
 					Self->EndIfSignInEnded();
 					if (UFlockMultiplayerSession* HeldNow = Self->Held.Get())
 					{
-						Self->LearnWhyItEnded(HeldNow, InTurn, [OnComplete]()
+						Self->LearnWhyItEnded(HeldNow, FFlockError(), InTurn, [OnComplete]()
 						{
 							AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(nullptr));
 						});
@@ -1109,6 +1120,12 @@ UFlockMultiplayerSession* FFlockMultiplayerSessions::Take(const FFlockMultiplaye
 		{
 			return HeldNow;
 		}
+		if (SaysNothingOfSeats(Reading))
+		{
+			// It may have overtaken the reading that would end a session whose heartbeat was refused: the next one asks again.
+			KeepHeartbeating();
+			return HeldNow;
+		}
 		const FString Ending = EndingIn(Reading, HeldNow->PlayerId);
 		if (Ending.IsEmpty())
 		{
@@ -1154,24 +1171,30 @@ UFlockMultiplayerSession* FFlockMultiplayerSessions::Take(const FFlockMultiplaye
 	return Taken;
 }
 
+bool FFlockMultiplayerSessions::SaysNothingOfSeats(const FFlockMultiplayerSessionReading& Reading)
+{
+	return Reading.Seats.Num() == 0 && !Reading.Status.Equals(FlockMultiplayerSessionWireValues::SessionEnded, ESearchCase::CaseSensitive);
+}
+
 FString FFlockMultiplayerSessions::EndingIn(const FFlockMultiplayerSessionReading& Reading, const FString& PlayerId)
 {
-	// A session that is over gives its own reason first: closing one marks every seat left at the same moment, so a seat cannot
-	// say who left first.
+	const FFlockMultiplayerSessionSeat* Seat = Reading.FindSeat(PlayerId);
+	const auto SeatIs = [Seat](const TCHAR* Status) { return Seat != nullptr && Seat->Status.Equals(Status, ESearchCase::CaseSensitive); };
+	// Closing a session marks only the seats still held as left, so a seat removed or dropped was gone before it.
+	if (SeatIs(FlockMultiplayerSessionWireValues::SeatKicked))
+	{
+		return FlockMultiplayerSessionEndReasons::Kicked;
+	}
+	if (SeatIs(FlockMultiplayerSessionWireValues::SeatDropped))
+	{
+		return FlockMultiplayerSessionEndReasons::Dropped;
+	}
+	// A seat marked left cannot say whether its player or the session's end came first, so the session's own reason counts.
 	if (Reading.Status.Equals(FlockMultiplayerSessionWireValues::SessionEnded, ESearchCase::CaseSensitive))
 	{
 		return Reading.EndedReason.IsEmpty() ? FString(FlockMultiplayerSessionEndReasons::Left) : Reading.EndedReason;
 	}
-	if (const FFlockMultiplayerSessionSeat* Seat = Reading.FindSeat(PlayerId))
-	{
-		if (Seat->Status.Equals(FlockMultiplayerSessionWireValues::SeatJoined, ESearchCase::CaseSensitive))
-		{
-			return FString();
-		}
-		return Seat->Status.Equals(FlockMultiplayerSessionWireValues::SeatDropped, ESearchCase::CaseSensitive)
-			? FString(FlockMultiplayerSessionEndReasons::Dropped) : FString(FlockMultiplayerSessionEndReasons::Left);
-	}
-	return FlockMultiplayerSessionEndReasons::Left;
+	return SeatIs(FlockMultiplayerSessionWireValues::SeatJoined) ? FString() : FString(FlockMultiplayerSessionEndReasons::Left);
 }
 
 void FFlockMultiplayerSessions::ForgetLeaveOf(const FString& SessionId)
@@ -1490,7 +1513,7 @@ FFlockRelayFailure FFlockMultiplayerSessions::RelayLoginsRefused(const FFlockErr
 		return FFlockRelayFailure::FromFlock(FlockRelayFailureReasons::TooManyLogins,
 			Cause(TEXT("for this player's seat in the session"), TEXT("the seat has drawn the most one seat may")), Failure);
 	}
-	if (IsOutOfTheSession(Failure))
+	if (FFlockMultiplayerSessionRequests::IsOutOfTheSession(Failure))
 	{
 		return FFlockRelayFailure::FromFlock(FlockRelayFailureReasons::NotInSession,
 			TEXT("Flock refused relay logins: the player has no seat in this session"), Failure);
@@ -1591,9 +1614,9 @@ void FFlockMultiplayerSessions::HeartbeatStopped(const FString& SessionId, const
 	{
 		return;
 	}
-	if (IsOutOfTheSession(Failure))
+	if (FFlockMultiplayerSessionRequests::IsOutOfTheSession(Failure))
 	{
-		LearnWhyItEnded(HeldNow, nullptr, []() {});
+		LearnWhyItEnded(HeldNow, Failure, nullptr, []() {});
 		return;
 	}
 	Logger->LogWarning(FString::Printf(TEXT("The session is no longer kept seated: %s. The server gives the seat up when it stops hearing from it; "

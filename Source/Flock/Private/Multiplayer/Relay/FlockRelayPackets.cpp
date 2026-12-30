@@ -34,6 +34,18 @@ bool FFlockRelayPackets::AddOpening(uint32 Ip)
 	return true;
 }
 
+void FFlockRelayPackets::RemoveOpening(uint32 Ip)
+{
+	FScopeLock Locked(&StateLock);
+	OpenedTo.Remove(Ip);
+}
+
+TArray<uint32> FFlockRelayPackets::GetOpenings() const
+{
+	FScopeLock Locked(&StateLock);
+	return OpenedTo;
+}
+
 bool FFlockRelayPackets::Send(const FFlockRelayPeer& To, const uint8* Data, int32 Count)
 {
 	if (Data == nullptr || Count <= 0 || Count > MostBytesInAPacket)
@@ -123,10 +135,9 @@ bool FFlockRelayPackets::TryTake(const uint8* Packet, int32 Length)
 	int32 DataLength = 0;
 	if (FFlockRelayWire::TryReadChannelFrame(Packet, Length, Channel, DataLength))
 	{
-		const int32 Index = Channel - FFlockRelayWire::FirstChannel;
-		if (Index >= 0 && Index < MostChannels && !PeerOfChannel[Index].IsEmpty())
+		if (const FFlockRelayPeer* Peer = PeerOfChannel.Find(Channel))
 		{
-			Arrive(PeerOfChannel[Index], Packet, FFlockRelayWire::ChannelFrameHeaderLength, DataLength);
+			Arrive(*Peer, Packet, FFlockRelayWire::ChannelFrameHeaderLength, DataLength);
 		}
 		return true;
 	}
@@ -143,19 +154,44 @@ bool FFlockRelayPackets::TryTake(const uint8* Packet, int32 Length)
 
 bool FFlockRelayPackets::TryGiveNextChannel(FFlockRelayPeer& OutPeer, uint16& OutChannel)
 {
+	OutPeer = FFlockRelayPeer();
+	OutChannel = 0;
+	if (PeerOfChannel.Num() >= MostChannels)
+	{
+		return false;
+	}
 	{
 		FScopeLock Locked(&WantedLock);
-		if (ChannelsAsked >= ChannelsWanted.Num())
+		FWantedChannel* Next = ChannelsWanted.FindByPredicate([](const FWantedChannel& Wanted) { return !Wanted.bGiven; });
+		if (Next == nullptr)
 		{
-			OutPeer = FFlockRelayPeer();
-			OutChannel = 0;
 			return false;
 		}
-		OutPeer = ChannelsWanted[ChannelsAsked];
+		Next->bGiven = true;
+		OutPeer = Next->Peer;
 	}
-	PeerOfChannel[ChannelsAsked] = OutPeer;
-	OutChannel = static_cast<uint16>(FFlockRelayWire::FirstChannel + ChannelsAsked);
-	++ChannelsAsked;
+	// A number not used lately, so a packet still on its way to the peer that had one is never taken for another's.
+	do
+	{
+		OutChannel = NextChannel;
+		NextChannel = NextChannel == FFlockRelayWire::LastChannel ? FFlockRelayWire::FirstChannel : NextChannel + 1;
+	}
+	while (PeerOfChannel.Contains(OutChannel));
+	PeerOfChannel.Add(OutChannel, OutPeer);
+	return true;
+}
+
+bool FFlockRelayPackets::ForgetChannel(const FFlockRelayPeer& Peer, uint16 Number)
+{
+	{
+		FScopeLock Locked(&WantedLock);
+		// Wanted again since it was looked at: kept.
+		if (ChannelsWanted.RemoveAll([&Peer](const FWantedChannel& Wanted) { return Wanted.Peer == Peer && Wanted.bLetGo; }) == 0)
+		{
+			return false;
+		}
+	}
+	PeerOfChannel.Remove(Number);
 	return true;
 }
 
@@ -192,29 +228,41 @@ uint16 FFlockRelayPackets::ChannelForLocked(const FFlockRelayPeer& Peer) const
 void FFlockRelayPackets::WantChannel(const FFlockRelayPeer& Peer)
 {
 	FScopeLock Locked(&WantedLock);
-	// Wanted again after it was let go: renewed from the relay's thread's next turn, on the number it had.
-	ChannelsLetGo.Remove(Peer);
-	// Once the most channels were wanted, nothing more is asked.
-	if (ChannelsWanted.Num() >= MostChannels || ChannelsWanted.Contains(Peer))
+	if (FWantedChannel* Wanted = FindWantedLocked(Peer))
 	{
+		// Wanted again after it was let go: renewed from the relay's thread's next turn, on the number it had.
+		Wanted->bLetGo = false;
 		return;
 	}
-	ChannelsWanted.Add(Peer);
+	ChannelsWanted.Add({ Peer });
 }
 
 void FFlockRelayPackets::LetChannelGo(const FFlockRelayPeer& Peer)
 {
 	FScopeLock Locked(&WantedLock);
-	if (ChannelsWanted.Contains(Peer))
+	if (FWantedChannel* Wanted = FindWantedLocked(Peer))
 	{
-		ChannelsLetGo.AddUnique(Peer);
+		Wanted->bLetGo = true;
+		// One still waiting for a channel has nothing at the relay to lapse.
+		ChannelsWanted.RemoveAll([](const FWantedChannel& Other) { return Other.bLetGo && !Other.bGiven; });
 	}
 }
 
 bool FFlockRelayPackets::KeepsChannelTo(const FFlockRelayPeer& Peer) const
 {
 	FScopeLock Locked(&WantedLock);
-	return ChannelsWanted.Contains(Peer) && !ChannelsLetGo.Contains(Peer);
+	return ChannelsWanted.ContainsByPredicate([&Peer](const FWantedChannel& Wanted) { return Wanted.Peer == Peer && !Wanted.bLetGo; });
+}
+
+bool FFlockRelayPackets::KeepsAChannelToIp(uint32 Ip) const
+{
+	FScopeLock Locked(&WantedLock);
+	return ChannelsWanted.ContainsByPredicate([Ip](const FWantedChannel& Wanted) { return Wanted.Peer.Address == Ip && !Wanted.bLetGo; });
+}
+
+FFlockRelayPackets::FWantedChannel* FFlockRelayPackets::FindWantedLocked(const FFlockRelayPeer& Peer)
+{
+	return ChannelsWanted.FindByPredicate([&Peer](const FWantedChannel& Wanted) { return Wanted.Peer == Peer; });
 }
 
 void FFlockRelayPackets::Arrive(const FFlockRelayPeer& From, const uint8* Packet, int32 Offset, int32 Count)

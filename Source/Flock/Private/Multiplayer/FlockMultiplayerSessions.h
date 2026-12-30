@@ -179,8 +179,18 @@ private:
 	void Ask(UFlockMultiplayerSession* Session, const TSharedRef<FFlockRequestsInTurn>& InTurn,
 		TFunction<FFlockRequestHandle(TFunction<void(TFlockResult<T>)>)> Send, TFunction<void(TFlockResult<T>)> OnAnswer);
 
-	/** The reading says why the session is over; one overtaken by a newer answer leaves it to that answer. Then runs either way. */
-	void LearnWhyItEnded(UFlockMultiplayerSession* Session, const TSharedPtr<FFlockRequestsInTurn>& InTurn, TFunction<void()> Then);
+	/**
+	 * The reading says why the session is over, and Refusal (the answer that found the player out of it, if one did) when it cannot
+	 * be read; one overtaken by a newer answer leaves it to that answer. Then runs either way.
+	 */
+	void LearnWhyItEnded(UFlockMultiplayerSession* Session, const FFlockError& Refusal, const TSharedPtr<FFlockRequestsInTurn>& InTurn,
+		TFunction<void()> Then);
+
+	/** Why a reading says the session is no longer the player's, or empty while they hold a seat in it. */
+	static FString EndingIn(const FFlockMultiplayerSessionReading& Reading, const FString& PlayerId);
+
+	/** A running session always has its host seated, so a reading that lists nobody left its seats out and changes nothing. */
+	static bool SaysNothingOfSeats(const FFlockMultiplayerSessionReading& Reading);
 
 	/** A reading taken over by a newer one, or by a change finishing, is read again so the caller gets the server's latest. */
 	void ReadUntilNewest(int32 SignInNumber, const FString& PlayerId, const FString& SessionId, const TSharedRef<FFlockRequestsInTurn>& InTurn,
@@ -213,11 +223,13 @@ private:
 	{
 		TStrongObjectPtr<UFlockMultiplayerSession> Session;
 		double Deadline = 0.0;
+		/** A host may wait for its own address; a player who becomes the host waits for nobody. */
+		bool bHasStayedHost = false;
 		FFlockOnMultiplayerSession OnComplete;
 	};
 	using FConnectionWaiterRef = TSharedRef<FConnectionWaiter>;
 
-	/** Answers every wait whose session has the host's address or has ended; run after each reading is taken and each end. */
+	/** Answers every wait whose session has the host's address, has ended or is now its player's to host; run after each reading is taken and each end. */
 	void SettleWaits();
 	/** Takes the waiter out, stops the reads when none is left, then answers it. */
 	void AnswerWait(const FConnectionWaiterRef& Waiter, const TFlockResult<UFlockMultiplayerSession*>& Result);
@@ -296,9 +308,6 @@ private:
 	/** Why a session the player is found out of ended: this game's own leave of that session, else what was found. */
 	FString EndingOf(const UFlockMultiplayerSession* Session, const FString& Found) const;
 
-	/** Why a reading says the session is no longer the player's, or empty while they hold a seat in it. */
-	static FString EndingIn(const FFlockMultiplayerSessionReading& Reading, const FString& PlayerId);
-	static bool IsOutOfTheSession(const FFlockError& Failure);
 	FFlockRequestHandle AskForAJoinToken(UFlockMultiplayerSession* Session, TFunction<void(TFlockResult<FFlockMultiplayerSessionJoinToken>)> OnComplete,
 		TFunction<bool(const FFlockError&)> IsExpectedFailure);
 	static FFlockError ShutDownError();

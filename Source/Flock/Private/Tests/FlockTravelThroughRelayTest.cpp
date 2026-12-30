@@ -2160,4 +2160,41 @@ bool FFlockRelayTravelSeatSaysItAgainTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+FLOCK_RELAY_TRAVEL_TEST(FFlockRelayTravelOpeningsReusedTest, "Host.AHostAtTheMostOpenings_LetsAnEarlierPlayersGo_ForAPlayerSeatedNow")
+bool FFlockRelayTravelOpeningsReusedTest::RunTest(const FString& Parameters)
+{
+	FRelayTravelFixture F;
+	UFlockMultiplayerSession* Session = nullptr;
+	if (!TestTrue(TEXT("hosting"), F.HostingWith(*this, Relaying(EFlockRelayUse::Always), Session)->Succeeded()))
+	{
+		return false;
+	}
+	// Its own address and one player's.
+	FFlockRelayConnection::MostOpeningsForTesting = 2;
+	const TSharedPtr<FFlockRelayConnection> Relay = F.SessionsRelay();
+	const FFlockRelayPeer First(0xCB007141, 5000);
+	const FFlockRelayPeer Second(0xCB007142, 5000);
+	F.Server->Joins(F.Served, PlayerB);
+	F.Server->SeatSaysRelayAddress(F.Served, PlayerB, First.ToString());
+	F.ReadsTheSession(Session);
+	F.Until([&]() { return Relay->IsOpenTo(First); }, 3.0);
+	TestTrue(TEXT("precondition: opened to the first player"), Relay->IsOpenTo(First));
+
+	F.Server->Joins(F.Served, PlayerC);
+	F.Server->SeatSaysRelayAddress(F.Served, PlayerC, Second.ToString());
+	F.ReadsTheSession(Session);
+	F.Until([]() { return false; }, 0.3);
+	TestTrue(TEXT("both seated: the first keeps its opening"), Relay->IsOpenTo(First));
+	TestFalse(TEXT("and the second has none"), Relay->IsOpenTo(Second));
+
+	F.Server->Leaves(F.Served, PlayerB);
+	F.ReadsTheSession(Session);
+	F.Until([&]() { return Relay->IsOpenTo(Second); }, 3.0);
+	TestTrue(TEXT("the first left: the second is let in"), Relay->IsOpenTo(Second));
+	TestFalse(TEXT("in the first's place"), Relay->IsOpenTo(First));
+	TestTrue(TEXT("its own address stays open"), Relay->IsOpenTo(Relay->GetAddress()));
+	FFlockRelayConnection::MostOpeningsForTesting = 0;
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS

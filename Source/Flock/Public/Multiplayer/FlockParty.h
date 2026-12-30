@@ -104,7 +104,8 @@ public:
 	 * Searches for a match as the party, matched as one unit and never split. The leader's game starts the search in the queue
 	 * named QueueName (letter case included); another member's game waits for the leader's search (it may pass an empty name)
 	 * and gets the same match; the wait ends (Validation) if the party ends first, or if the player comes to lead it. A player joining or leaving the party during the search stops it (party_changed). Cancelling
-	 * the handle cancels the party's search on the server, for every member, and completes the call as Cancelled.
+	 * the handle cancels the party's search on the server, for every member, and completes the call as Cancelled; when the
+	 * server does not take the cancel, it fails with the server's reason and the party's search goes on.
 	 */
 	FFlockRequestHandle FindMatch(const FString& QueueName, const FFlockMatchmakingOptions& Options, FFlockOnMatchmakingResult OnComplete);
 

@@ -35,7 +35,7 @@
 # and store_credentials_rejected on 2026-10-26 (Libraries/Backend/payment-route-probes/runs_payment_hardening.txt);
 # receipt_belongs_to_another_player on a phone (2026-11-05); checkout_failed with Stripe's test mode (2026-10-31); read
 # only: receipt_pending and idempotency_key_reused. The same spec has
-# codes this file leaves for their own tickets: multiplayer.* kick, close and backfill and live_updates.disabled (each
+# codes this file leaves for their own tickets: multiplayer.* backfill and live_updates.disabled (each
 # waiting for the calls that will receive it), and tracking_plan.* (dashboard). matchmaking.search_input_required joined
 # on 2026-11-05: FindMatch sends neither a region nor a skill, so a queue given region or skill rules refuses every search
 # it makes (read in backend fix/tap-checkout e601aa97, packages/matchmaking/services/create_matchmaking_ticket.py).
@@ -84,11 +84,15 @@ matchmaking.search_input_required
 matchmaking.ticket_not_cancelable
 matchmaking.ticket_not_found
 matchmaking.version_mismatch
+multiplayer.cannot_kick_host
 multiplayer.invalid_join_code
 multiplayer.invalid_join_token
+multiplayer.kicked
+multiplayer.max_players_below_seated
 multiplayer.mint_rate_limited
 multiplayer.not_a_participant
 multiplayer.not_host
+multiplayer.session_closed
 multiplayer.session_full
 multiplayer.session_not_found
 multiplayer.target_not_a_participant

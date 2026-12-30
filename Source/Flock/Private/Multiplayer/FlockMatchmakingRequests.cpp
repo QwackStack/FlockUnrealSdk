@@ -22,11 +22,26 @@ FFlockRequestHandle FFlockMatchmakingRequests::SendAs(int32 SignInNumber, const 
 	TFunction<void(TFlockResult<T>)> OnComplete, TFunction<bool(const FFlockError&)> IsExpectedFailure, int32 MaxRetriesOverride)
 {
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
+	const TSharedRef<TArray<FSentAs>> Sent = SentAs;
 	// The token is read at each attempt, so a refresh's replay carries the new one; the sign-in rule stops every attempt
 	// once the sign-in asked for has ended.
 	return Execute<T>(
 		ForSignInOnly<T>(SessionRef, SignInNumber,
-			[SessionRef, Send](TFunction<void(TFlockResult<T>)> OnResult) { return Send(SessionRef->GetAuthHeaders(), MoveTemp(OnResult)); }),
+			[SessionRef, Sent, SignInNumber, Send](TFunction<void(TFlockResult<T>)> OnResult)
+			{
+				if (Sent->Num() == 0 || Sent->Last().SignInNumber != SignInNumber)
+				{
+					if (Sent->Num() > 1)
+					{
+						Sent->RemoveAt(0);
+					}
+					Sent->AddDefaulted_GetRef().SignInNumber = SignInNumber;
+				}
+				Sent->Last().Headers = SessionRef->GetAuthHeaders();
+				// A copy: an answer that comes at once may send the next request.
+				const TMap<FString, FString> Headers = Sent->Last().Headers;
+				return Send(Headers, MoveTemp(OnResult));
+			}),
 		MoveTemp(OnComplete), Context, /*bIdempotent*/ true, MaxRetriesOverride, /*bAllowAuthRetry*/ true, MoveTemp(IsExpectedFailure));
 }
 
@@ -45,7 +60,7 @@ FFlockRequestHandle FFlockMatchmakingRequests::Create(int32 SignInNumber, const 
 		[](const FFlockError& Failure) { return Failure.ErrorCode == EFlockErrorCode::MatchmakingAlreadyQueued; });
 }
 
-FFlockRequestHandle FFlockMatchmakingRequests::Read(int32 SignInNumber, const FString& TicketId, FOnTicket OnComplete)
+FFlockRequestHandle FFlockMatchmakingRequests::Read(int32 SignInNumber, const FString& TicketId, FOnTicket OnComplete, bool bTryOnce)
 {
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const FString RequestUrl = Url(FlockEndpoints::MatchmakingTicketById(TicketId));
@@ -54,7 +69,7 @@ FFlockRequestHandle FFlockMatchmakingRequests::Read(int32 SignInNumber, const FS
 		{
 			return ClientRef->Get<FFlockMatchmakingTicketReading>(RequestUrl, Headers, MoveTemp(OnResult));
 		},
-		MoveTemp(OnComplete));
+		MoveTemp(OnComplete), nullptr, bTryOnce ? 0 : -1);
 }
 
 FFlockRequestHandle FFlockMatchmakingRequests::ReadCurrent(int32 SignInNumber, FOnTicket OnComplete, bool bTryOnce)
@@ -98,6 +113,16 @@ FFlockRequestHandle FFlockMatchmakingRequests::Cancel(int32 SignInNumber, const 
 		},
 		MoveTemp(OnComplete),
 		[](const FFlockError& Failure) { return Failure.ErrorCode == EFlockErrorCode::MatchmakingTicketNotCancelable; });
+}
+
+void FFlockMatchmakingRequests::CancelForEndedSignIn(int32 SignInNumber, const FString& TicketId)
+{
+	const FSentAs* AsThePlayer = SentAs->FindByPredicate([SignInNumber](const FSentAs& Sent) { return Sent.SignInNumber == SignInNumber; });
+	if (AsThePlayer != nullptr)
+	{
+		Client->Delete<FFlockMatchmakingTicketReading>(Url(FlockEndpoints::MatchmakingTicketById(TicketId)), AsThePlayer->Headers,
+			[](TFlockResult<FFlockMatchmakingTicketReading>) {});
+	}
 }
 
 FString FFlockMatchmakingRequests::ToJson(const TSharedRef<FJsonObject>& Object)

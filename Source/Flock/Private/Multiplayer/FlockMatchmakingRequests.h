@@ -29,8 +29,8 @@ public:
 	 */
 	FFlockRequestHandle Create(int32 SignInNumber, const TSharedRef<FJsonObject>& Body, FOnTicketsMade OnComplete);
 
-	/** The ticket, with its match once there is one. */
-	FFlockRequestHandle Read(int32 SignInNumber, const FString& TicketId, FOnTicket OnComplete);
+	/** The ticket, with its match once there is one. With bTryOnce, a failure is not tried again. */
+	FFlockRequestHandle Read(int32 SignInNumber, const FString& TicketId, FOnTicket OnComplete, bool bTryOnce = false);
 
 	/**
 	 * The player's search without its id: the one queued, else the latest, with its match once there is one. Refused
@@ -48,6 +48,12 @@ public:
 	 */
 	FFlockRequestHandle Cancel(int32 SignInNumber, const FString& TicketId, FOnTicket OnComplete);
 
+	/**
+	 * Cancels the search of a sign-in that has ended, as the player it was, with the headers its last request here went out with.
+	 * Sent once, with nobody waiting for the answer; one that fails leaves the search to end by itself.
+	 */
+	void CancelForEndedSignIn(int32 SignInNumber, const FString& TicketId);
+
 private:
 	FString Url(const FString& Path) const { return FString::Printf(TEXT("%s/%s"), *VersionedApiUrl, *Path); }
 
@@ -60,6 +66,15 @@ private:
 
 	static FString ToJson(const TSharedRef<FJsonObject>& Object);
 
+	/** What a sign-in's requests last went out with, a renewed token included. */
+	struct FSentAs
+	{
+		int32 SignInNumber = 0;
+		TMap<FString, FString> Headers;
+	};
+
+	/** The latest sign-in that sent a request, and the one before it, whose search may still be cancelled. */
+	const TSharedRef<TArray<FSentAs>> SentAs = MakeShared<TArray<FSentAs>>();
 	TSharedRef<FFlockAuthSession> Session;
 	FString VersionedApiUrl;
 };
