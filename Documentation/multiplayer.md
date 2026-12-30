@@ -113,7 +113,7 @@ Its calls, each completing with the party as it stands afterwards:
 | `Leave(OnComplete)` | anyone | Leaves. If the server says the player is already out, that counts as leaving. The last one out disbands it. |
 | `Kick(PlayerId, OnComplete)` | leader | Removes another player. The leader cannot remove themselves. |
 | `MakeLeader(PlayerId, OnComplete)` | leader | Hands the lead to another player in the party. |
-| `Update(MaxSize, Settings, OnComplete)` | leader | Changes the size, the settings or both; leave one unset to keep it. New settings replace all of the old ones, and the size cannot go below the players already in it. |
+| `Update(MaxSize, Settings, OnComplete)` | leader | Changes the size, the settings or both; leave one unset to keep it. New settings replace all of the old ones, and the size cannot go below the players already in it. Updates made one right after the other are sent in that order, one at a time. |
 | `Disband(OnComplete)` | leader | Ends the party for everyone in it. |
 | `HostSession(Settings, OnComplete)` | leader | Hosts a session with every member seated: see [Playing together without matchmaking](#playing-together-without-matchmaking). |
 
@@ -317,7 +317,8 @@ Multiplayer->QuickJoin(FFlockMultiplayerSessionSettings().SetMode(TEXT("duel")),
 |---|---|
 | `GetId()`, `GetJoinCode()` | the session, and the code others join with. Only the host reads the code of a private session, which a session is unless its host made it public; it is empty for the other players, so the host hands it out |
 | `GetHostPlayerId()`, `IsHost()` | who hosts, and whether it is the signed-in player |
-| `GetPlayers()` | the players seated now, longest seated first; when the host leaves, the first of the others hosts |
+| `GetPlayers()` | the players seated now, longest seated first; when the host leaves, the first of the others hosts. Each one's `Team` is the [team](#teams) matchmaking put them on |
+| `HasReplacementSearch()`, `GetReplacementSearch()` | the newest search for [replacement players](#replacement-players) |
 | `GetMaxPlayers()` | how many players it takes |
 | `GetData()` | the game's own data, as the host last set it, an `FFlockJsonData` with its keys as written |
 | `IsPublic()`, `IsOpenToNewPlayers()`, `GetMode()`, `GetMap()` | its [settings](#session-settings) |
@@ -331,8 +332,9 @@ Its calls, each completing with the session as it stands afterwards:
 | `Leave(OnComplete)` | anyone | Gives the seat up. If the server says the player is already out, that counts as leaving. When the host leaves, the longest seated of the others hosts; the last one out closes the session. |
 | `End(OnComplete)` | host | Ends the session for every player. |
 | `MakeHost(PlayerId, OnComplete)` | host | Hands hosting to another seated player, who then publishes their own connection. |
-| `Update(Settings, OnComplete)` | host | Changes the [settings](#session-settings) given and leaves the others. An empty mode or map clears it, new data replaces all of the old, the size cannot go below the players seated, and Same Version Only cannot be changed. |
+| `Update(Settings, OnComplete)` | host | Changes the [settings](#session-settings) given and leaves the others. An empty mode or map clears it, new data replaces all of the old, the size cannot go below the players seated, and Same Version Only cannot be changed. Updates made one right after the other are sent in that order, one at a time. |
 | `Kick(PlayerId, OnComplete)` | host | Removes another player, who cannot join this session again; their session ends as `kicked`. One connected through Travel To Session is disconnected. |
+| `FindReplacementPlayers(TimeLimitSeconds, OnComplete)`, `StopFindingReplacementPlayers(OnComplete)` | host | Fills the free seats of a match's session: see [Replacement players](#replacement-players). |
 | `NewJoinCode(OnComplete)` | host | Gives the session a new join code, read with `GetJoinCode()`. The old one stops working; seated players stay. |
 | `PublishConnection(Mode, Values, OnComplete)` | host | Says how to reach the host: a mode (32 characters at most) and the values it needs, under 4 KB in all. Replaces what was published before. |
 | `RequestJoinToken(OnComplete)` | anyone | A token proving the player holds a seat, to send the host when connecting; good for 60 s. |
@@ -360,10 +362,11 @@ the server refuses for another reason stops with one warning; the next `GetSessi
 
 | Event | Raised when |
 |---|---|
-| `OnPlayersChanged` | a player took or gave up a seat |
+| `OnPlayersChanged` | a player took or gave up a seat, or moved to another team |
 | `OnHostChanged` | another player hosts now |
 | `OnConnectionChanged` | the host published how to reach it, or published again, or hosting moved and the old address was cleared |
 | `OnSettingsChanged` | the host changed the session's settings or data; raised on every player's game, the host's included. A new join code raises it for those who can read the code: every player of a public session, the host alone of a private one |
+| `OnReplacementSearchChanged` | the search for replacement players started, filled a seat, had one more to fill, or stopped searching |
 | `OnEnded(Reason)` | the session stopped being the player's, once |
 
 Each is raised with the session already up to date, and is assignable from Blueprint. **When hosting moves, the old host's
@@ -399,7 +402,7 @@ session ends here as `signed_out` without raising anything, and after initializi
 ### Lost answers and sign-ins
 
 Host, quick join, end, make host and kick are never sent twice after an answer that was lost: a second host would make a second
-session, and a second end, hand-over or kick would be refused. Join, leave, update, a new join code, publish, the reads (browsing
+session, and a second end, hand-over or kick would be refused. Join, leave, update, a new join code, finding replacement players and stopping it, publish, the reads (browsing
 included), heartbeats and the token calls are tried again.
 Every session request is sent only for the sign-in it was made under, so a retry never goes out as the next player.
 
@@ -409,13 +412,15 @@ Every session request is sent only for the sign-in it was made under, so a retry
 |---|---|
 | `MultiplayerInvalidJoinCode` | no open session has that code |
 | `MultiplayerSessionFull` | no free seats |
-| `MultiplayerSessionClosed` | the host closed the session to new players |
+| `MultiplayerSessionClosed` | the host closed the session to new players, replacements included |
 | `MultiplayerKicked` | the host removed this player, who cannot join the session again |
 | `MultiplayerVersionMismatch` | the session keeps to another Game Version |
 | `MultiplayerNotHost` | only the host can do that |
 | `MultiplayerTargetNotAParticipant` | that player holds no seat in it |
 | `MultiplayerCannotKickHost` | the host tried to remove themselves; hand hosting over and leave, or end the session |
 | `MultiplayerMaxPlayersBelowSeated` | `Update` asked for fewer seats than players seated |
+| `MultiplayerBackfillUnavailable` | replacement players asked for a session no queue made, or whose queue is gone |
+| `MultiplayerNoOpenSeats` | replacement players asked for a session that already holds as many players as its queue matches; the seat may just have been filled, so look at `GetPlayers()` |
 | `MultiplayerInvalidJoinToken` | a wrong, expired or other session's join token |
 | `MultiplayerSessionNotFound` | the session is over, the player holds no seat in it, or `JoinSessionById` named a private one; a held session is ended with the reason a reading gives |
 
@@ -576,6 +581,51 @@ in `Members`. Region names in `Pings` must differ by more than letter case.
 
 A member's game learns of the leader's search from the party's refresh, so with Party Refresh Seconds at 0 it hears of it
 only through its own `FindMatch`. A search from before the game first held the party is not told; the next one is.
+
+### Teams
+
+A queue with teams deals the matched players into them, keeping a party together and balancing the teams' average skill: send
+`Skill` for that even when the queue does not match by it. Each player's `Team` in the session's `GetPlayers()` says which: 1
+holds the player who waited longest. It is 0 when the queue has no teams, and for a new player who took the seat with the join
+code, the session's id or a quick join; a player who comes back to the session keeps their team.
+
+```cpp
+for (const FFlockMultiplayerSessionPlayer& Player : Session->GetPlayers())
+{
+    PlaceOnTeam(Player.PlayerId, Player.Team);   // your own code
+}
+```
+
+### Replacement players
+
+When players leave a session matchmaking made, its host can have Flock fill the free seats with players searching in that same
+queue, judged by the queue's rules:
+
+```cpp
+Session->OnReplacementSearchChanged.AddDynamic(this, &UMyGameInstance::ShowReplacementSearch);
+
+// 15 to 3600 seconds, or 0 for the queue's own search time.
+Session->FindReplacementPlayers(120, [](TFlockResult<UFlockMultiplayerSession*> Result)
+{
+    if (Result.IsSuccess())
+    {
+        UE_LOG(LogTemp, Display, TEXT("%d seats to fill"), Result.Value->GetReplacementSearch().SeatsOpen);
+    }
+});
+
+Session->StopFindingReplacementPlayers(nullptr);   // players already seated keep their seats
+```
+
+- A seat is free up to the size of the queue's match, and one freed while the search runs is filled too. Nobody is seated past
+  `GetMaxPlayers()`, so if you lowered it, raise it with `Update` first.
+- A replacement joins on the team with the most room, and every player's game hears `OnPlayersChanged`. Their own search ends
+  `matched`, with the running session.
+- `GetReplacementSearch()` holds the `Status`, `SeatsOpen`, `SeatsFilled` and `ExpiresAt` (UTC) of the newest search. The status is
+  a string, because the server can add more; compare with `FlockReplacementSearchStatuses`: `open`, `filled`, `cancelled` (the host
+  stopped it), `expired` (its time limit passed) or `ended` (the session ended).
+  When the session ends, `OnEnded` alone is raised, and the search may still read `open`: check `HasEnded()` first.
+- The session must be open to new players. Asking again while a search is open changes nothing, its time limit included, and
+  stopping one that is already over succeeds.
 
 ### How a search ends
 
@@ -1097,7 +1147,7 @@ party and session objects' state and events are already Blueprint (a party's **O
 | Flock Leave Party, Flock Kick From Party, Flock Make Party Leader, Flock Update Party, Flock Disband Party | On Success (the party as it stands, ended after a leave or disband) · On Failure |
 | Flock Host Session, Flock Host Session With Settings, Flock Join Session, Flock Join Session By Id, Flock Quick Join Session, Flock Party Host Session, Flock Get Session | On Success (the session) · On Failure |
 | Flock Browse Sessions | On Success (the page: its Items are the sessions) · On Failure |
-| Flock Update Session, Flock Kick From Session, Flock New Session Join Code | On Success (the session) · On Failure |
+| Flock Update Session, Flock Kick From Session, Flock New Session Join Code, Flock Find Replacement Players, Flock Stop Finding Replacement Players | On Success (the session) · On Failure |
 | Flock Get Matchmaking Queues | On Success (the queues) · On Failure |
 | Flock Get My Session | On Session · On No Session · On Failure |
 | Flock Leave Session, Flock End Session, Flock Make Session Host, Flock Publish Connection, Flock Publish Direct Connection | On Success (the session) · On Failure |

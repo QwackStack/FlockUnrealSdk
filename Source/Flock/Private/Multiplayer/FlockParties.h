@@ -7,6 +7,7 @@
 #include "FlockLogger.h"
 #include "Http/FlockRequestsInTurn.h"
 #include "Models/FlockMultiplayerModels.h"
+#include "Multiplayer/FlockCallsInOrder.h"
 #include "Multiplayer/FlockGivenUpCalls.h"
 #include "Multiplayer/FlockMatchmaking.h"
 #include "Multiplayer/FlockMultiplayerSessions.h"
@@ -148,6 +149,8 @@ private:
 
 	TSharedRef<FFlockPartyRequests> Requests;
 	TSharedRef<FFlockRepeatingCalls> RepeatingCalls;
+	/** The held party's updates, so the last one made is the one the server keeps; another party's wait for none of them. */
+	TSharedRef<FFlockCallsInOrder> Updates = MakeShared<FFlockCallsInOrder>();
 	TSharedRef<FFlockMatchmaking> Matchmaking;
 	TSharedRef<FFlockMultiplayerSessions> Sessions;
 	TSharedRef<FFlockAuthSession> Session;

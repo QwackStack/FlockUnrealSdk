@@ -1128,6 +1128,29 @@ bool FFlockPartySettingsTest::RunTest(const FString& Parameters)
 
 // ---- changes by this game ----
 
+FLOCK_PARTY_TEST(FFlockPartyUpdatesInOrderTest, "UpdatesAreSentOneAtATime_InTheOrderTheyWereMade")
+bool FFlockPartyUpdatesInOrderTest::RunTest(const FString& Parameters)
+{
+	FPartiesFixture F;
+	F.SignIn(PlayerA);
+	UFlockParty* Party = F.MadeParty(*this, 4);
+	if (Party == nullptr)
+	{
+		return false;
+	}
+	const TSharedRef<FFlockFakePartyServer::FHeld> Held = F.Server->HoldNext(ERoute::Update);
+	const FPartyAnswerRef First = MakeShared<FPartyAnswer>();
+	const FPartyAnswerRef Last = MakeShared<FPartyAnswer>();
+	Party->Update(TOptional<int32>(), FFlockCommandData().Set(TEXT("region"), TEXT("eu")), Into(First));
+	Party->Update(TOptional<int32>(), FFlockCommandData().Set(TEXT("region"), TEXT("me")), Into(Last));
+	TestEqual(TEXT("only the first is on its way"), F.Server->Count(ERoute::Update), 1);
+	Held->Release();
+	TestTrue(TEXT("both succeed"), First->Succeeded() && Last->Succeeded());
+	FString Region;
+	TestTrue(TEXT("the party has the last"), Party->GetSettings().TryGetString(TEXT("region"), Region) && Region == TEXT("me"));
+	return true;
+}
+
 FLOCK_PARTY_TEST(FFlockPartyMakeLeaderAndUpdateTest, "MakeLeaderAndUpdateReadThePartyAgainAndOnlyWhatWasGivenIsSent")
 bool FFlockPartyMakeLeaderAndUpdateTest::RunTest(const FString& Parameters)
 {

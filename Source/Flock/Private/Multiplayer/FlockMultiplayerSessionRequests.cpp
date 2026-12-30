@@ -148,6 +148,30 @@ FFlockRequestHandle FFlockMultiplayerSessionRequests::NewJoinCode(int32 SignInNu
 		Url(FlockEndpoints::SessionNewJoinCode(SessionId)), TEXT("{}"), MoveTemp(OnComplete));
 }
 
+FFlockRequestHandle FFlockMultiplayerSessionRequests::FindReplacementPlayers(int32 SignInNumber, const FString& SessionId, int32 TimeLimitSeconds,
+	FOnSession OnComplete)
+{
+	FFlockCommandData Body;
+	if (TimeLimitSeconds != 0)
+	{
+		Body.Set(TEXT("time_limit_seconds"), TimeLimitSeconds);
+	}
+	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Find replacement players"), /*bIdempotent*/ true,
+		Url(FlockEndpoints::SessionReplacementSearch(SessionId)), Body.ToJsonString(), MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessionRequests::StopFindingReplacementPlayers(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete)
+{
+	const TSharedRef<FFlockHttpClient> ClientRef = Client;
+	const FString RequestUrl = Url(FlockEndpoints::SessionReplacementSearch(SessionId));
+	return SendAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Stop finding replacement players"), /*bIdempotent*/ true,
+		[ClientRef, RequestUrl](const TMap<FString, FString>& Headers, FOnSession OnResult)
+		{
+			return ClientRef->Delete<FFlockMultiplayerSessionReading>(RequestUrl, Headers, MoveTemp(OnResult));
+		},
+		MoveTemp(OnComplete), &FFlockMultiplayerSessionRequests::IsNoSearchOpen);
+}
+
 FFlockRequestHandle FFlockMultiplayerSessionRequests::Join(int32 SignInNumber, const FString& JoinCode, FOnSession OnComplete)
 {
 	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Join session"), /*bIdempotent*/ true, Url(FlockEndpoints::SessionJoin),

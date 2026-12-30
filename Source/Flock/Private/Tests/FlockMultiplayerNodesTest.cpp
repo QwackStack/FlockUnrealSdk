@@ -783,6 +783,8 @@ bool FFlockNodesConstantsTest::RunTest(const FString& Parameters)
 		{ L::RefusedReasonNoJoinToken(), TEXT("no_join_token") },
 		{ L::RefusedReasonJoinTokenInvalid(), TEXT("join_token_invalid") },
 		{ L::SessionEndReasonKicked(), TEXT("kicked") },
+		{ L::ReplacementSearchOpen(), TEXT("open") }, { L::ReplacementSearchFilled(), TEXT("filled") }, { L::ReplacementSearchCancelled(), TEXT("cancelled") },
+		{ L::ReplacementSearchExpired(), TEXT("expired") }, { L::ReplacementSearchEnded(), TEXT("ended") },
 		{ L::RefusedReasonAlreadyConnected(), TEXT("already_connected") },
 		{ L::RefusedReasonFlockUnreachable(), TEXT("flock_unreachable") },
 		{ L::RefusedReasonSessionEnded(), TEXT("session_ended") },
@@ -866,6 +868,15 @@ bool FFlockNodesFindSessionTest::RunTest(const FString& Parameters)
 	FNodes Coded;
 	Coded.Session(UFlockSessionAction::NewSessionJoinCode(nullptr, Session))->Activate();
 	TestTrue(TEXT("a new join code"), Coded->FiredText() == TEXT("success") && Session->GetJoinCode() == Served->Code);
+	Served->MatchId = TEXT("01MATCH");
+	Served->MatchPlayers = 2;
+	FNodes Refilled;
+	Refilled.Session(UFlockSessionAction::FindReplacementPlayers(nullptr, Session, 90))->Activate();
+	TestTrue(TEXT("find replacement players"), Refilled->FiredText() == TEXT("success") && Session->GetReplacementSearch().Status == TEXT("open")
+		&& Server.RequestsTo(FFlockFakeSessionServer::ERoute::FindReplacements).Last().JsonBody == TEXT("{\"time_limit_seconds\":90}"));
+	FNodes Stopped;
+	Stopped.Session(UFlockSessionAction::StopFindingReplacementPlayers(nullptr, Session))->Activate();
+	TestTrue(TEXT("stop finding them"), Stopped->FiredText() == TEXT("success") && Session->GetReplacementSearch().Status == TEXT("cancelled"));
 	FNodes NoSession;
 	NoSession.Session(UFlockSessionAction::UpdateSession(nullptr, nullptr, FFlockMultiplayerSessionSettings().SetPublic(true)))->Activate();
 	TestTrue(TEXT("no session given: failure"), NoSession->FiredText() == TEXT("failure") && NoSession->Error.Type == EFlockErrorType::Validation);

@@ -396,12 +396,28 @@ FFlockRequestHandle FFlockParties::Update(UFlockParty* Party, TOptional<int32> M
 			TEXT("Nothing to update: no size or settings was given"), TEXT("Give the party a size, settings or both."))));
 		return FFlockRequestHandle();
 	}
-	const TSharedRef<FFlockPartyRequests> RequestsRef = Requests;
-	const int32 SignInNumber = Party != nullptr ? Party->SignInNumber : 0;
-	const FString PartyId = Party != nullptr ? Party->Id : FString();
-	return Change(Party, [RequestsRef, SignInNumber, PartyId, MaxSize, Settings](FFlockPartyRequests::FOnParty OnSent)
+	if (!RequireRunning(Party, OnComplete))
 	{
-		return RequestsRef->Update(SignInNumber, PartyId, MaxSize, Settings, MoveTemp(OnSent));
+		return FFlockRequestHandle();
+	}
+	const TWeakPtr<FFlockParties> WeakSelf = AsShared();
+	const TStrongObjectPtr<UFlockParty> KeepWhileWaiting(Party);
+	return Updates->Add<UFlockParty*>([WeakSelf, KeepWhileWaiting, MaxSize, Settings](FFlockOnParty OnAnswered)
+	{
+		const TSharedPtr<FFlockParties> Self = WeakSelf.Pin();
+		if (!Self.IsValid())
+		{
+			Answer(OnAnswered, TFlockResult<UFlockParty*>::Fail(ShutDownError()));
+			return FFlockRequestHandle();
+		}
+		UFlockParty* Updating = KeepWhileWaiting.Get();
+		const TSharedRef<FFlockPartyRequests> RequestsRef = Self->Requests;
+		const int32 SignInNumber = Updating->SignInNumber;
+		const FString PartyId = Updating->Id;
+		return Self->Change(Updating, [RequestsRef, SignInNumber, PartyId, MaxSize, Settings](FFlockPartyRequests::FOnParty OnSent)
+		{
+			return RequestsRef->Update(SignInNumber, PartyId, MaxSize, Settings, MoveTemp(OnSent));
+		}, MoveTemp(OnAnswered));
 	}, MoveTemp(OnComplete));
 }
 
@@ -752,6 +768,7 @@ UFlockParty* FFlockParties::Hold(int32 SignInNumber, const FString& PlayerId, co
 		return Party;
 	}
 	Held.Reset(Party);
+	Updates = MakeShared<FFlockCallsInOrder>();
 	KeepRefreshing();
 	return Party;
 }

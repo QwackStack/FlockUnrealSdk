@@ -7,6 +7,7 @@
 #include "FlockLogger.h"
 #include "Http/FlockRequestsInTurn.h"
 #include "Models/FlockMultiplayerModels.h"
+#include "Multiplayer/FlockCallsInOrder.h"
 #include "Multiplayer/FlockDirectAddresses.h"
 #include "Multiplayer/FlockJoinChecksOnHost.h"
 #include "Multiplayer/FlockGivenUpCalls.h"
@@ -70,6 +71,8 @@ public:
 	/** A player any reading shows removed is disconnected from this host's game at once (FFlockJoinChecksOnHost). */
 	FFlockRequestHandle Kick(UFlockMultiplayerSession* Session, const FString& PlayerId, FFlockOnMultiplayerSession OnComplete);
 	FFlockRequestHandle NewJoinCode(UFlockMultiplayerSession* Session, FFlockOnMultiplayerSession OnComplete);
+	FFlockRequestHandle FindReplacementPlayers(UFlockMultiplayerSession* Session, int32 TimeLimitSeconds, FFlockOnMultiplayerSession OnComplete);
+	FFlockRequestHandle StopFindingReplacementPlayers(UFlockMultiplayerSession* Session, FFlockOnMultiplayerSession OnComplete);
 
 	/**
 	 * The session the player is seated in, read for a party's refresh, which is how a member's game learns of a session its leader
@@ -363,6 +366,8 @@ private:
 
 	TSharedRef<FFlockMultiplayerSessionRequests> Requests;
 	TSharedRef<FFlockRepeatingCalls> RepeatingCalls;
+	/** The held session's updates, so the last one made is the one the server keeps; another session's wait for none of them. */
+	TSharedRef<FFlockCallsInOrder> Updates = MakeShared<FFlockCallsInOrder>();
 	TSharedRef<FFlockAuthSession> AuthSession;
 	TSharedRef<IFlockLogger> Logger;
 	/** Kept alive by this while it is the player's. */
@@ -372,6 +377,8 @@ private:
 	TArray<FConnectionWaiterRef> ConnectionWaiters;
 	TSharedPtr<FFlockRepeatingCall> ConnectionWait;
 	double ConnectionWaitSeconds = DefaultConnectionWaitSeconds;
+	/** Every Find Replacement Players since the last stop, which cancels them: one waiting to be tried again would start the search after it. */
+	TArray<FFlockRequestHandle> FindingReplacements;
 	TSharedPtr<FFlockRepeatingCall> RelayedPlayersRead;
 	/** The relay the often read runs for, and one whose often read was refused (it is not started again for that relay). */
 	TWeakPtr<FFlockRelayConnection> RelayedPlayersReadFor;

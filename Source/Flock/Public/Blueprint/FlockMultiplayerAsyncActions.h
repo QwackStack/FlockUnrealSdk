@@ -66,6 +66,8 @@ enum class EFlockSessionCall : uint8
 	Update,
 	Kick,
 	NewJoinCode,
+	FindReplacementPlayers,
+	StopFindingReplacementPlayers,
 };
 
 /** The party calls that answer the party: make one, join one, and what its players do with it. */
@@ -293,6 +295,20 @@ public:
 		DisplayName = "Flock New Session Join Code"), Category = "Flock|Multiplayer")
 	static UFlockSessionAction* NewSessionJoinCode(UObject* WorldContextObject, UFlockMultiplayerSession* Session);
 
+	/**
+	 * Has matchmaking fill the free seats of a session a match made with players searching in the same queue. The session's Get
+	 * Replacement Search says how it goes, and On Replacement Search Changed when it moves. Time Limit Seconds is 15 to 3600, or 0 for
+	 * the queue's own search time. Host only.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Find Replacement Players"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* FindReplacementPlayers(UObject* WorldContextObject, UFlockMultiplayerSession* Session, int32 TimeLimitSeconds = 0);
+
+	/** Stops the search for replacement players; those it seated stay, and one that is over already counts as stopped. Host only. */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Stop Finding Replacement Players"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* StopFindingReplacementPlayers(UObject* WorldContextObject, UFlockMultiplayerSession* Session);
+
 	virtual void Activate() override;
 
 	/** Activate with a provider the test built, in place of the one this node finds from its world context. */
@@ -325,6 +341,7 @@ private:
 	FString Mode;
 	FFlockCommandData Values;
 	int32 Port = 0;
+	int32 TimeLimitSeconds = 0;
 	FFlockMultiplayerSessionSettings Settings;
 
 	/** The calls that need Flock itself, not a session or a party the game holds. */

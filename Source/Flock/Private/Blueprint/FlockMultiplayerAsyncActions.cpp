@@ -396,6 +396,25 @@ UFlockSessionAction* UFlockSessionAction::NewSessionJoinCode(UObject* WorldConte
 	return Action;
 }
 
+UFlockSessionAction* UFlockSessionAction::FindReplacementPlayers(UObject* WorldContextObject, UFlockMultiplayerSession* Session, int32 TimeLimitSeconds)
+{
+	UFlockSessionAction* Action = NewObject<UFlockSessionAction>();
+	Action->WorldContextObject = WorldContextObject;
+	Action->Call = EFlockSessionCall::FindReplacementPlayers;
+	Action->Session = Session;
+	Action->TimeLimitSeconds = TimeLimitSeconds;
+	return Action;
+}
+
+UFlockSessionAction* UFlockSessionAction::StopFindingReplacementPlayers(UObject* WorldContextObject, UFlockMultiplayerSession* Session)
+{
+	UFlockSessionAction* Action = NewObject<UFlockSessionAction>();
+	Action->WorldContextObject = WorldContextObject;
+	Action->Call = EFlockSessionCall::StopFindingReplacementPlayers;
+	Action->Session = Session;
+	return Action;
+}
+
 bool UFlockSessionAction::FindsFlock() const
 {
 	return Call == EFlockSessionCall::Host || Call == EFlockSessionCall::Join || Call == EFlockSessionCall::Get
@@ -497,6 +516,12 @@ void UFlockSessionAction::Start(FFlockMultiplayerProvider* Provider)
 		break;
 	case EFlockSessionCall::NewJoinCode:
 		Session->NewJoinCode(MoveTemp(Done));
+		break;
+	case EFlockSessionCall::FindReplacementPlayers:
+		Session->FindReplacementPlayers(TimeLimitSeconds, MoveTemp(Done));
+		break;
+	case EFlockSessionCall::StopFindingReplacementPlayers:
+		Session->StopFindingReplacementPlayers(MoveTemp(Done));
 		break;
 	default:
 		break;

@@ -30,6 +30,7 @@ struct FFlockMultiplayerSessionChanges
 	bool bHost = false;
 	bool bConnection = false;
 	bool bSettings = false;
+	bool bReplacementSearch = false;
 };
 
 /**
@@ -87,6 +88,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	FFlockJsonData GetData() const { return Data; }
 
+	/** True once the host has searched for players to fill free seats (Find Replacement Players), whatever became of the search. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	bool HasReplacementSearch() const { return bHasReplacementSearch; }
+
+	/** The newest search for replacement players; empty while Has Replacement Search is false. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	FFlockReplacementSearch GetReplacementSearch() const { return ReplacementSearch; }
+
 	/** True once the host has published how to reach it. False again when hosting moves, until the new host publishes. */
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	bool HasConnection() const { return bHasConnection; }
@@ -106,7 +115,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	bool HasEnded() const { return !GetEndReason().IsEmpty(); }
 
-	/** The seated players changed. Raised with the session already up to date. */
+	/** The seated players, or the team of one, changed. Raised with the session already up to date. */
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
 	FFlockMultiplayerSessionChanged OnPlayersChanged;
 
@@ -124,6 +133,10 @@ public:
 	 */
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
 	FFlockMultiplayerSessionChanged OnSettingsChanged;
+
+	/** The search for replacement players started, filled a seat, had one more to fill, or stopped searching. Every player's game hears it. */
+	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
+	FFlockMultiplayerSessionChanged OnReplacementSearchChanged;
 
 	/** The session stopped being the player's, raised once with the reason, the session already ended. Not raised when Flock shuts down or the game quits. */
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
@@ -163,6 +176,17 @@ public:
 
 	/** Gives the session a new join code, read with GetJoinCode; the old one stops working. Host only. */
 	FFlockRequestHandle NewJoinCode(FFlockOnMultiplayerSession OnComplete);
+
+	/**
+	 * Has matchmaking fill the free seats of a session a match made with players searching in the same queue, for TimeLimitSeconds: 15
+	 * to 3600, or 0 for the queue's own search time. Get Replacement Search says how it goes. A seat is free up to the size of the
+	 * queue's match, and one freed while it searches is filled too; nobody is seated past Get Max Players. Asking while one is open changes
+	 * nothing. Host only.
+	 */
+	FFlockRequestHandle FindReplacementPlayers(int32 TimeLimitSeconds, FFlockOnMultiplayerSession OnComplete);
+
+	/** Stops that search; players it seated stay. One that is over already counts as stopped. Host only. */
+	FFlockRequestHandle StopFindingReplacementPlayers(FFlockOnMultiplayerSession OnComplete);
 
 	/**
 	 * Says how to reach the host: a mode (32 characters at most) and the values it needs, under 4 KB in all; the mode is sent
@@ -272,6 +296,8 @@ private:
 	FString Mode;
 	FString Map;
 	FFlockJsonData Data;
+	bool bHasReplacementSearch = false;
+	FFlockReplacementSearch ReplacementSearch;
 	bool bHasConnection = false;
 	FFlockMultiplayerSessionConnection Connection;
 	int32 ConnectionEpoch = 0;

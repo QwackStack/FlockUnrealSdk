@@ -522,17 +522,29 @@ FFlockRequestHandle FFlockMultiplayerSessions::Update(UFlockMultiplayerSession* 
 		Refused = FFlockError::MakeWithFix(EFlockErrorType::Validation, TEXT("Nothing to update: no session setting was given"),
 			TEXT("Give at least one with its Set call, such as SetMap; in Blueprint, show its pin on Make Flock Multiplayer Session Settings."));
 	}
-	if (!Refused.Message.IsEmpty())
+	if (!Refused.Message.IsEmpty() || !IsRunning(Session, Refused))
 	{
 		AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Refused));
 		return FFlockRequestHandle();
 	}
-	const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Requests;
-	const int32 SignInNumber = Session != nullptr ? Session->SignInNumber : 0;
-	const FString SessionId = Session != nullptr ? Session->Id : FString();
-	return Change(Session, [RequestsRef, SignInNumber, SessionId, Settings](FFlockMultiplayerSessionRequests::FOnSession OnSent)
+	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
+	const TStrongObjectPtr<UFlockMultiplayerSession> KeepWhileWaiting(Session);
+	return Updates->Add<UFlockMultiplayerSession*>([WeakSelf, KeepWhileWaiting, Settings](FFlockOnMultiplayerSession OnAnswered)
 	{
-		return RequestsRef->Update(SignInNumber, SessionId, Settings, MoveTemp(OnSent));
+		const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
+		if (!Self.IsValid())
+		{
+			AnswerSessionCall(OnAnswered, TFlockResult<UFlockMultiplayerSession*>::Fail(ShutDownError()));
+			return FFlockRequestHandle();
+		}
+		UFlockMultiplayerSession* Updating = KeepWhileWaiting.Get();
+		const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Self->Requests;
+		const int32 SignInNumber = Updating->SignInNumber;
+		const FString SessionId = Updating->Id;
+		return Self->Change(Updating, [RequestsRef, SignInNumber, SessionId, Settings](FFlockMultiplayerSessionRequests::FOnSession OnSent)
+		{
+			return RequestsRef->Update(SignInNumber, SessionId, Settings, MoveTemp(OnSent));
+		}, MoveTemp(OnAnswered));
 	}, MoveTemp(OnComplete));
 }
 
@@ -562,6 +574,75 @@ FFlockRequestHandle FFlockMultiplayerSessions::NewJoinCode(UFlockMultiplayerSess
 	{
 		return RequestsRef->NewJoinCode(SignInNumber, SessionId, MoveTemp(OnSent));
 	}, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessions::FindReplacementPlayers(UFlockMultiplayerSession* Session, int32 TimeLimitSeconds,
+	FFlockOnMultiplayerSession OnComplete)
+{
+	if (TimeLimitSeconds != 0 && (TimeLimitSeconds < 15 || TimeLimitSeconds > 3600))
+	{
+		AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Validation,
+			FString::Printf(TEXT("FindReplacementPlayers was given %d seconds, and a search for replacement players runs 15 to 3600 seconds"), TimeLimitSeconds),
+			TEXT("Pass a time limit from 15 to 3600 seconds, or 0 for the queue's own search time."))));
+		return FFlockRequestHandle();
+	}
+	const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Requests;
+	const int32 SignInNumber = Session != nullptr ? Session->SignInNumber : 0;
+	const FString SessionId = Session != nullptr ? Session->Id : FString();
+	const FFlockRequestHandle Finding = Change(Session, [RequestsRef, SignInNumber, SessionId, TimeLimitSeconds](FFlockMultiplayerSessionRequests::FOnSession OnSent)
+	{
+		return RequestsRef->FindReplacementPlayers(SignInNumber, SessionId, TimeLimitSeconds, MoveTemp(OnSent));
+	}, MoveTemp(OnComplete));
+	FindingReplacements.Add(Finding);
+	return Finding;
+}
+
+FFlockRequestHandle FFlockMultiplayerSessions::StopFindingReplacementPlayers(UFlockMultiplayerSession* Session, FFlockOnMultiplayerSession OnComplete)
+{
+	const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Requests;
+	const int32 SignInNumber = Session != nullptr ? Session->SignInNumber : 0;
+	const FString SessionId = Session != nullptr ? Session->Id : FString();
+	const TWeakObjectPtr<UFlockMultiplayerSession> WeakSession = Session;
+	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
+	const TSharedRef<FFlockRequestsInTurn> InTurn = FFlockRequestsInTurn::Make();
+	FFlockError NotRunning;
+	if (IsRunning(Session, NotRunning))
+	{
+		// Taken out first, as a completion may ask for another.
+		TArray<FFlockRequestHandle> GivenUp = MoveTemp(FindingReplacements);
+		FindingReplacements.Reset();
+		for (FFlockRequestHandle& Finding : GivenUp)
+		{
+			Finding.Cancel();
+		}
+	}
+	InTurn->Send([&]()
+	{
+		return Change(Session, [RequestsRef, SignInNumber, SessionId](FFlockMultiplayerSessionRequests::FOnSession OnSent)
+		{
+			return RequestsRef->StopFindingReplacementPlayers(SignInNumber, SessionId, MoveTemp(OnSent));
+		},
+		[WeakSelf, WeakSession, SignInNumber, SessionId, InTurn, OnComplete](TFlockResult<UFlockMultiplayerSession*> Stopped)
+		{
+			const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
+			if (!Self.IsValid() || Stopped.bSuccess || !FFlockMultiplayerSessionRequests::IsNoSearchOpen(Stopped.Error))
+			{
+				AnswerSessionCall(OnComplete, Stopped);
+				return;
+			}
+			// No search is open, which is what stopping asks for; one reading says what became of it.
+			Self->ReadUntilNewest(SignInNumber, FString(), SessionId, InTurn, 1, [WeakSelf, WeakSession, OnComplete](TFlockResult<UFlockMultiplayerSession*> Read)
+			{
+				const TSharedPtr<FFlockMultiplayerSessions> Reader = WeakSelf.Pin();
+				if (Reader.IsValid() && !Read.bSuccess && Read.Error.Type != EFlockErrorType::Cancelled)
+				{
+					Reader->Logger->LogWarning(FString::Printf(TEXT("The search for replacement players is over, but reading the session afterwards failed: %s. The next heartbeat brings it."), *Read.Error.Message));
+				}
+				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(WeakSession.Get()));
+			});
+		});
+	});
+	return InTurn->GetHandle();
 }
 
 FFlockRequestHandle FFlockMultiplayerSessions::ReadForParty(int32 SignInNumber, TFunction<void(TFlockResult<FFlockNumberedSessionReading>)> OnRead)
@@ -1568,6 +1649,8 @@ UFlockMultiplayerSession* FFlockMultiplayerSessions::Take(const FFlockMultiplaye
 		return Taken;
 	}
 	Held.Reset(Taken);
+	Updates = MakeShared<FFlockCallsInOrder>();
+	FindingReplacements.Reset();
 	KeepHeartbeating();
 	return Taken;
 }

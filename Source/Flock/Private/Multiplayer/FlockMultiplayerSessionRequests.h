@@ -46,6 +46,16 @@ public:
 	/** Retried: a second new code replaces the first. */
 	FFlockRequestHandle NewJoinCode(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete);
 
+	/**
+	 * Retried: asking while a search is open changes nothing. One whose lost first try found the last player already is refused
+	 * with "no open seats" on its retry. TimeLimitSeconds 0 leaves it out, for the queue's own.
+	 */
+	FFlockRequestHandle FindReplacementPlayers(int32 SignInNumber, const FString& SessionId, int32 TimeLimitSeconds, FOnSession OnComplete);
+
+	/** Retried: "no search is open" after a lost answer is what stopping asks for (IsNoSearchOpen). */
+	FFlockRequestHandle StopFindingReplacementPlayers(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete);
+	static bool IsNoSearchOpen(const FFlockError& Failure) { return Failure.ErrorCode == EFlockErrorCode::MultiplayerBackfillNotFound; }
+
 	/** Retried: joining a session the player is already seated in answers 200. */
 	FFlockRequestHandle Join(int32 SignInNumber, const FString& JoinCode, FOnSession OnComplete);
 

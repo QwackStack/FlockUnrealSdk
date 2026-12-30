@@ -28,7 +28,7 @@ class FFlockFakeSessionServer : public IFlockHttpAdapter
 {
 public:
 	enum class ERoute : uint8 { Host, Join, Current, Heartbeat, Read, Leave, End, MakeHost, Publish, PublishSeat, JoinToken, Verify, RelayCredentials,
-		Browse, QuickJoin, JoinById, Update, Kick, NewJoinCode, Other };
+		Browse, QuickJoin, JoinById, Update, Kick, NewJoinCode, FindReplacements, StopReplacements, Other };
 
 	struct FSeat
 	{
@@ -37,6 +37,8 @@ public:
 		/** How the player said to reach it for its seat (participants/me/connection-info); the host and the player read it. */
 		TSharedRef<FJsonObject> Connection = MakeShared<FJsonObject>();
 		int32 ConnectionEpoch = 0;
+		/** 0 for none, as the server's null. */
+		int32 Team = 0;
 	};
 
 	struct FSession
@@ -59,6 +61,10 @@ public:
 		FString Map;
 		/** Set for a session a match made. */
 		FString MatchId;
+		/** How many players its queue matches, and its newest search for replacements ("" for none). */
+		int32 MatchPlayers = 0;
+		FString Replacements;
+		int32 ReplacementsSeated = 0;
 		TArray<FSeat> Seats;
 
 		bool IsLive() const { return Status != TEXT("ended"); }
@@ -196,6 +202,7 @@ public:
 		Session->Code = FString::Printf(TEXT("S%05d"), SessionsMade + 10000);
 		Session->HostId = PlayerIds.Num() > 0 ? PlayerIds[0] : FString();
 		Session->MaxPlayers = FMath::Max(8, PlayerIds.Num());
+		Session->MatchPlayers = PlayerIds.Num();
 		Session->GameVersion = GameVersion;
 		Session->MatchId = FString::Printf(TEXT("01MATCHOF%017d"), SessionsMade);
 		for (const FString& PlayerId : PlayerIds)
@@ -212,6 +219,18 @@ public:
 		ReleaseSeatsOf(PlayerId);
 		Session->Seats.RemoveAll([&](const FSeat& Seat) { return Seat.PlayerId.Equals(PlayerId, ESearchCase::CaseSensitive); });
 		Session->Seats.Add(FSeat{ PlayerId });
+	}
+
+	/** The matchmaking engine seats a searching player on a team; the search is filled with the last free seat. */
+	void SeatsReplacement(const FSessionRef& Session, const FString& PlayerId, int32 Team)
+	{
+		Joins(Session, PlayerId);
+		Session->Seats.Last().Team = Team;
+		++Session->ReplacementsSeated;
+		if (Session->Seated().Num() >= Session->MatchPlayers)
+		{
+			Session->Replacements = TEXT("filled");
+		}
 	}
 
 	void Leaves(const FSessionRef& Session, const FString& PlayerId) { GivesUp(*Session, PlayerId, TEXT("left")); }
@@ -313,6 +332,10 @@ public:
 		if (Path.EndsWith(TEXT("/participants/me/connection-info"), ESearchCase::CaseSensitive))
 		{
 			return ERoute::PublishSeat;
+		}
+		if (Path.EndsWith(TEXT("/backfill"), ESearchCase::CaseSensitive))
+		{
+			return Request.Method == TEXT("DELETE") ? ERoute::StopReplacements : ERoute::FindReplacements;
 		}
 		const TCHAR* Endings[] = { TEXT("/heartbeat"), TEXT("/leave"), TEXT("/end"), TEXT("/host"), TEXT("/connection-info"),
 			TEXT("/join-token"), TEXT("/verify-join-token"), TEXT("/join"), TEXT("/kick"), TEXT("/join-code") };
@@ -633,6 +656,16 @@ private:
 		Object->SetBoolField(TEXT("joinable"), Session.bJoinable);
 		SetTextOrNull(Object, TEXT("mode"), Session.Mode);
 		SetTextOrNull(Object, TEXT("map"), Session.Map);
+		Object->SetField(TEXT("backfill"), MakeShared<FJsonValueNull>());
+		if (!Session.Replacements.IsEmpty())
+		{
+			const TSharedRef<FJsonObject> Search = MakeShared<FJsonObject>();
+			Search->SetStringField(TEXT("status"), Session.Replacements);
+			Search->SetNumberField(TEXT("seats_open"), Session.Replacements == TEXT("open") ? Session.MatchPlayers - Session.Seated().Num() : 0);
+			Search->SetNumberField(TEXT("seats_filled"), Session.ReplacementsSeated);
+			Search->SetStringField(TEXT("expires_at"), TEXT("2026-10-07T17:40:34.921920Z"));
+			Object->SetObjectField(TEXT("backfill"), Search);
+		}
 		Object->SetNumberField(TEXT("max_players"), Session.MaxPlayers);
 		Object->SetObjectField(TEXT("connection_info"), Session.IsSeated(Reader) ? Session.Connection : MakeShared<FJsonObject>());
 		Object->SetNumberField(TEXT("connection_epoch"), Session.ConnectionEpoch);
@@ -656,6 +689,7 @@ private:
 			const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
 			Row->SetStringField(TEXT("player_id"), Seat.PlayerId);
 			Row->SetStringField(TEXT("status"), Seat.Status);
+			Row->SetField(TEXT("team"), Seat.Team == 0 ? TSharedRef<FJsonValue>(MakeShared<FJsonValueNull>()) : TSharedRef<FJsonValue>(MakeShared<FJsonValueNumber>(Seat.Team)));
 			Row->SetStringField(TEXT("joined_at"), TEXT("2026-10-13T16:02:43.754626Z"));
 			Row->SetField(TEXT("left_at"), MakeShared<FJsonValueNull>());
 			Row->SetStringField(TEXT("last_seen_at"), TEXT("2026-10-13T16:02:43.754626Z"));
@@ -971,6 +1005,32 @@ private:
 			Kicks(Session.ToSharedRef(), Target);
 			return Enveloped(Describe(*Session, Player));
 		}
+		case ERoute::FindReplacements:
+			if (!Session->bJoinable)
+			{
+				return Refused(409, TEXT("multiplayer.session_closed"));
+			}
+			if (Session->MatchId.IsEmpty())
+			{
+				return Refused(409, TEXT("multiplayer.backfill_unavailable"));
+			}
+			if (Session->Replacements != TEXT("open"))
+			{
+				if (Session->Seated().Num() >= Session->MatchPlayers)
+				{
+					return Refused(409, TEXT("multiplayer.no_open_seats"));
+				}
+				Session->Replacements = TEXT("open");
+				Session->ReplacementsSeated = 0;
+			}
+			return Enveloped(Describe(*Session, Player));
+		case ERoute::StopReplacements:
+			if (Session->Replacements != TEXT("open"))
+			{
+				return Refused(404, TEXT("multiplayer.backfill_not_found"));
+			}
+			Session->Replacements = TEXT("cancelled");
+			return Enveloped(Describe(*Session, Player));
 		case ERoute::NewJoinCode:
 			Session->Code = FString::Printf(TEXT("N%05d"), ++CodesMade);
 			return Enveloped(Describe(*Session, Player));

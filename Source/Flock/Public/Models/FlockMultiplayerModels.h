@@ -151,6 +151,54 @@ struct FLOCK_API FFlockMultiplayerSessionPlayer
 
 	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
 	FString PlayerId;
+
+	/** The team matchmaking put the player on, from 1; 0 when the session came from no queue with teams, or for a new player who joined it another way. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 Team = 0;
+};
+
+/** Where a search for replacement players stands. An open set: the server can add statuses, so compare with these and keep a default. */
+namespace FlockReplacementSearchStatuses
+{
+	/** Searching: players waiting in the queue that made the session take its free seats. */
+	inline constexpr const TCHAR* Open = TEXT("open");
+	/** Every seat of the queue's match is taken. */
+	inline constexpr const TCHAR* Filled = TEXT("filled");
+	/** The host stopped it with Stop Finding Replacement Players. */
+	inline constexpr const TCHAR* Cancelled = TEXT("cancelled");
+	/** Its time limit passed. */
+	inline constexpr const TCHAR* Expired = TEXT("expired");
+	/** The session ended. A game that hears the session end may still read the search as open: Has Ended says so. */
+	inline constexpr const TCHAR* Ended = TEXT("ended");
+}
+
+/** A search for players to fill the free seats of a session a match made, as the session's last reading had it. */
+USTRUCT(BlueprintType)
+struct FLOCK_API FFlockReplacementSearch
+{
+	GENERATED_BODY()
+
+	/** A FlockReplacementSearchStatuses value, or a status the server added. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FString Status;
+
+	/** How many seats are still to fill while it is open; 0 once it is not. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 SeatsOpen = 0;
+
+	/** How many players it has seated. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 SeatsFilled = 0;
+
+	/** When it stops searching (UTC): its time limit, never past the session's own end. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FDateTime ExpiresAt = FDateTime(0);
+
+	bool IsTheSameAs(const FFlockReplacementSearch& Other) const
+	{
+		return Status.Equals(Other.Status, ESearchCase::CaseSensitive) && SeatsOpen == Other.SeatsOpen && SeatsFilled == Other.SeatsFilled
+			&& ExpiresAt == Other.ExpiresAt;
+	}
 };
 
 /**
@@ -655,6 +703,10 @@ struct FLOCK_API FFlockMultiplayerSessionSeat
 	/** True when the seat's relay connection says its device's relay bridge reads the bridges' own messages (FlockRelayConnectionValues::BridgeMessages). */
 	UPROPERTY()
 	bool bReadsBridgeMessages = false;
+
+	/** The team matchmaking put the player on, from 1; 0 for none. */
+	UPROPERTY()
+	int32 Team = 0;
 };
 
 /**
@@ -726,11 +778,21 @@ struct FLOCK_API FFlockMultiplayerSessionReading
 	UPROPERTY()
 	FString Map;
 
+	/** False until the host first searched for replacement players; the newest search is kept once it is over. */
+	UPROPERTY()
+	bool bHasReplacementSearch = false;
+
+	UPROPERTY()
+	FFlockReplacementSearch ReplacementSearch;
+
 	/** The players the host removed, who cannot join again. */
 	TArray<FString> KickedPlayerIds() const;
 
 	/** The players holding a seat now, in seniority order. */
 	TArray<FString> SeatedPlayerIds() const;
+
+	/** The same players as the game reads them, each with its team. */
+	TArray<FFlockMultiplayerSessionPlayer> SeatedPlayers() const;
 
 	/** The seat the player holds or once held in this session, or null when they never held one. */
 	const FFlockMultiplayerSessionSeat* FindSeat(const FString& PlayerId) const;

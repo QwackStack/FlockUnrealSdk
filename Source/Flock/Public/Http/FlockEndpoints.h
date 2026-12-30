@@ -215,6 +215,7 @@ namespace FlockEndpoints
 	inline FString SessionJoinById(const FString& SessionId) { return SessionById(SessionId) + TEXT("/join"); }
 	inline FString SessionKick(const FString& SessionId) { return SessionById(SessionId) + TEXT("/kick"); }
 	inline FString SessionNewJoinCode(const FString& SessionId) { return SessionById(SessionId) + TEXT("/join-code"); }
+	inline FString SessionReplacementSearch(const FString& SessionId) { return SessionById(SessionId) + TEXT("/backfill"); }
 	inline FString SessionLeave(const FString& SessionId) { return SessionById(SessionId) + TEXT("/leave"); }
 	inline FString SessionEnd(const FString& SessionId) { return SessionById(SessionId) + TEXT("/end"); }
 	inline FString SessionHost(const FString& SessionId) { return SessionById(SessionId) + TEXT("/host"); }

@@ -61,6 +61,28 @@ public:
 	UFUNCTION(BlueprintPure, meta = (DisplayName = "Flock Session End Reason Kicked"), Category = "Flock|Multiplayer")
 	static FString SessionEndReasonKicked() { return FlockMultiplayerSessionEndReasons::Kicked; }
 
+	// ── Where a search for replacement players stands (its Status) ──
+
+	/** Searching: players waiting in the session's queue take its free seats. */
+	UFUNCTION(BlueprintPure, meta = (DisplayName = "Flock Replacement Search Open"), Category = "Flock|Multiplayer")
+	static FString ReplacementSearchOpen() { return FlockReplacementSearchStatuses::Open; }
+
+	/** Every seat of the queue's match is taken. */
+	UFUNCTION(BlueprintPure, meta = (DisplayName = "Flock Replacement Search Filled"), Category = "Flock|Multiplayer")
+	static FString ReplacementSearchFilled() { return FlockReplacementSearchStatuses::Filled; }
+
+	/** The host stopped it. */
+	UFUNCTION(BlueprintPure, meta = (DisplayName = "Flock Replacement Search Cancelled"), Category = "Flock|Multiplayer")
+	static FString ReplacementSearchCancelled() { return FlockReplacementSearchStatuses::Cancelled; }
+
+	/** Its time limit passed. */
+	UFUNCTION(BlueprintPure, meta = (DisplayName = "Flock Replacement Search Expired"), Category = "Flock|Multiplayer")
+	static FString ReplacementSearchExpired() { return FlockReplacementSearchStatuses::Expired; }
+
+	/** The session ended. */
+	UFUNCTION(BlueprintPure, meta = (DisplayName = "Flock Replacement Search Ended"), Category = "Flock|Multiplayer")
+	static FString ReplacementSearchEnded() { return FlockReplacementSearchStatuses::Ended; }
+
 	// ── How Travel To Session ended (its result's Outcome) ──
 
 	/** This game hosts: its level opened listening for players, and how to reach it is published. */

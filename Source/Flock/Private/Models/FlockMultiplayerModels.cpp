@@ -185,6 +185,22 @@ TArray<FString> FFlockMultiplayerSessionReading::SeatedPlayerIds() const
 	return PlayersWhoseSeatIs(Seats, FlockMultiplayerSessionWireValues::SeatJoined);
 }
 
+TArray<FFlockMultiplayerSessionPlayer> FFlockMultiplayerSessionReading::SeatedPlayers() const
+{
+	TArray<FFlockMultiplayerSessionPlayer> Players;
+	for (const FFlockMultiplayerSessionSeat& Seat : Seats)
+	{
+		if (Seat.Status.Equals(FlockMultiplayerSessionWireValues::SeatJoined, ESearchCase::CaseSensitive))
+		{
+			FFlockMultiplayerSessionPlayer Player;
+			Player.PlayerId = Seat.PlayerId;
+			Player.Team = Seat.Team;
+			Players.Add(Player);
+		}
+	}
+	return Players;
+}
+
 TArray<FString> FFlockMultiplayerSessionReading::KickedPlayerIds() const
 {
 	return PlayersWhoseSeatIs(Seats, FlockMultiplayerSessionWireValues::SeatKicked);
@@ -223,6 +239,19 @@ bool FFlockMultiplayerSessionReading::FromWireObject(const TSharedRef<FJsonObjec
 	Object->TryGetBoolField(TEXT("joinable"), OutStruct.bOpenToNewPlayers);
 	Object->TryGetStringField(TEXT("mode"), OutStruct.Mode);
 	Object->TryGetStringField(TEXT("map"), OutStruct.Map);
+	const TSharedPtr<FJsonObject>* Search = nullptr;
+	if (Object->TryGetObjectField(TEXT("backfill"), Search) && Search != nullptr && Search->IsValid())
+	{
+		OutStruct.bHasReplacementSearch = true;
+		(*Search)->TryGetStringField(TEXT("status"), OutStruct.ReplacementSearch.Status);
+		(*Search)->TryGetNumberField(TEXT("seats_open"), OutStruct.ReplacementSearch.SeatsOpen);
+		(*Search)->TryGetNumberField(TEXT("seats_filled"), OutStruct.ReplacementSearch.SeatsFilled);
+		FString ExpiresAt;
+		if ((*Search)->TryGetStringField(TEXT("expires_at"), ExpiresAt))
+		{
+			FDateTime::ParseIso8601(*ExpiresAt, OutStruct.ReplacementSearch.ExpiresAt);
+		}
+	}
 
 	// The server sends {} before the host first publishes, and to a player without a seat; a published one always has a mode.
 	const TSharedPtr<FJsonObject>* ConnectionObject = nullptr;
@@ -249,6 +278,7 @@ bool FFlockMultiplayerSessionReading::FromWireObject(const TSharedRef<FJsonObjec
 				return false;
 			}
 			(*ParticipantObject)->TryGetStringField(TEXT("status"), Seat.Status);
+			(*ParticipantObject)->TryGetNumberField(TEXT("team"), Seat.Team);
 			// How the player said to reach it for its seat: its relay address, and whether its bridge reads the bridges' messages, read
 			// the host's own reader's way.
 			const TSharedPtr<FJsonObject>* SeatConnection = nullptr;

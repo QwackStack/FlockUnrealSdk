@@ -96,10 +96,12 @@ public:
 	{
 		if (Token.IsValid() && !Token->bCancelled)
 		{
-			Token->bCancelled = true;
-			if (Token->Canceller)
+			// Kept to the end: the completion a cancel runs may let go of this very handle.
+			const TSharedPtr<FFlockCancelToken> Cancelling = Token;
+			Cancelling->bCancelled = true;
+			if (Cancelling->Canceller)
 			{
-				Token->Canceller();
+				Cancelling->Canceller();
 			}
 		}
 	}

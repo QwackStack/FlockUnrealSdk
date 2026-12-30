@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 A player's no now reaches everything it should: a recording being uploaded, one waiting on the device, and analytics an earlier launch
 left behind. What the SDK read while offline no longer outlives the connection's return, and a schema sync writes only what changed.
-Multiplayer sessions can be public, browsed and quick joined, and their host can change them, remove a player and replace the join code.
+Multiplayer sessions can be public, browsed and quick joined, and their host can change them, remove a player, replace the join code and have
+matchmaking fill the seats of players who left.
 
 ### Added
 
@@ -22,9 +23,13 @@ Multiplayer sessions can be public, browsed and quick joined, and their host can
 - **A party plays together without matchmaking:** the leader calls the party's `HostSession`, every member gets a seat, and `OnSessionHosted` hands the
   session to each member's game.
 - `OnSettingsChanged` on a party: the leader changed its size or its settings.
+- **Teams:** `Team` on each player of a session's `GetPlayers()`, the team matchmaking put them on.
+- **Replacement players:** the host's `FindReplacementPlayers` has matchmaking fill the free seats of a session a match made, and
+  `StopFindingReplacementPlayers` stops it. `GetReplacementSearch` says how it goes, and `OnReplacementSearchChanged` is raised on every player's game.
 - `GetMatchmakingQueues` lists the game's queues with their player counts, teams and data.
 - Blueprint nodes for each: **Flock Host Session With Settings**, **Flock Browse Sessions**, **Flock Join Session By Id**, **Flock Quick Join Session**,
-  **Flock Update Session**, **Flock Kick From Session**, **Flock New Session Join Code**, **Flock Party Host Session** and **Flock Get Matchmaking Queues**.
+  **Flock Update Session**, **Flock Kick From Session**, **Flock New Session Join Code**, **Flock Party Host Session**, **Flock Get Matchmaking Queues**,
+  **Flock Find Replacement Players** and **Flock Stop Finding Replacement Players**.
 - **Playtest ID** (Protokite Playtest settings): paste the ID from the playtest's page in Protokite, and the build joins that playtest while the
   Flock SDK keeps the game's own Game Version, with its templates, configs and shop. The editor finds the playtest through Flock
   and shows its **Playtest Version ID**. An ID that was not found leaves playtesting off with the new status
@@ -38,6 +43,8 @@ Multiplayer sessions can be public, browsed and quick joined, and their host can
 - `FlockMultiplayerSessionEndReasons::Kicked` (`kicked`) and the node **Flock Session End Reason Kicked**: the host removed the player from the session.
 - Error codes `MultiplayerKicked`, `MultiplayerSessionClosed`, `MultiplayerCannotKickHost` and `MultiplayerMaxPlayersBelowSeated`, each with its fix. They
   read `Unknown` before.
+- Error codes `MultiplayerBackfillUnavailable`, `MultiplayerNoOpenSeats` and `MultiplayerBackfillNotFound`, for a refused search for replacement players, each with
+  its fix.
 - `FFlockErrorHints::NoWalletInThisVersion()` (C++ only): the fix shown for a player with no wallet.
 - `FFlockRepeatingCall::SetIntervalSeconds()` (C++ only) changes how often a repeating call is sent.
 - `FFlockError::IsAboutTheGamesKeyOrVersion()` (C++ only): true for any refusal about the build's API key or Game Version.
@@ -116,6 +123,9 @@ Multiplayer sessions can be public, browsed and quick joined, and their host can
 
 - **`FindMatch` answered `MatchmakingQueueNotFound` for a queue past the game's first 200.** Every page of the list is read now.
 - **Two changes to a session at once could leave the older one showing** in the game until the next heartbeat.
+- **Of two party updates made one right after the other, the server could keep the first.** Both were on their way at once and could arrive in either order.
+  A party's updates, and a session's, now go one at a time, in the order the game made them.
+- **Cancelling a call from C++ is safe when its completion replaces the handle it was cancelled with.** The completion could be freed while it still ran.
 - **Hosting or joining twice in a row could leave the game in the older session** while the server had the player in the newer one, when the older
   call was answered last. The older call now answers the session the player is in.
 - **A removed player's session went on in their game**: each heartbeat was refused and the session never ended.

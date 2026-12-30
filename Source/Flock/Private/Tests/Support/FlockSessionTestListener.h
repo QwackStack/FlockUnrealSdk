@@ -22,6 +22,7 @@ public:
 	int32 HostChanged = 0;
 	int32 ConnectionChanged = 0;
 	int32 SettingsChanged = 0;
+	int32 ReplacementSearchChanged = 0;
 	/** The map and join code as each settings handler saw them. */
 	TArray<FString> SettingsSeen;
 	TArray<FString> Ended;
@@ -43,6 +44,7 @@ public:
 		InSession->OnConnectionChanged.AddDynamic(this, &UFlockSessionTestListener::HandleConnectionChanged);
 		InSession->OnEnded.AddDynamic(this, &UFlockSessionTestListener::HandleEnded);
 		InSession->OnSettingsChanged.AddDynamic(this, &UFlockSessionTestListener::HandleSettingsChanged);
+		InSession->OnReplacementSearchChanged.AddDynamic(this, &UFlockSessionTestListener::HandleReplacementSearchChanged);
 		InSession->OnRelayLost.AddDynamic(this, &UFlockSessionTestListener::HandleRelayLost);
 	}
 
@@ -58,6 +60,9 @@ public:
 			AlsoInHandler();
 		}
 	}
+
+	UFUNCTION()
+	void HandleReplacementSearchChanged() { ++ReplacementSearchChanged; }
 
 	UFUNCTION()
 	void HandlePlayersChanged()
