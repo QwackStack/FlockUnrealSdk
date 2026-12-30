@@ -1,6 +1,7 @@
 // Copyright 2022, Qwacks. Licensed under the MIT License - see LICENSE.md.
 
 #include "Multiplayer/FlockMatchmaking.h"
+#include "Multiplayer/FlockLiveUpdates.h"
 #include "Dom/JsonObject.h"
 #include "Http/FlockErrorHints.h"
 #include "Multiplayer/FlockMultiplayerSession.h"
@@ -73,6 +74,8 @@ struct FFlockMatchmaking::FSearch
 	bool bCallerGaveUpWhileEnding = false;
 
 	UFlockParty* GetParty() const { return Party.Get(); }
+	/** True for any ticket while the leader's is still waited for. */
+	bool IsOfTicket(const FString& Id) const { return TicketId.IsEmpty() || TicketId.Equals(Id, ESearchCase::CaseSensitive); }
 	bool IsOfParty(const UFlockParty* Other) const { return bForParty && Other != nullptr && Party.Get() == Other; }
 };
 
@@ -394,10 +397,25 @@ void FFlockMatchmaking::TakeMade(const TSharedRef<FStart>& Making, const FFlockM
 			TEXT("The server's answer names no search for this player"), TEXT("The answer does not match what this SDK sends for: keep the Flock SDK and the server on matching versions, then call FindMatch again."))));
 		return;
 	}
+	if (Making->SignInNumber != CurrentSignInNumber())
+	{
+		Requests->CancelForEndedSignIn(Making->SignInNumber, Own->Id);
+		FinishStart(Making, TFlockResult<FFlockMatchmakingResult>::Fail(SignInEndedError()));
+		return;
+	}
 	if (Making->bGivenUp)
 	{
 		// The game gave up while the ticket was on its way: it is cancelled now that it has landed, and nobody waits for that.
-		CancelOrLeave(Making->SignInNumber, Own->Id, [](TFlockResult<bool>) {});
+		const TWeakPtr<FFlockMatchmaking> WeakSelf = AsShared();
+		CancelOrLeave(Making->SignInNumber, Own->Id, [WeakSelf](TFlockResult<bool> Done)
+		{
+			const TSharedPtr<FFlockMatchmaking> Self = WeakSelf.Pin();
+			if (Self.IsValid() && !Done.bSuccess && Done.Error.Type != EFlockErrorType::Cancelled)
+			{
+				Self->Logger->LogWarning(FString::Printf(TEXT("A search cancelled while it was being made could not be cancelled on the server, so it may still find a match: %s. ")
+					TEXT("Fix: search again with FindMatch, which replaces it, or call GetMySession to find a session it gave and Leave it."), *Done.Error.Message));
+			}
+		});
 		return;
 	}
 	if (!StillCurrent(Making->SignInNumber))
@@ -476,6 +494,8 @@ void FFlockMatchmaking::Begin(const TSharedRef<FStart>& Begun, const FFlockMatch
 	{
 		Starting.Reset();
 	}
+	// The server queues a player once, so a search let go earlier has ended.
+	LetGo.Reset();
 	// A ticket just made is newer than every reading sent before it.
 	ReadsAppliedThrough = ReadsSent;
 	const TSharedRef<FSearch> Made = MakeShared<FSearch>();
@@ -613,36 +633,108 @@ void FFlockMatchmaking::CancelSearch(const TSharedRef<FSearch>& Cancelled)
 		AnswerCaller(Cancelled, TFlockResult<FFlockMatchmakingResult>::Fail(CancelledError()));
 		return;
 	}
+	LetGo = Cancelled;
 	const TWeakPtr<FFlockMatchmaking> WeakSelf = AsShared();
 	CancelOrLeave(Cancelled->SignInNumber, Cancelled->TicketId, [WeakSelf, Cancelled](TFlockResult<bool> Done)
 	{
-		if (const TSharedPtr<FFlockMatchmaking> Self = WeakSelf.Pin())
+		const TSharedPtr<FFlockMatchmaking> Self = WeakSelf.Pin();
+		if (Self.IsValid() && !Done.bSuccess && Done.Error.Type != EFlockErrorType::Cancelled)
 		{
-			if (!Done.bSuccess && Done.Error.Type != EFlockErrorType::Cancelled)
-			{
-				Self->Logger->LogWarning(FString::Printf(TEXT("The search could not be cancelled on the server: %s. It ends on its own within 5 minutes."),
-					*Done.Error.Message));
-			}
-			if (Cancelled->bForParty)
-			{
-				Self->SettlePartyTicket(*Cancelled);
-				UFlockParty* Party = Cancelled->GetParty();
-				if (Party != nullptr && !Party->HasEnded())
-				{
-					FFlockMatchmakingResult Result;
-					Result.Outcome = FlockMatchmakingOutcomes::Cancelled;
-					Party->RaiseSearchEnded(Result);
-				}
-			}
+			Self->CancelFailed(Cancelled, Done.Error);
+			return;
 		}
-		Cancelled->Finished = TFlockResult<FFlockMatchmakingResult>::Fail(CancelledError());
-		if (Cancelled->Caller.IsValid())
+		if (Self.IsValid())
 		{
-			const TSharedPtr<FCall> Call = Cancelled->Caller;
-			Cancelled->Caller.Reset();
-			Call->Answer(Cancelled->Finished.GetValue());
+			if (Done.bSuccess && Self->LetGo == Cancelled)
+			{
+				Self->LetGo.Reset();
+			}
+			Self->TellPartyCancelled(*Cancelled);
 		}
+		AnswerCaller(Cancelled, TFlockResult<FFlockMatchmakingResult>::Fail(CancelledError()));
 	});
+}
+
+void FFlockMatchmaking::TellPartyCancelled(const FSearch& Cancelled)
+{
+	// A party refresh that read the ticket meanwhile follows it again, or has told its end.
+	const bool bToldElsewhere = (Search.IsValid() && Search->TicketId.Equals(Cancelled.TicketId, ESearchCase::CaseSensitive))
+		|| (bPartyTicketSettled && PartyTicketSeen.Equals(Cancelled.TicketId, ESearchCase::CaseSensitive));
+	if (!Cancelled.bForParty || bToldElsewhere)
+	{
+		return;
+	}
+	SettlePartyTicket(Cancelled);
+	UFlockParty* Party = Cancelled.GetParty();
+	if (Party != nullptr && !Party->HasEnded())
+	{
+		FFlockMatchmakingResult Result;
+		Result.Outcome = FlockMatchmakingOutcomes::Cancelled;
+		Party->RaiseSearchEnded(Result);
+	}
+}
+
+void FFlockMatchmaking::CancelFailed(const TSharedRef<FSearch>& Cancelled, const FFlockError& Failure)
+{
+	const TWeakPtr<FFlockMatchmaking> WeakSelf = AsShared();
+	// The cancel may have gone through with only its answer lost, or the search may have ended meanwhile: one read says.
+	Requests->Read(Cancelled->SignInNumber, Cancelled->TicketId, [WeakSelf, Cancelled, Failure](TFlockResult<FFlockMatchmakingTicketReading> Read)
+	{
+		const TSharedPtr<FFlockMatchmaking> Self = WeakSelf.Pin();
+		if (!Self.IsValid() || (!Read.bSuccess && Read.Error.Type == EFlockErrorType::Cancelled))
+		{
+			AnswerCaller(Cancelled, TFlockResult<FFlockMatchmakingResult>::Fail(CancelledError()));
+			return;
+		}
+		if (!Read.bSuccess || Read.Value.IsQueued())
+		{
+			Self->GoOnSearching(Cancelled, Failure);
+			return;
+		}
+		if (Self->LetGo == Cancelled)
+		{
+			Self->LetGo.Reset();
+		}
+		Self->LeaveMatched(Read.Value, [WeakSelf, Cancelled](TFlockResult<bool> Left)
+		{
+			if (const TSharedPtr<FFlockMatchmaking> Leaver = WeakSelf.Pin())
+			{
+				Leaver->TellPartyCancelled(*Cancelled);
+			}
+			FFlockError Why = CancelledError();
+			if (!Left.bSuccess && Left.Error.Type != EFlockErrorType::Cancelled)
+			{
+				Why = Left.Error;
+				Why.Message = FString::Printf(TEXT("The search had found a match already, and the seat it gave could not be given up: %s"), *Left.Error.Message);
+				Why.Hint = TEXT("GetMySession finds that session, and its Leave gives the seat up.");
+			}
+			AnswerCaller(Cancelled, TFlockResult<FFlockMatchmakingResult>::Fail(Why));
+		});
+	}, /*bTryOnce*/ true);
+}
+
+void FFlockMatchmaking::GoOnSearching(const TSharedRef<FSearch>& Searching, const FFlockError& Failure)
+{
+	// A party's search is its members' too, so it is followed again; a search alone is let go, so the next one replaces it.
+	const UFlockParty* Party = Searching->GetParty();
+	if (Party != nullptr && !Party->HasEnded() && !Search.IsValid() && !Starting.IsValid() && StillCurrent(Searching->SignInNumber))
+	{
+		Searching->bCancelledByThisGame = false;
+		LetGo.Reset();
+		Search = Searching;
+		Check(Searching);
+	}
+	FFlockError Why = Failure;
+	Why.Message = FString::Printf(TEXT("The search could not be cancelled, so it may still find a match: %s"), *Failure.Message);
+	Why.Hint = Searching->bForParty
+		? TEXT("The party's search goes on for every member, and its OnSearchEnded says how it ends. To stop it, call the party's FindMatch, which waits for the running search, and cancel that call.")
+		: TEXT("Search again with FindMatch, which replaces this search. A match it finds meanwhile seats the player: GetMySession finds that session, and its Leave gives the seat up. Left alone, the search ends when its queue's search time runs out (5 minutes by default).");
+	// The search itself has no result yet, so only the call is answered.
+	if (const TSharedPtr<FCall> Call = Searching->Caller)
+	{
+		Searching->Caller.Reset();
+		Call->Answer(TFlockResult<FFlockMatchmakingResult>::Fail(Why));
+	}
 }
 
 void FFlockMatchmaking::CancelOrLeave(int32 SignInNumber, const FString& TicketId, TFunction<void(TFlockResult<bool>)> Then)
@@ -768,6 +860,19 @@ void FFlockMatchmaking::Check(const TSharedRef<FSearch>& Checked)
 				Self->CheckStopped(Stopped.ToSharedRef(), Failure);
 			}
 		});
+	if (Checked->Check.IsValid())
+	{
+		Checked->Check->SetHears(Checked->Check->GetName(), [WeakSearch](const FFlockLiveUpdate* Update)
+		{
+			const TSharedPtr<FSearch> Hearing = WeakSearch.Pin();
+			return Update == nullptr || (Hearing.IsValid() && Update->IsAboutASearch() && Hearing->IsOfTicket(Update->TicketId));
+		});
+	}
+}
+
+bool FFlockMatchmaking::IsChecking(const FString& TicketId) const
+{
+	return Search.IsValid() && Search->Check.IsValid() && Search->Check->IsRunning() && Search->IsOfTicket(TicketId);
 }
 
 void FFlockMatchmaking::StopChecking(const TSharedRef<FSearch>& Checked)
@@ -847,7 +952,9 @@ FFlockRequestHandle FFlockMatchmaking::ReadForParty(int32 SignInNumber, TFunctio
 			return;
 		}
 		Log->LogDebug(FString::Printf(TEXT("The party refresh could not read the player's search this time: %s"), *Read.Error.Message));
-		OnRead(FFlockMatchmakingTicketRead());
+		FFlockMatchmakingTicketRead NotRead;
+		NotRead.RetryAfterSeconds = Read.Error.RetryAfterSeconds;
+		OnRead(NotRead);
 	});
 }
 
@@ -1150,10 +1257,15 @@ FString FFlockMatchmaking::OutcomeOf(const FFlockMatchmakingTicketReading& Ticke
 
 void FFlockMatchmaking::EndIfSignInEnded()
 {
-	// Its ticket, once it lands, is not cancelled: nothing more is sent for a sign-in that ended.
+	// Its ticket, once it lands, is cancelled as the player who asked for it.
 	if (Starting.IsValid() && Starting->SignInNumber != CurrentSignInNumber())
 	{
 		GiveUpStart(Starting.ToSharedRef(), SignInEndedError());
+	}
+	if (LetGo.IsValid() && LetGo->SignInNumber != CurrentSignInNumber())
+	{
+		Requests->CancelForEndedSignIn(LetGo->SignInNumber, LetGo->TicketId);
+		LetGo.Reset();
 	}
 	const TSharedPtr<FSearch> Ended = Search;
 	if (!Ended.IsValid() || Ended->SignInNumber == CurrentSignInNumber())
@@ -1162,15 +1274,27 @@ void FFlockMatchmaking::EndIfSignInEnded()
 	}
 	Search.Reset();
 	StopChecking(Ended.ToSharedRef());
+	// Cancelled as the player who searched, so nobody is matched with a player who has gone.
+	if (!Ended->TicketId.IsEmpty() && !Ended->bEnding)
+	{
+		Requests->CancelForEndedSignIn(Ended->SignInNumber, Ended->TicketId);
+	}
 	AnswerCaller(Ended.ToSharedRef(), TFlockResult<FFlockMatchmakingResult>::Fail(SignInEndedError()));
 }
 
 void FFlockMatchmaking::CancelForQuit()
 {
+	// The player may have signed out on the frame the game quits.
+	EndIfSignInEnded();
 	// Flock waits for the requests on their way once the game ends, so a ticket landing then is cancelled as one the game gave up.
 	if (Starting.IsValid())
 	{
 		GiveUpStart(Starting.ToSharedRef(), ShutDownError());
+	}
+	if (LetGo.IsValid())
+	{
+		Requests->Cancel(LetGo->SignInNumber, LetGo->TicketId, [](TFlockResult<FFlockMatchmakingTicketReading>) {});
+		LetGo.Reset();
 	}
 	const TSharedPtr<FSearch> Quit = Search;
 	if (!Quit.IsValid())

@@ -42,11 +42,12 @@ public:
 	/**
 	 * The package an emitter writes AssetName into, under an already-resolved content root, loaded so whatever is
 	 * there already is in memory. Null, with OutProblem saying what is wrong and how to fix it, when the package
-	 * cannot be made, or already holds an asset of that name and another class: that asset is not codegen's to
-	 * replace, and the engine stops the editor rather than replace an object with one of another class.
+	 * cannot be made, or already holds an asset of that name that is not codegen's to replace: one of another class (the
+	 * engine stops the editor rather than replace an object with one of another class), or one without the mark. An SDK
+	 * before 1.38.2 marked nothing, so bReplaceUnmarked lets a sync replace what such an SDK's sync left.
 	 */
 	static UPackage* OpenPackageFor(const FString& ContentRoot, const FString& AssetName, const UClass* AssetClass,
-		FString& OutProblem);
+		FString& OutProblem, bool bReplaceUnmarked = false);
 
 	struct FDeleteResult
 	{

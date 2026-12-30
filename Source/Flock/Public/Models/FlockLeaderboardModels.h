@@ -97,7 +97,7 @@ struct FLOCK_API FFlockLeaderboardWindow
 	/** The board's live window — all-time, current week, or current season. Sends nothing. */
 	static FFlockLeaderboardWindow Current();
 
-	/** One finished season on a seasonal board. */
+	/** One finished season on a seasonal board. Copy its id from the board's seasons in the dashboard; no SDK call returns it. */
 	static FFlockLeaderboardWindow Season(const FString& SeasonId);
 
 	/** A raw period key, e.g. "2026-W31" on a weekly board. Sent verbatim. */

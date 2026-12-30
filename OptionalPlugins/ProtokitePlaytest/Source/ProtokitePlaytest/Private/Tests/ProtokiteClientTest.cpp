@@ -368,7 +368,7 @@ bool FProtokiteClientGivesProtokitesFixTest::RunTest(const FString& Parameters)
 		{ TEXT("A key Protokite does not know"), FProtokitePlaytestFakeTransport::Status(401, TEXT("{\"detail\":\"Invalid API Key\"}")),
 			TEXT("Protokite did not accept this build's Flock API key") },
 		{ TEXT("A build no playtest is linked to"), FProtokitePlaytestFakeTransport::Status(404, TEXT("{\"detail\":\"No playtest is linked to this Flock SDK version\"}")),
-			TEXT("link the playtest in the Protokite dashboard to the Game Version this build runs") },
+			TEXT("paste the playtest's ID into Playtest ID under Project Settings") },
 		{ TEXT("A captive portal's page"), FProtokitePlaytestFakeTransport::Status(200, TEXT("<html>Sign in to the Wi-Fi</html>")),
 			TEXT("The answer did not come from Protokite's API") },
 		{ TEXT("A proxy's refusal"), FProtokitePlaytestFakeTransport::Status(403, TEXT("<html>Forbidden</html>")),

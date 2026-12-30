@@ -29,6 +29,8 @@ struct FFlockMultiplayerSessionChanges
 	bool bPlayers = false;
 	bool bHost = false;
 	bool bConnection = false;
+	bool bSettings = false;
+	bool bReplacementSearch = false;
 };
 
 /**
@@ -45,7 +47,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	FString GetId() const { return Id; }
 
-	/** The code other players join with (Join Session). Letter case does not matter. */
+	/**
+	 * The code other players join with (Join Session). Letter case does not matter. Only the host reads a private session's; it is
+	 * empty for the others.
+	 */
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	FString GetJoinCode() const { return JoinCode; }
 
@@ -63,9 +68,33 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	int32 GetMaxPlayers() const { return MaxPlayers; }
 
-	/** The game's own data on the session, set when it was hosted; its keys as sent. */
+	/** True when any player can find it (Browse Sessions, Quick Join) and join it by its id; false when it takes its join code. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	bool IsPublic() const { return bPublic; }
+
+	/** False when the host has closed it to new players, by its join code too; those seated stay. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	bool IsOpenToNewPlayers() const { return bOpenToNewPlayers; }
+
+	/** The game mode players browse by; empty when the host gave none. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	FString GetMode() const { return Mode; }
+
+	/** The map players browse by; empty when the host gave none. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	FString GetMap() const { return Map; }
+
+	/** The game's own data on the session, as the host last set it; its keys as sent. */
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	FFlockJsonData GetData() const { return Data; }
+
+	/** True once the host has searched for players to fill free seats (Find Replacement Players), whatever became of the search. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	bool HasReplacementSearch() const { return bHasReplacementSearch; }
+
+	/** The newest search for replacement players; empty while Has Replacement Search is false. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	FFlockReplacementSearch GetReplacementSearch() const { return ReplacementSearch; }
 
 	/** True once the host has published how to reach it. False again when hosting moves, until the new host publishes. */
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
@@ -86,7 +115,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	bool HasEnded() const { return !GetEndReason().IsEmpty(); }
 
-	/** The seated players changed. Raised with the session already up to date. */
+	/** The seated players, or the team of one, changed. Raised with the session already up to date. */
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
 	FFlockMultiplayerSessionChanged OnPlayersChanged;
 
@@ -97,6 +126,17 @@ public:
 	/** The host published how to reach it or published again, or hosting moved and the old address was cleared. */
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
 	FFlockMultiplayerSessionChanged OnConnectionChanged;
+
+	/**
+	 * What the session was hosted with changed: whether it is public or open to new players, its mode, map, size or data. Every
+	 * player's game hears it, the host's own from its call. A new join code raises it for those who can read the code.
+	 */
+	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
+	FFlockMultiplayerSessionChanged OnSettingsChanged;
+
+	/** The search for replacement players started, filled a seat, had one more to fill, or stopped searching. Every player's game hears it. */
+	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
+	FFlockMultiplayerSessionChanged OnReplacementSearchChanged;
 
 	/** The session stopped being the player's, raised once with the reason, the session already ended. Not raised when Flock shuts down or the game quits. */
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
@@ -123,10 +163,36 @@ public:
 	FFlockRequestHandle MakeHost(const FString& NewHostPlayerId, FFlockOnMultiplayerSession OnComplete);
 
 	/**
+	 * Changes the settings given and leaves the others as they are; an empty Mode or Map clears it, and Data is replaced whole. The
+	 * session cannot have fewer seats than players seated, and Same Version Only cannot be changed. Host only.
+	 */
+	FFlockRequestHandle Update(const FFlockMultiplayerSessionSettings& Settings, FFlockOnMultiplayerSession OnComplete);
+
+	/**
+	 * Removes a seated player, who cannot join this session again. The removed player's session ends as kicked, and a player
+	 * connected to this game through Travel To Session is disconnected. Host only; the host cannot remove themselves.
+	 */
+	FFlockRequestHandle Kick(const FString& RemovedPlayerId, FFlockOnMultiplayerSession OnComplete);
+
+	/** Gives the session a new join code, read with GetJoinCode; the old one stops working. Host only. */
+	FFlockRequestHandle NewJoinCode(FFlockOnMultiplayerSession OnComplete);
+
+	/**
+	 * Has matchmaking fill the free seats of a session a match made with players searching in the same queue, for TimeLimitSeconds: 15
+	 * to 3600, or 0 for the queue's own search time. Get Replacement Search says how it goes. A seat is free up to the size of the
+	 * queue's match, and one freed while it searches is filled too; nobody is seated past Get Max Players. Asking while one is open changes
+	 * nothing. Host only.
+	 */
+	FFlockRequestHandle FindReplacementPlayers(int32 TimeLimitSeconds, FFlockOnMultiplayerSession OnComplete);
+
+	/** Stops that search; players it seated stay. One that is over already counts as stopped. Host only. */
+	FFlockRequestHandle StopFindingReplacementPlayers(FFlockOnMultiplayerSession OnComplete);
+
+	/**
 	 * Says how to reach the host: a mode (32 characters at most) and the values it needs, under 4 KB in all; the mode is sent
 	 * with the values. Replaces what was published before. Host only.
 	 */
-	FFlockRequestHandle PublishConnection(const FString& Mode, const FFlockCommandData& Values, FFlockOnMultiplayerSession OnComplete);
+	FFlockRequestHandle PublishConnection(const FString& ConnectionMode, const FFlockCommandData& Values, FFlockOnMultiplayerSession OnComplete);
 
 	/** A token proving the player holds a seat, to send the host when connecting; good for 60 s. */
 	FFlockRequestHandle RequestJoinToken(TFunction<void(TFlockResult<FFlockMultiplayerSessionJoinToken>)> OnComplete);
@@ -144,7 +210,8 @@ public:
 	/**
 	 * Waits for the host to publish how to reach it, reading the session every 2 s meanwhile, and answers the session: Has
 	 * Connection is true once the host has published, Has Ended once the session ended, and neither when TimeoutSeconds ran
-	 * out. A host change clears the address without ending the wait. Answers at once when the host has already published.
+	 * out. A host change clears the address without ending the wait, unless hosting moved to this player: it answers at once
+	 * then, with Is Host true, as this device is the one to publish. Answers at once when the host has already published.
 	 */
 	FFlockRequestHandle WaitForConnection(float TimeoutSeconds, FFlockOnMultiplayerSession OnComplete);
 
@@ -224,7 +291,13 @@ private:
 	int32 HostEpoch = 0;
 	TArray<FFlockMultiplayerSessionPlayer> Players;
 	int32 MaxPlayers = 0;
+	bool bPublic = false;
+	bool bOpenToNewPlayers = true;
+	FString Mode;
+	FString Map;
 	FFlockJsonData Data;
+	bool bHasReplacementSearch = false;
+	FFlockReplacementSearch ReplacementSearch;
 	bool bHasConnection = false;
 	FFlockMultiplayerSessionConnection Connection;
 	int32 ConnectionEpoch = 0;

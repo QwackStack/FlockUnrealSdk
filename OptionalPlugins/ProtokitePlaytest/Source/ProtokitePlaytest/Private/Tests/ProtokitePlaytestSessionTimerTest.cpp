@@ -5,8 +5,13 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Framework/Application/SlateApplication.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "ProtokitePlaytestKeyWatcher.h"
 #include "ProtokitePlaytestSettings.h"
 #include "ProtokitePlaytestSubsystem.h"
+#include "UObject/UObjectGlobals.h"
 #include "SProtokitePlaytestConsentWidget.h"
 #include "Tests/ProtokitePlaytestSubsystemTestSupport.h"
 #include "Tests/ProtokitePlaytestTestSupport.h"
@@ -227,9 +232,158 @@ bool FProtokitePlaytestSessionTimerAskOnEveryLaunchTest::RunTest(const FString& 
 	TestTrue(TEXT("And asks for it"), Fixture.Playtest->IsWaitingToAskForConsentForTesting());
 
 	TestTrue(TEXT("The player answers"), Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::VideoOnly));
+	TestFalse(TEXT("The older one is gone, so no later build collects under it"), IFileManager::Get().FileExists(*Fixture.ConsentFilePath));
 	ExpectPlaytestStatus(*this, TEXT("Their answer holds for the launch"), Fixture.Playtest->GetStatus(), EProtokitePlaytestStatus::Ready);
 	TestEqual(TEXT("And is the one collected under"), static_cast<int32>(Fixture.Playtest->GetPlaytestConsent()),
 		static_cast<int32>(EProtokitePlaytestConsentChoice::VideoOnly));
+	return true;
+}
+
+/**
+ * An answer asked for on every launch is one player's, for one launch: it is not written down, nothing says it was, and a
+ * file that cannot be written does not stop the playtest.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionTimerAskOnEveryLaunchSavesNothingTest,
+	"Protokite.Playtest.SessionTimer.AskingOnEveryLaunchWritesNoAnswerDown",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSessionTimerAskOnEveryLaunchSavesNothingTest::RunTest(const FString& Parameters)
+{
+	for (const bool bAskOnEveryLaunch : { true, false })
+	{
+		FScopedPlaytestSettings Settings(true, UsableUrl);
+		FScopedSessionLength Length(0.f, bAskOnEveryLaunch);
+		FPlaytestFixture Fixture;
+		IFileManager::Get().Delete(*Fixture.ConsentFilePath);
+		Fixture.StartFlock();
+		{
+			FPlaytestLogCapture Capture;
+			TestTrue(TEXT("The player answers"), Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::VideoOnly));
+			ExpectPlaytestStatus(*this, TEXT("The answer holds"), Fixture.Playtest->GetStatus(), EProtokitePlaytestStatus::Ready);
+			TestEqual(TEXT("It is written down only when it is for the next launch too"),
+				IFileManager::Get().FileExists(*Fixture.ConsentFilePath), !bAskOnEveryLaunch);
+			TestEqual(TEXT("And said to be kept only then"), Capture.LinesContaining(TEXT("The answer is kept in")).Num(), bAskOnEveryLaunch ? 0 : 1);
+			TestEqual(TEXT("Otherwise it is said to hold until the game is closed"),
+				Capture.LinesContaining(TEXT("holds until the game is closed")).Num(), bAskOnEveryLaunch ? 1 : 0);
+		}
+		// A folder where the file goes: nothing can be saved there.
+		IFileManager::Get().Delete(*Fixture.ConsentFilePath);
+		IFileManager::Get().MakeDirectory(*Fixture.ConsentFilePath);
+		TestEqual(TEXT("A file that cannot be written matters only to an answer that is kept"),
+			Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::PlayDataOnly), bAskOnEveryLaunch);
+	}
+	return true;
+}
+
+/** The feedback form's key and the timer's may be a mouse button, which arrives as another kind of event than a key. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestKeyWatcherTest,
+	"Protokite.Playtest.KeyWatcher.AKeyOrAMouseButton",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestKeyWatcherTest::RunTest(const FString& Parameters)
+{
+	if (!TestTrue(TEXT("Precondition: there is a Slate application"), FSlateApplication::IsInitialized()))
+	{
+		return true;
+	}
+	FSlateApplication& Slate = FSlateApplication::Get();
+	const auto Click = [](const FKey& Button)
+	{
+		return FPointerEvent(0, FVector2D::ZeroVector, FVector2D::ZeroVector, TSet<FKey>({ Button }), Button, 0.f, FModifierKeysState());
+	};
+	const auto Press = [](const FKey& Key, bool bRepeat = false) { return FKeyEvent(Key, FModifierKeysState(), 0, bRepeat, 0, 0); };
+
+	int32 Presses = 0;
+	bool bTakesIt = true;
+	const TSharedRef<FProtokitePlaytestKeyWatcher> Middle = MakeShared<FProtokitePlaytestKeyWatcher>(EKeys::MiddleMouseButton,
+		[&Presses, &bTakesIt]() { ++Presses; return bTakesIt; });
+	TestTrue(TEXT("The button it watches for is taken"), Middle->HandleMouseButtonDownEvent(Slate, Click(EKeys::MiddleMouseButton)));
+	TestEqual(TEXT("And counted"), Presses, 1);
+	TestTrue(TEXT("So is the second of two quick presses"), Middle->HandleMouseButtonDoubleClickEvent(Slate, Click(EKeys::MiddleMouseButton)));
+	TestEqual(TEXT("Counted too"), Presses, 2);
+	TestFalse(TEXT("Another button is the game's"), Middle->HandleMouseButtonDownEvent(Slate, Click(EKeys::RightMouseButton)));
+	TestFalse(TEXT("So is a key"), Middle->HandleKeyDownEvent(Slate, Press(EKeys::F9)));
+	TestEqual(TEXT("Neither is counted"), Presses, 2);
+	bTakesIt = false;
+	TestFalse(TEXT("A press nothing was done with goes on to the game"), Middle->HandleMouseButtonDownEvent(Slate, Click(EKeys::MiddleMouseButton)));
+
+	Presses = 0;
+	bTakesIt = true;
+	const TSharedRef<FProtokitePlaytestKeyWatcher> Key = MakeShared<FProtokitePlaytestKeyWatcher>(EKeys::F9,
+		[&Presses, &bTakesIt]() { ++Presses; return bTakesIt; });
+	TestTrue(TEXT("A key works as before"), Key->HandleKeyDownEvent(Slate, Press(EKeys::F9)));
+	TestFalse(TEXT("Held down, it counts once"), Key->HandleKeyDownEvent(Slate, Press(EKeys::F9, /*bRepeat*/ true)));
+	TestEqual(TEXT("One press"), Presses, 1);
+	return true;
+}
+
+/**
+ * The session-ended screen outlives a level change, and the game under it must stay stopped: the new level arrives unpaused
+ * with a player controller of its own. Only a running game has the viewport the screen is drawn in.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSessionEndedLevelChangeTest,
+	"Protokite.Playtest.SessionTimer.AnEndedSessionStaysPausedAfterALevelChange",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSessionEndedLevelChangeTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* Running = nullptr;
+	for (const FWorldContext& Context : GEngine->GetWorldContexts())
+	{
+		if (Context.WorldType == EWorldType::Game && Context.OwningGameInstance != nullptr && Context.GameViewport != nullptr)
+		{
+			Running = Context.OwningGameInstance;
+		}
+	}
+	UWorld* World = Running != nullptr ? Running->GetWorld() : nullptr;
+	APlayerController* Player = Running != nullptr ? Running->GetFirstLocalPlayerController() : nullptr;
+	if (!TestTrue(TEXT("Precondition: a game is running, with a player"), World != nullptr && Player != nullptr))
+	{
+		return true;
+	}
+	const bool bCursorBefore = Player->bShowMouseCursor;
+	ON_SCOPE_EXIT
+	{
+		UGameplayStatics::SetGamePaused(World, false);
+		Player->bShowMouseCursor = bCursorBefore;
+	};
+	const auto ArriveInANewLevel = [World, Player]()
+	{
+		UGameplayStatics::SetGamePaused(World, false);
+		Player->bShowMouseCursor = false;
+		Player->SetInputMode(FInputModeGameOnly());
+	};
+
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedSessionLength Length(10.f);
+	{
+		FPlaytestFixture Fixture(/*bTurnRetriesOff*/ true, /*bUseTestIdentitySources*/ true, EProtokitePlaytestConsentChoice::VideoAndPlayData, Running);
+		const FSessionClock Clock(Fixture);
+		AnswerConfigWithNoForm(Fixture);
+		Fixture.StartFlock();
+		Fixture.RegisterFlockSession(FirstFlockSessionId);
+
+		ArriveInANewLevel();
+		FCoreUObjectDelegates::PostLoadMapWithWorld.Broadcast(World);
+		TestFalse(TEXT("Counter-case: a level change while the session is open is left alone"), World->IsPaused());
+
+		Clock.Pass(600.0);
+		TestTrue(TEXT("Precondition: time up pauses the game under the session-ended screen"), World->IsPaused());
+
+		ArriveInANewLevel();
+		{
+			FScopedTestWorld OtherGame(TEXT("OtherGame"), NewObject<UGameInstance>(GetTransientPackage()));
+			FCoreUObjectDelegates::PostLoadMapWithWorld.Broadcast(OtherGame.World);
+		}
+		TestFalse(TEXT("Counter-case: another game's level change is not this one's"), World->IsPaused());
+
+		FCoreUObjectDelegates::PostLoadMapWithWorld.Broadcast(World);
+		TestTrue(TEXT("The new level is paused"), World->IsPaused());
+		TestTrue(TEXT("And its player's input goes to the screen, with a cursor"), Player->bShowMouseCursor);
+	}
+	ArriveInANewLevel();
+	FCoreUObjectDelegates::PostLoadMapWithWorld.Broadcast(World);
+	TestFalse(TEXT("Nothing is left behind once the playtest is gone"), World->IsPaused());
 	return true;
 }
 

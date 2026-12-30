@@ -16,7 +16,7 @@
 class FLOCK_API FFlockMatchmakingQueueNames : public TSharedFromThis<FFlockMatchmakingQueueNames>
 {
 public:
-	/** The most queues one read of the list returns; the backend has no further pages. */
+	/** The most queues one page of the list holds; every page is read. */
 	static constexpr int32 MostQueuesListed = 200;
 
 	using FReadQueues = TFunction<FFlockRequestHandle(TFunction<void(TFlockResult<TArray<FFlockMatchmakingQueue>>)>)>;

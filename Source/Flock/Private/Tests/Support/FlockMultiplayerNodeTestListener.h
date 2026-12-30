@@ -37,6 +37,8 @@ public:
 	FString PlayerId;
 	FFlockDirectAddress Address;
 	FFlockTravelToSessionResult Travel;
+	FFlockMultiplayerSessionListPage Listed;
+	TArray<FFlockMatchmakingQueue> Queues;
 	FFlockError Error;
 
 	FString FiredText() const { return FString::Join(Fired, TEXT(",")); }
@@ -63,6 +65,12 @@ public:
 
 	UFUNCTION() void Verified(const FString& InPlayerId, const FFlockError& InError) { Fired.Add(TEXT("success")); PlayerId = InPlayerId; Error = InError; }
 	UFUNCTION() void VerifyFailed(const FString& InPlayerId, const FFlockError& InError) { Fired.Add(TEXT("failure")); PlayerId = InPlayerId; Error = InError; }
+
+	UFUNCTION() void SessionsListed(const FFlockMultiplayerSessionListPage& InPage, const FFlockError& InError) { Fired.Add(TEXT("success")); Listed = InPage; Error = InError; }
+	UFUNCTION() void SessionsNotListed(const FFlockMultiplayerSessionListPage& InPage, const FFlockError& InError) { Fired.Add(TEXT("failure")); Listed = InPage; Error = InError; }
+
+	UFUNCTION() void QueuesListed(const TArray<FFlockMatchmakingQueue>& InQueues, const FFlockError& InError) { Fired.Add(TEXT("success")); Queues = InQueues; Error = InError; }
+	UFUNCTION() void QueuesNotListed(const TArray<FFlockMatchmakingQueue>& InQueues, const FFlockError& InError) { Fired.Add(TEXT("failure")); Queues = InQueues; Error = InError; }
 
 	UFUNCTION() void AddressFound(const FFlockDirectAddress& InAddress, const FFlockError& InError) { Fired.Add(TEXT("success")); Address = InAddress; Error = InError; }
 	UFUNCTION() void AddressFailed(const FFlockDirectAddress& InAddress, const FFlockError& InError) { Fired.Add(TEXT("failure")); Address = InAddress; Error = InError; }

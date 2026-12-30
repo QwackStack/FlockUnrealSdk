@@ -48,7 +48,14 @@ public:
 	TArray<FFlockNotification> ReceivedNotifications;
 
 	UFUNCTION()
-	void HandleInitialized() { ++InitializedCount; }
+	void HandleInitialized()
+	{
+		++InitializedCount;
+		if (WhenInitialized)
+		{
+			WhenInitialized();
+		}
+	}
 
 	UFUNCTION()
 	void HandleInitializationFailed(const FString& Error) { ++FailedCount; LastError = Error; }
@@ -57,7 +64,18 @@ public:
 	void HandleShutdown() { ++ShutdownCount; }
 
 	UFUNCTION()
-	void HandleAuthenticated(const FFlockAuthInfo& Info) { ++AuthenticatedCount; LastAuthInfo = Info; }
+	void HandleAuthenticated(const FFlockAuthInfo& Info)
+	{
+		++AuthenticatedCount;
+		LastAuthInfo = Info;
+		if (WhenAuthenticated)
+		{
+			WhenAuthenticated();
+		}
+	}
+
+	/** Runs inside HandleAuthenticated, when set. */
+	TFunction<void()> WhenAuthenticated;
 
 	UFUNCTION()
 	void HandleConsentChanged(bool bGranted) { ++ConsentCount; bLastConsent = bGranted; }
@@ -75,6 +93,7 @@ public:
 
 	/** What a game does when it hears that a session ended. */
 	TFunction<void()> WhenSessionEnded;
+	TFunction<void()> WhenInitialized;
 
 	UFUNCTION()
 	void HandleSessionRegistered(const FString& SessionId, const FString& ServerSessionId)
@@ -106,7 +125,17 @@ public:
 	void HandleUnreadCountChanged(int32 Count) { ++UnreadCountChangedCount; LastUnreadCount = Count; }
 
 	UFUNCTION()
-	void HandleNotificationReceived(const FFlockNotification& Notification) { ReceivedNotifications.Add(Notification); }
+	void HandleNotificationReceived(const FFlockNotification& Notification)
+	{
+		ReceivedNotifications.Add(Notification);
+		if (WhenNotified)
+		{
+			WhenNotified();
+		}
+	}
+
+	/** What the game does on each notification. */
+	TFunction<void()> WhenNotified;
 };
 
 /** Bind target for the auth async-node pin tests (dynamic delegates need UFUNCTION handlers). */

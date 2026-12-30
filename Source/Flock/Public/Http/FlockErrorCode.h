@@ -213,6 +213,29 @@ enum class EFlockErrorCode : uint8
 	// flock.* — made by this SDK, never sent by the server
 	/** flock.player_already_signed_in: a local player signed in as a player already signed in on this machine. */
 	FlockPlayerAlreadySignedIn,
+
+	// The studio's Flock plan, sent in capitals (API_CALLS_LIMIT_EXCEEDED). Last, so the numbers above stay what they were.
+	ApiCallsLimitExceeded,
+	AnalyticsEventsLimitExceeded,
+	ExtrasPaused,
+
+	/** game_command.currency_server_only: this game lets only the server change currency. */
+	GameCommandCurrencyServerOnly,
+
+	/** multiplayer.kicked: the host removed this player from the session, and a removed player cannot join it again. */
+	MultiplayerKicked,
+	/** multiplayer.session_closed: the host closed the session to new players. */
+	MultiplayerSessionClosed,
+	/** multiplayer.cannot_kick_host: the host tried to remove themselves. */
+	MultiplayerCannotKickHost,
+	/** multiplayer.max_players_below_seated: a session given fewer seats than it has players seated. */
+	MultiplayerMaxPlayersBelowSeated,
+	/** multiplayer.backfill_not_found: no search for replacement players is open for the session. */
+	MultiplayerBackfillNotFound,
+	/** multiplayer.backfill_unavailable: replacement players asked for a session no queue made, or whose queue is gone. */
+	MultiplayerBackfillUnavailable,
+	/** multiplayer.no_open_seats: replacement players asked for a session that already holds its queue's match. */
+	MultiplayerNoOpenSeats,
 };
 
 /** Parses the backend's coded-error string into EFlockErrorCode. */

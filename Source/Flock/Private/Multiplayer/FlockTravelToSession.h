@@ -262,6 +262,8 @@ private:
 
 	/** Does this device's part as the session says now (host or player), from where the game is, once the engine has settled. */
 	void Begin(const FTravelRef& Travel);
+	/** Begin, once the engine has settled. */
+	void BeginOnceSettled(const FTravelRef& Travel);
 	/** Then runs at once when the engine is not changing level, and once it has finished otherwise (at most SettleWithinSeconds). */
 	void WhenSettled(const FTravelRef& Travel, TFunction<void(const FTravelRef&)> Then);
 	void MoveSettlingOn(const FTravelRef& Travel, const FFlockGameNetState& State);
@@ -289,6 +291,12 @@ private:
 	void OpenRelayForPlayers(const FTravelRef& Travel);
 	/** The relay could not be opened: Always stops hosting (relay_failed); When Needed publishes directly, saying why unless switched off. */
 	void RelayCouldNotOpen(const FTravelRef& Travel, const FFlockRelayFailure& Failure);
+	/**
+	 * Completes the travel as could_not_start, with a warning saying When, once its level no longer listens on the port the travel
+	 * saw. True when it did.
+	 */
+	bool EndUnlessListening(const FTravelRef& Travel, const TCHAR* When);
+
 	/**
 	 * Publishes through OnTheRelay when given, directly otherwise, once the engine still listens on the port the travel saw: a host
 	 * that stopped meanwhile is not published.

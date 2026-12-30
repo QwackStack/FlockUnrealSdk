@@ -4,6 +4,7 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Blueprint/FlockStructLibrary.h"
 #include "Codegen/FlockEnumEmitter.h"
 #include "Codegen/FlockFunctionLibraryEmitter.h"
 #include "Codegen/FlockMacroLibraryEmitter.h"
@@ -19,6 +20,9 @@
 #include "K2Node_CustomEvent.h"
 #include "K2Node_MacroInstance.h"
 #include "K2Node_Tunnel.h"
+#include "K2Node_VariableGet.h"
+#include "K2Node_VariableSet.h"
+#include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/FlockEngineCompat.h"
 #include FLOCK_USER_DEFINED_STRUCT_HEADER
@@ -280,10 +284,108 @@ bool FFlockMacroTemplateTest::RunTest(const FString& Parameters)
 	TestNotNull(TEXT("Save takes the row id"), MacroInput(Save, TEXT("RowId")));
 	TestNotNull(TEXT("Save reports completion"), MacroOutput(Save, TEXT("Completed")));
 	TestNotNull(TEXT("Save reports failure"), MacroOutput(Save, TEXT("Failed")));
+	// What the struct could not read goes back as the row holds it, so the update takes its body from that node and never straight
+	// from the struct.
+	UK2Node_AsyncAction* Update = FindNode<UK2Node_AsyncAction>(Save);
+	UEdGraphPin* Body = Update ? Update->FindPin(TEXT("Data"), EGPD_Input) : nullptr;
+	const UK2Node_CallFunction* From = Body && Body->LinkedTo.Num() == 1 ? Cast<UK2Node_CallFunction>(Body->LinkedTo[0]->GetOwningNode()) : nullptr;
+	TestTrue(TEXT("Save keeps what the struct could not read"), From != nullptr && From->GetFunctionName() == FName(TEXT("StructToSaveData")));
+	const UEdGraphPin* Converted = From ? From->FindPin(TEXT("Struct"), EGPD_Input) : nullptr;
+	TestTrue(TEXT("of the struct handed to it, as its own type"), Converted && Converted->LinkedTo.Num() == 1
+		&& StructIn && Converted->PinType.PinSubCategoryObject == StructIn->PinType.PinSubCategoryObject);
 	// Deliberately absent: the update's response row is authoritative, but handing it back would invite a
 	// graph to use write responses to observe changes made elsewhere.
 	TestNull(TEXT("Save hands back no struct"), MacroOutput(Save, TEXT("Struct")));
 
+	return true;
+}
+
+// ── Flock Struct To Save Data run by the Blueprint VM: its thunk steps the pins itself, so only a run shows it takes them in order ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockStructToSaveDataRunsTest, "Flock.Editor.MacroLibrary.StructToSaveDataRunsInAGraph",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockStructToSaveDataRunsTest::RunTest(const FString& Parameters)
+{
+	UBlueprint* Blueprint = FKismetEditorUtilities::CreateBlueprint(AActor::StaticClass(), FreshOuter(), TEXT("BP_FlockSaveData"), BPTYPE_Normal,
+		UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+	FEdGraphPinType ItemType;
+	ItemType.PinCategory = UEdGraphSchema_K2::PC_Struct;
+	ItemType.PinSubCategoryObject = FFlockShopItem::StaticStruct();
+	FEdGraphPinType BodyType = ItemType;
+	BodyType.PinSubCategoryObject = FFlockCommandData::StaticStruct();
+	FBlueprintEditorUtils::AddMemberVariable(Blueprint, TEXT("Item"), ItemType);
+	FBlueprintEditorUtils::AddMemberVariable(Blueprint, TEXT("Body"), BodyType);
+
+	UEdGraph* Graph = Blueprint->UbergraphPages[0];
+	const UEdGraphSchema* Schema = Graph->GetSchema();
+	FGraphNodeCreator<UK2Node_CustomEvent> EventCreator(*Graph);
+	UK2Node_CustomEvent* Event = EventCreator.CreateNode();
+	Event->CustomFunctionName = TEXT("RunSave");
+	EventCreator.Finalize();
+	FGraphNodeCreator<UK2Node_VariableGet> GetCreator(*Graph);
+	UK2Node_VariableGet* Get = GetCreator.CreateNode();
+	Get->VariableReference.SetSelfMember(TEXT("Item"));
+	GetCreator.Finalize();
+	FGraphNodeCreator<UK2Node_CallFunction> CallCreator(*Graph);
+	UK2Node_CallFunction* Call = CallCreator.CreateNode();
+	Call->SetFromFunction(UFlockStructLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UFlockStructLibrary, StructToSaveData)));
+	CallCreator.Finalize();
+	FGraphNodeCreator<UK2Node_VariableSet> SetCreator(*Graph);
+	UK2Node_VariableSet* Set = SetCreator.CreateNode();
+	Set->VariableReference.SetSelfMember(TEXT("Body"));
+	SetCreator.Finalize();
+	Call->FindPin(TEXT("PlayerDataId"))->DefaultValue = TEXT("row-1");
+	TestTrue(TEXT("wired"), Schema->TryCreateConnection(Event->FindPin(UEdGraphSchema_K2::PN_Then, EGPD_Output), Set->FindPin(UEdGraphSchema_K2::PN_Execute, EGPD_Input))
+		&& Schema->TryCreateConnection(Get->FindPin(TEXT("Item"), EGPD_Output), Call->FindPin(TEXT("Struct"), EGPD_Input))
+		&& Schema->TryCreateConnection(Call->GetReturnValuePin(), Set->FindPin(TEXT("Body"), EGPD_Input)));
+
+	// Reading a row in the same graph: the pin keeps its struct from one run to the next, as it does in a loop.
+	FEdGraphPinType RowType = ItemType;
+	RowType.PinSubCategoryObject = FFlockStructuredData::StaticStruct();
+	FBlueprintEditorUtils::AddMemberVariable(Blueprint, TEXT("Row"), RowType);
+	FGraphNodeCreator<UK2Node_CustomEvent> ReadCreator(*Graph);
+	UK2Node_CustomEvent* ReadEvent = ReadCreator.CreateNode();
+	ReadEvent->CustomFunctionName = TEXT("RunRead");
+	ReadCreator.Finalize();
+	FGraphNodeCreator<UK2Node_VariableGet> RowCreator(*Graph);
+	UK2Node_VariableGet* GetRow = RowCreator.CreateNode();
+	GetRow->VariableReference.SetSelfMember(TEXT("Row"));
+	RowCreator.Finalize();
+	FGraphNodeCreator<UK2Node_CallFunction> FillCreator(*Graph);
+	UK2Node_CallFunction* Fill = FillCreator.CreateNode();
+	Fill->SetFromFunction(UFlockStructLibrary::StaticClass()->FindFunctionByName(GET_FUNCTION_NAME_CHECKED(UFlockStructLibrary, DataToStruct)));
+	FillCreator.Finalize();
+	FGraphNodeCreator<UK2Node_VariableSet> ItemCreator(*Graph);
+	UK2Node_VariableSet* SetItem = ItemCreator.CreateNode();
+	SetItem->VariableReference.SetSelfMember(TEXT("Item"));
+	ItemCreator.Finalize();
+	TestTrue(TEXT("the read is wired"), Schema->TryCreateConnection(ReadEvent->FindPin(UEdGraphSchema_K2::PN_Then, EGPD_Output), Fill->GetExecPin())
+		&& Schema->TryCreateConnection(Fill->GetThenPin(), SetItem->FindPin(UEdGraphSchema_K2::PN_Execute, EGPD_Input))
+		&& Schema->TryCreateConnection(GetRow->FindPin(TEXT("Row"), EGPD_Output), Fill->FindPin(TEXT("Data"), EGPD_Input))
+		&& Schema->TryCreateConnection(Fill->FindPin(TEXT("OutStruct"), EGPD_Output), SetItem->FindPin(TEXT("Item"), EGPD_Input)));
+	FKismetEditorUtilities::CompileBlueprint(Blueprint);
+	if (!TestTrue(TEXT("compiles"), Blueprint->Status != BS_Error && Blueprint->GeneratedClass != nullptr))
+	{
+		return false;
+	}
+	// On the class default object, which needs no world. No Flock runs in the editor, so the struct goes as it is.
+	UObject* Instance = Blueprint->GeneratedClass->GetDefaultObject();
+	const FStructProperty* ItemProperty = CastField<FStructProperty>(Blueprint->GeneratedClass->FindPropertyByName(TEXT("Item")));
+	const FStructProperty* BodyProperty = CastField<FStructProperty>(Blueprint->GeneratedClass->FindPropertyByName(TEXT("Body")));
+	ItemProperty->ContainerPtrToValuePtr<FFlockShopItem>(Instance)->Price = 42;
+	Instance->ProcessEvent(Instance->FindFunctionChecked(TEXT("RunSave")), nullptr);
+	const FString Sent = BodyProperty->ContainerPtrToValuePtr<FFlockCommandData>(Instance)->ToJsonString();
+	TestTrue(FString::Printf(TEXT("the struct's members are the body: %s"), *Sent), Sent.Contains(TEXT("\"Price\":42")));
+
+	FFlockStructuredData* Row = CastField<FStructProperty>(Blueprint->GeneratedClass->FindPropertyByName(TEXT("Row")))->ContainerPtrToValuePtr<FFlockStructuredData>(Instance);
+	const FFlockShopItem* Item = ItemProperty->ContainerPtrToValuePtr<FFlockShopItem>(Instance);
+	*Row = FFlockStructuredData::FromWireData(MakeShared<FJsonValueObject>(FFlockCommandData().Set(TEXT("Price"), 7).Set(TEXT("Name"), TEXT("Sword")).ToJsonObject()));
+	Instance->ProcessEvent(Instance->FindFunctionChecked(TEXT("RunRead")), nullptr);
+	TestEqual(TEXT("control: the first row is read"), static_cast<int32>(Item->Price), 7);
+	*Row = FFlockStructuredData::FromWireData(MakeShared<FJsonValueObject>(FFlockCommandData().Set(TEXT("Name"), TEXT("Shield")).ToJsonObject()));
+	Instance->ProcessEvent(Instance->FindFunctionChecked(TEXT("RunRead")), nullptr);
+	TestEqual(TEXT("the second is too"), Item->Name, FString(TEXT("Shield")));
+	TestEqual(TEXT("and its missing price is not the first row's"), static_cast<int32>(Item->Price), 0);
 	return true;
 }
 

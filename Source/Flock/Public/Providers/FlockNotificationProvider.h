@@ -10,6 +10,8 @@
 #include "Models/FlockCommandModels.h"
 #include "Models/FlockNotificationModels.h"
 
+class FFlockCallsInOrder;
+
 /**
  * The signed-in player's notification inbox: list, unread count, summary, and the two mark-read writes.
  *
@@ -79,6 +81,16 @@ public:
 
 	/** Marks the whole inbox read. Updated is how many rows actually flipped; zero is a success. */
 	void MarkAllRead(TFunction<void(TFlockResult<FFlockMarkAllReadResult>)> OnComplete);
+
+	/** Whether push and email reach the player. Both are on until the player turns one off. */
+	void GetPreferences(TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnComplete);
+
+	/**
+	 * Turns push or email on or off for the player, on every device; one left unset stays as it is. Answers with both as they now are.
+	 * Changes are sent one at a time, so the last one made is the one kept.
+	 */
+	void UpdatePreferences(TOptional<bool> PushEnabled, TOptional<bool> EmailEnabled,
+		TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnComplete);
 
 	// Template catalog
 	//
@@ -388,7 +400,7 @@ private:
 	FFlockNotificationWatermark LoadWatermark() const;
 
 	/** Persists the watermark under the player-scoped key. No-op without a snapshot store. */
-	void SaveWatermark(const FFlockNotificationWatermark& Mark) const;
+	void SaveWatermark(const FFlockNotificationWatermark& Mark, const FString& Scope) const;
 
 	/**
 	 * Raises OnNotificationReceived once per notification newer than the watermark, oldest first, then
@@ -400,10 +412,16 @@ private:
 	/** Raises OnUnreadCountChanged. Only ever called with a count the server just reported. */
 	void RaiseUnreadCount(int32 Count, int32 ForSignIn) const;
 
+	virtual void ForgetWhatIsInMemory() override { TemplatesByName.Reset(); }
+
 	TSharedRef<FFlockAuthSession> Session;
 
 	/** Weak: the hub is a UObject owned by the subsystem and may be collected before this provider is. */
 	TWeakObjectPtr<UFlockEvents> Events;
+
+	/** The changes to the preferences of the sign-in they were made under; another gets its own, so it never waits for the last one's. */
+	TSharedPtr<FFlockCallsInOrder> PreferenceChanges;
+	int32 PreferenceChangesSignIn = 0;
 
 	FString VersionedApiUrl;
 

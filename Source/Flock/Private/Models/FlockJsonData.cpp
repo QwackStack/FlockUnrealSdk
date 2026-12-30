@@ -90,6 +90,18 @@ TSharedPtr<FJsonValue> FFlockJsonData::ResolvePath(const FString& Path) const
 		}
 		if (!Value.IsValid())
 		{
+			// And a snake_case key when the caller typed it in Pascal case.
+			for (const FString& Key : FFlockJsonUtils::GetFieldNames(Current.ToSharedRef()))
+			{
+				if (FFlockJsonUtils::SnakeToPascal(Key).Equals(Segment, ESearchCase::CaseSensitive))
+				{
+					Value = Current->TryGetField(Key);
+					break;
+				}
+			}
+		}
+		if (!Value.IsValid())
+		{
 			return nullptr;
 		}
 		if (Index + 1 < Segments.Num())

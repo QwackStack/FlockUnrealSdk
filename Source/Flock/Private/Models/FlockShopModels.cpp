@@ -323,7 +323,7 @@ FFlockWallet FFlockWallet::From(const FFlockPlayerData& Wallet)
 		ReadObject(Data->AsObject(), TEXT("real_currencies"), Result.RealCurrencies);
 		return Result;
 	}
-	// No server node: the row holds fields the game wrote while offline, laid over it. Read the flattened form, whose codes
+	// No server node was kept with this row. Read the flattened form, whose codes
 	// keep their case unless written in lower case or with underscores.
 	const TSharedPtr<FJsonObject> Flat = ParseObject(Wallet.Data.ToJsonString());
 	ReadObject(Flat, TEXT("GameCurrencies"), Result.GameCurrencies);

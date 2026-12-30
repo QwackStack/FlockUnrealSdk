@@ -58,6 +58,8 @@ namespace
 			TEXT(R"BODY({"detail":{"code":"payment_provider.receipt_product_mismatch","message":"This item has no apple_app_store product id configured"}})BODY") },
 		{ 422, EFlockErrorType::Validation, EFlockErrorCode::PaymentProviderReceiptProductMismatch,
 			TEXT(R"BODY({"detail":{"code":"payment_provider.receipt_product_mismatch","message":"This item has no google_play product id configured"}})BODY") },
+		{ 403, EFlockErrorType::Auth, EFlockErrorCode::GameCommandCurrencyServerOnly,
+			TEXT(R"BODY({"detail":{"code":"game_command.currency_server_only","message":"This game's currency can only be changed by the server"}})BODY") },
 		{ 422, EFlockErrorType::Validation, EFlockErrorCode::ShopNotARealCurrencyItem,
 			TEXT(R"BODY({"detail":{"code":"shop.not_a_real_currency_item","message":"'Gold' is a game currency; buy this through the transaction endpoint instead"}})BODY") },
 		{ 422, EFlockErrorType::Validation, EFlockErrorCode::ShopRealCurrencySettlementUnavailable,
@@ -169,6 +171,30 @@ namespace
 		{ EFlockErrorCode::ShopRealCurrencyNeedsCheckout, TEXT("RedeemStoreReceipt"), false },
 		{ EFlockErrorCode::ShopItemNotFound, TEXT("RedeemStoreReceipt"), false },
 		{ EFlockErrorCode::ShopItemShopNotFound, TEXT("switched off (Inactive)"), false },
+		// Google Play connected without a key file: Flock acts as the studio's own service account.
+		{ EFlockErrorCode::PaymentProviderStoreCredentialsRejected, TEXT("Flock cannot act as"), false },
+		{ EFlockErrorCode::PaymentProviderStoreCredentialsRejected, TEXT("connect Google Play again"), false },
+		{ EFlockErrorCode::PaymentProviderStoreCredentialsRejected, TEXT("Google Play Android Developer API"), false },
+		{ EFlockErrorCode::PaymentProviderStoreUnavailable, TEXT("its own Google token"), false },
+		{ EFlockErrorCode::PaymentProviderReceiptBelongsToAnotherPlayer, TEXT("obfuscated account id"), false },
+		{ EFlockErrorCode::PaymentProviderReceiptInvalid, TEXT("package name"), false },
+		{ EFlockErrorCode::PaymentProviderReceiptInvalid, TEXT("bundle id"), false },
+		{ EFlockErrorCode::ShopNotARealCurrencyItem, TEXT("leaves the currency out"), false },
+		{ EFlockErrorCode::ShopItemNotFound, TEXT("the player has already paid the store"), false },
+		// "The same receipt redeems once this is fixed" holds for three days on Google Play.
+		{ EFlockErrorCode::PaymentProviderStoreCredentialsRejected, TEXT("unfinished for three days"), false },
+		{ EFlockErrorCode::PaymentProviderStoreUnavailable, TEXT("unfinished for three days"), false },
+		{ EFlockErrorCode::PaymentProviderCredentialsUnreadable, TEXT("unfinished for three days"), false },
+		// Registering again makes a new player; the wallet of another version moves at a sign-in.
+		{ EFlockErrorCode::ShopWalletNotFound, TEXT("signing in again"), false },
+		{ EFlockErrorCode::ShopWalletNotFound, TEXT("never given one"), false },
+		// The server alone changes this game's currency.
+		{ EFlockErrorCode::GameCommandCurrencyServerOnly, TEXT("AddGameFunds"), false },
+		{ EFlockErrorCode::GameCommandCurrencyServerOnly, TEXT("server-only currency setting"), false },
+		// Where a developer whose player dropped out goes next: only the host can read a matched session's join code.
+		{ EFlockErrorCode::MultiplayerSessionNotFound, TEXT("only its host can read"), false },
+		{ EFlockErrorCode::MultiplayerSessionNotFound, TEXT("FindMatch"), false },
+		{ EFlockErrorCode::MatchmakingTicketNotFound, TEXT("has not searched"), false },
 	};
 
 	/** Every code the payment work added: a hint for each of them may name only calls this SDK has. */
@@ -181,7 +207,7 @@ namespace
 		EFlockErrorCode::ShopIdempotencyKeyReused, EFlockErrorCode::ShopInvalidPurchaseStatus, EFlockErrorCode::ShopItemNotForSale,
 		EFlockErrorCode::ShopNotARealCurrencyItem, EFlockErrorCode::ShopPlayerMismatch, EFlockErrorCode::ShopPlayerRequired,
 		EFlockErrorCode::ShopPurchaseNotFound, EFlockErrorCode::ShopRealCurrencySettlementUnavailable,
-		EFlockErrorCode::ShopWebhookProviderUnknown,
+		EFlockErrorCode::ShopWebhookProviderUnknown, EFlockErrorCode::GameCommandCurrencyServerOnly,
 	};
 
 	/** Words of calls that do not exist in this SDK yet: a hint naming one sends the developer looking for nothing. */
@@ -214,7 +240,7 @@ bool FFlockPaymentRefusalsParseTest::RunTest(const FString& Parameters)
 	const TSharedRef<FFlockFakeTransport> Fake = MakeShared<FFlockFakeTransport>();
 	const TSharedRef<FFlockHttpClient> Client = MakeShared<FFlockHttpClient>(Fake, MakeShared<FFlockNullLogger>());
 
-	TestEqual(TEXT("one row for each refusal kept"), static_cast<int32>(UE_ARRAY_COUNT(PaymentRefusals)), 38);
+	TestEqual(TEXT("one row for each refusal kept"), static_cast<int32>(UE_ARRAY_COUNT(PaymentRefusals)), 39);
 
 	TSet<EFlockErrorCode> Seen;
 	for (const FPaymentRefusal& Refusal : PaymentRefusals)

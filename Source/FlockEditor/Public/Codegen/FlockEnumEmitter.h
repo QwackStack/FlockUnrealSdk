@@ -66,7 +66,8 @@ public:
 	static FEmitResult BuildAll(const FFlockSchemaSnapshot& Snapshot, UObject* Outer);
 
 	/** Builds and saves the enum assets under a package path. */
-	static FEmitResult Emit(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath, FString& OutError);
+	static FEmitResult Emit(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath, FString& OutError,
+		bool bReplaceUnmarked = false);
 
 	// ── The member sets, exposed so their derivation is testable without building assets ──
 
@@ -74,7 +75,8 @@ public:
 	static TArray<TPair<FString, FString>> CollectShopItems(const FFlockSchemaSnapshot& Snapshot);
 
 	/**
-	 * Every distinct game currency an item is priced in, the funds Add Funds grants; a real-money item's currency is left out.
+	 * Every game currency Add Funds grants: the ones items are priced in and the ones the "currency"-tagged template holds under
+	 * `game_currencies`. A real-money item's currency is left out.
 	 * The currency name is both display and wire value.
 	 */
 	static TArray<TPair<FString, FString>> CollectCurrencies(const FFlockSchemaSnapshot& Snapshot);

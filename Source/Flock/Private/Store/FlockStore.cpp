@@ -975,7 +975,12 @@ void UFlockStore::Send(const FFlockStoreOrder& Order, const FFlockShopItem& Item
 		// Finished only once Flock delivered; a finish the store cannot make leaves it to be handed back and answered as a repeat.
 		Self->Connection->Finish(Order);
 		const TFunction<void(TFlockResult<FFlockPurchaseResult>)> Answer = Self->TakeBuying(Order.ProductId, Number);
-		Self->ReportCompleted(Item, Delivery.Value);
+		// A purchase Flock has refunded, which the store still confirms (a refund it later reversed): the answer is the first
+		// delivery's, taken back since, so it is finished and raises no event.
+		if (!Self->WasRefunded(Item, Delivery.Value))
+		{
+			Self->ReportCompleted(Item, Delivery.Value);
+		}
 		if (Answer)
 		{
 			Answer(Delivery);
@@ -1083,6 +1088,20 @@ void UFlockStore::RaiseNotDelivered(const FFlockShopItem* Item, const FString& P
 			Events->InvokeStorePurchaseNotDelivered(Purchase);
 		}
 	}
+}
+
+bool UFlockStore::WasRefunded(const FFlockShopItem& Item, const FFlockPurchaseResult& Result) const
+{
+	if (!Result.Status.Equals(FlockPurchaseStatuses::Refunded, ESearchCase::CaseSensitive))
+	{
+		return false;
+	}
+	if (UFlockSubsystem* Sdk = Flock.Get())
+	{
+		Sdk->GetLogger().LogWarning(FString::Printf(TEXT("The store handed back a purchase of shop item '%s' (purchase '%s') that was refunded in Flock, so the player no longer has it and it is not reported as completed. Read the inventory and wallet again to show what the player holds. If the store has reversed the refund since, give the player the item yourself."),
+			*Item.Name, *Result.PurchaseId));
+	}
+	return true;
 }
 
 void UFlockStore::ReportCompleted(const FFlockShopItem& Item, const FFlockPurchaseResult& Result)
@@ -1288,7 +1307,10 @@ void UFlockStore::RestoreOne(const TSharedRef<FRestoring>& Restoring, int32 Inde
 		}
 		if (Delivery.IsSuccess())
 		{
-			Restoring->Found.Restored.Add(Item);
+			if (!Self->WasRefunded(Item, Delivery.Value))
+			{
+				Restoring->Found.Restored.Add(Item);
+			}
 		}
 		else if (Delivery.Error.Type == EFlockErrorType::Cancelled)
 		{

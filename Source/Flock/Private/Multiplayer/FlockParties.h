@@ -7,7 +7,10 @@
 #include "FlockLogger.h"
 #include "Http/FlockRequestsInTurn.h"
 #include "Models/FlockMultiplayerModels.h"
+#include "Multiplayer/FlockCallsInOrder.h"
+#include "Multiplayer/FlockGivenUpCalls.h"
 #include "Multiplayer/FlockMatchmaking.h"
+#include "Multiplayer/FlockMultiplayerSessions.h"
 #include "Multiplayer/FlockParty.h"
 #include "Multiplayer/FlockPartyRequests.h"
 #include "Multiplayer/FlockRepeatingCalls.h"
@@ -22,11 +25,17 @@ struct FFlockPartyRead
 	FFlockPartyReading Party;
 };
 
-/** What one party refresh read: the party, then the player's own search ticket, which is how a member's game learns of the leader's search. */
+/** What one party refresh read: the party, then the player's own search ticket, which is how a member's game learns of the leader's search, then the player's own session. */
 struct FFlockPartyRefresh
 {
 	FFlockPartyRead Party;
 	FFlockMatchmakingTicketRead Ticket;
+	/** The session the player is seated in, which is how a member's game learns of one the leader hosted; bFound false when it was not read. */
+	FFlockNumberedSessionReading Session;
+	/** Asked for by a live update, which may be about any of the three. */
+	bool bAskedFor = false;
+	bool bSessionReadFailed = false;
+	double SessionRetryAfterSeconds = 0.0;
 };
 
 /**
@@ -42,7 +51,8 @@ public:
 	static constexpr int32 MostReadsWhileThePartyChanges = 5;
 
 	FFlockParties(const TSharedRef<FFlockPartyRequests>& InRequests, const TSharedRef<FFlockRepeatingCalls>& InRepeatingCalls,
-		const TSharedRef<FFlockMatchmaking>& InMatchmaking, const TSharedRef<FFlockAuthSession>& InSession,
+		const TSharedRef<FFlockMatchmaking>& InMatchmaking, const TSharedRef<FFlockMultiplayerSessions>& InSessions,
+		const TSharedRef<FFlockAuthSession>& InSession,
 		const TSharedRef<IFlockLogger>& InLogger, double InRefreshIntervalSeconds);
 
 	FFlockRequestHandle Create(TOptional<int32> MaxSize, const FFlockCommandData& Settings, FFlockOnParty OnComplete);
@@ -62,6 +72,9 @@ public:
 		FFlockOnMatchmakingResult OnComplete);
 	bool IsSearching(const UFlockParty* Party) const;
 
+	/** A session for the whole party, hosted by its leader's game. */
+	FFlockRequestHandle HostSession(UFlockParty* Party, const FFlockMultiplayerSessionSettings& Settings, FFlockOnMultiplayerSession OnComplete);
+
 	/** Ends the party of a sign-in that has ended; run once a frame. */
 	void EndIfSignInEnded();
 
@@ -74,6 +87,13 @@ public:
 	const TSharedPtr<FFlockRepeatingCall>& GetRefreshForTesting() const { return Refresh; }
 
 private:
+	using FJoiningCalls = TFlockGivenUpCalls<FFlockPartyReading>;
+	/** Leaves the party a create or join given up put the player in, unless the game holds it. */
+	/** CouldHaveBrought says, for a call whose answer was lost, whether it could have put the player in the party they are in now. */
+	FJoiningCalls::FUndo LeaveWhatItJoined(int32 SignInNumber, TFunction<bool(const FFlockPartyReading& Mine)> CouldHaveBrought);
+	void LeaveUnlessHeld(const FString& PartyId, int32 SignInNumber, const TFunction<void()>& Done);
+	bool HoldsParty(const FString& PartyId);
+
 	/** A change keeps the party: once the server has it, the party is read again, so its events come from one place. */
 	FFlockRequestHandle Change(UFlockParty* Party, TFunction<FFlockRequestHandle(FFlockPartyRequests::FOnParty)> Send,
 		FFlockOnParty OnComplete);
@@ -98,7 +118,7 @@ private:
 	/** A party the game just got hold of is watched for its searches before it is handed over; the read goes through InTurn. */
 	void Watched(UFlockParty* Party, const TSharedRef<FFlockRequestsInTurn>& InTurn, const FFlockOnParty& OnComplete);
 
-	/** A refresh reads the party, then the player's own search ticket. */
+	/** A refresh reads the party, then the player's own search ticket, then the player's own session unless this leader's game holds one. */
 	FFlockRequestHandle ReadForRefresh(int32 SignInNumber, TFunction<void(TFlockResult<FFlockPartyRefresh>)> OnRead);
 
 	/** The refresh's ticket is taken before the party's own events, so a handler of either finds both readings in place. */
@@ -133,19 +153,28 @@ private:
 
 	TSharedRef<FFlockPartyRequests> Requests;
 	TSharedRef<FFlockRepeatingCalls> RepeatingCalls;
+	/** The held party's updates, so the last one made is the one the server keeps; another party's wait for none of them. */
+	TSharedRef<FFlockCallsInOrder> Updates = MakeShared<FFlockCallsInOrder>();
 	TSharedRef<FFlockMatchmaking> Matchmaking;
+	TSharedRef<FFlockMultiplayerSessions> Sessions;
 	TSharedRef<FFlockAuthSession> Session;
 	TSharedRef<IFlockLogger> Logger;
 	double RefreshIntervalSeconds = 0.0;
 	/** Kept alive by this while it is the player's. */
 	TStrongObjectPtr<UFlockParty> Held;
 	TSharedPtr<FFlockRepeatingCall> Refresh;
+	/** The refresh on its way repeats one that could not read what changed. */
+	bool bRefreshingOnceMore = false;
 	int32 ReadsSent = 0;
 	/** Reads numbered at or below this change nothing when they land. */
 	int32 ReadsSettledThrough = 0;
 	/** A leave or disband on its way, and the party it is for: a reading that finds the player out of that party is its doing, not a removal. */
 	EFlockPartyEndReason EndingByThisGame = EFlockPartyEndReason::None;
 	FString EndingPartyId;
+	/** The party being left, once a join has put the player in it again. */
+	FString JoinedAgainId;
+	/** Creates and joins on their way: one sent after another was given up waits until that one's party is left, or it would be refused as already in a party. */
+	TSharedRef<FJoiningCalls> JoiningCalls = MakeShared<FJoiningCalls>(ShutDownError());
 	/** Flock shut down: an answer still on its way holds nothing. */
 	bool bStopped = false;
 };

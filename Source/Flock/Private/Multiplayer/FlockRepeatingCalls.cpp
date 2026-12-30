@@ -3,6 +3,19 @@
 #include "Multiplayer/FlockRepeatingCalls.h"
 #include "HAL/PlatformTime.h"
 
+void FFlockRepeatingCall::SetIntervalSeconds(double Seconds)
+{
+	if (!(Seconds > 0.0) || Seconds == IntervalSeconds)
+	{
+		return;
+	}
+	IntervalSeconds = Seconds;
+	if (!bWaitingForAnswer)
+	{
+		DueAt = FMath::Min(DueAt, Shared->Now() + FFlockRepeatingCalls::JitteredWait(Seconds, Shared->NextRoll()));
+	}
+}
+
 FFlockRepeatingCalls::FFlockRepeatingCalls(TFunction<int32()> InCurrentSignInNumber, const TSharedRef<IFlockLogger>& InLogger,
 	TFunction<double()> InNextRoll, TFunction<double()> InNow)
 	: Shared(MakeShared<FFlockRepeatingCallsShared>())
@@ -21,15 +34,35 @@ bool FFlockRepeatingCalls::CanStart(const FString& Name, double IntervalSeconds,
 			*Name, IntervalSeconds));
 		return false;
 	}
-	for (const TSharedRef<FFlockRepeatingCall>& Running : Calls)
+	if (IsRunning(Name))
 	{
-		if (Running->GetName().Equals(Name, ESearchCase::CaseSensitive) && Running->IsRunning())
-		{
-			Shared->Logger->LogError(FString::Printf(TEXT("The repeating call '%s' is already running"), *Name));
-			return false;
-		}
+		Shared->Logger->LogError(FString::Printf(TEXT("The repeating call '%s' is already running"), *Name));
+		return false;
 	}
 	return true;
+}
+
+bool FFlockRepeatingCalls::IsRunning(const FString& Name) const
+{
+	return Calls.ContainsByPredicate([&Name](const TSharedRef<FFlockRepeatingCall>& Call)
+	{
+		return Call->GetName().Equals(Name, ESearchCase::CaseSensitive) && Call->IsRunning();
+	});
+}
+
+void FFlockRepeatingCalls::ForgetTimesPast()
+{
+	const double Now = Shared->Now();
+	for (TMap<FString, double>* Times : { &Shared->NotBefore, &Shared->PausedUntil })
+	{
+		for (auto It = Times->CreateIterator(); It; ++It)
+		{
+			if (It->Value <= Now)
+			{
+				It.RemoveCurrent();
+			}
+		}
+	}
 }
 
 void FFlockRepeatingCalls::SendThoseDue()
@@ -59,6 +92,38 @@ void FFlockRepeatingCalls::SendThoseDue()
 		Call->SendOnce();
 	}
 	Due.Reset();
+}
+
+bool FFlockRepeatingCalls::AnyHearsUpdates() const
+{
+	return Calls.ContainsByPredicate([](const TSharedRef<FFlockRepeatingCall>& Call) { return Call->Hears && Call->IsRunning(); });
+}
+
+void FFlockRepeatingCalls::SendThoseThatHear(const FFlockLiveUpdate* Update)
+{
+	for (const TSharedRef<FFlockRepeatingCall>& Call : Calls)
+	{
+		if (Call->Hears && Call->IsRunning() && Call->Hears(Update))
+		{
+			SendSoon(Call);
+		}
+	}
+}
+
+void FFlockRepeatingCalls::SendSoon(const TSharedPtr<FFlockRepeatingCall>& Call, double NotBefore)
+{
+	if (!Call.IsValid() || !Call->IsRunning())
+	{
+		return;
+	}
+	Call->bOwesARead = true;
+	Call->HoldUntil(NotBefore);
+	if (Call->bWaitingForAnswer)
+	{
+		Call->bAskedAgain = true;
+		return;
+	}
+	BringForward(*Call);
 }
 
 void FFlockRepeatingCalls::StopAll()

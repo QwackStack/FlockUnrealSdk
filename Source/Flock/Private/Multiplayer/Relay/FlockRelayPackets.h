@@ -27,6 +27,7 @@ public:
 	/** The most bytes one packet may carry. */
 	static constexpr int32 MostBytesInAPacket = 1400;
 	static constexpr int32 PacketsHeld = 256;
+	/** At one time; one let go counts until the relay has let it lapse. */
 	static constexpr int32 MostChannels = 64;
 
 	explicit FFlockRelayPackets(FFlockRelaySocket& InSocket);
@@ -44,6 +45,12 @@ public:
 
 	/** Notes an IP the relay opened to; false when it already was. The relay's thread alone. */
 	bool AddOpening(uint32 Ip);
+
+	/** Lets nothing more out to Ip, whose opening is then not renewed. Any thread. */
+	void RemoveOpening(uint32 Ip);
+
+	/** The IPs the relay opened to, the oldest first. Any thread. */
+	TArray<uint32> GetOpenings() const;
 
 	/** Sends one packet to To, on its channel once one is bound; false when it is empty, over the most, to an IP never opened, or the socket refused it. */
 	bool Send(const FFlockRelayPeer& To, const uint8* Data, int32 Count);
@@ -64,8 +71,11 @@ public:
 	/** Keeps a packet a peer sent through the relay, a channel frame or a data indication; false when it is neither, so it is the relay's own message. The relay's thread alone. */
 	bool TryTake(const uint8* Packet, int32 Length);
 
-	/** Gives the next peer a channel was wanted for its number, once each; false when there is none new. The relay's thread alone. */
+	/** Gives the next peer a channel was wanted for its number, once each; false when there is none new, or the most are given. The relay's thread alone. */
 	bool TryGiveNextChannel(FFlockRelayPeer& OutPeer, uint16& OutChannel);
+
+	/** Frees the place of a channel let go that has lapsed at the relay; false when it is wanted again. The relay's thread alone. */
+	bool ForgetChannel(const FFlockRelayPeer& Peer, uint16 Number);
 
 	/** Packets to Peer go on Number from now. The relay's thread alone. */
 	void ChannelBound(const FFlockRelayPeer& Peer, uint16 Number);
@@ -78,7 +88,7 @@ public:
 
 	/**
 	 * Binds a channel to Peer on the relay's thread's next turn, once each; past the most channels a relay connection keeps,
-	 * packets go as send indications. Only a peer known to be a player is given one, so a stranger on the relay cannot take
+	 * packets go as send indications until one let go has lapsed. Only a peer known to be a player is given one, so a stranger on the relay cannot take
 	 * them all. Any thread.
 	 */
 	void WantChannel(const FFlockRelayPeer& Peer);
@@ -89,7 +99,20 @@ public:
 	/** Whether Peer's channel is renewed: wanted and not let go since. Any thread. */
 	bool KeepsChannelTo(const FFlockRelayPeer& Peer) const;
 
+	/** As KeepsChannelTo, for any peer at Ip. */
+	bool KeepsAChannelToIp(uint32 Ip) const;
+
 private:
+	/** A peer a channel is wanted for, or whose let go channel has not lapsed yet. */
+	struct FWantedChannel
+	{
+		FFlockRelayPeer Peer;
+		bool bLetGo = false;
+		bool bGiven = false;
+	};
+
+	FWantedChannel* FindWantedLocked(const FFlockRelayPeer& Peer);
+
 	struct FChannel
 	{
 		FFlockRelayPeer Peer;
@@ -109,14 +132,13 @@ private:
 	uint8 IndicationTransaction[FFlockRelayWire::TransactionLength];
 	uint32 IndicationsSent = 0;
 
-	/** Every peer a channel was ever wanted for, and those no longer wanted (a player that left), from any thread. */
+	/** In the order they were wanted, from any thread. */
 	mutable FCriticalSection WantedLock;
-	TArray<FFlockRelayPeer> ChannelsWanted;
-	TArray<FFlockRelayPeer> ChannelsLetGo;
+	TArray<FWantedChannel> ChannelsWanted;
 
-	/** The relay's thread's own: the peer each channel number went to, and how many went. */
-	FFlockRelayPeer PeerOfChannel[MostChannels];
-	int32 ChannelsAsked = 0;
+	/** The relay's thread's own: the peer each channel number went to, and the number the next one gets. */
+	TMap<uint16, FFlockRelayPeer> PeerOfChannel;
+	uint16 NextChannel = FFlockRelayWire::FirstChannel;
 
 	/** Who packets that arrive are handed to on the relay's thread, at most one; none keeps them in the store below. */
 	mutable FCriticalSection ReceiverLock;

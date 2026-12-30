@@ -132,6 +132,8 @@ Things worth knowing about it:
   realtime channel; a push wakes the OS, not your `UObject`.
 - **The first read for a player is silent.** A player who already has mail would otherwise get their whole
   history as a burst of events the first time your game asks.
+- **It stops when your handler ends the sign-in** (a sign-out, another sign-in, a shut-down). The rest comes at that player's first
+  read after they are back.
 - **It survives a sign-out.** The watermark behind it is per-player state rather than cache, so signing out
   and back in does not re-announce everything, and a shared device never applies one account's cutoff to
   another's inbox.
@@ -209,7 +211,7 @@ It needs a network, and it needs a signed-in player.
 `CancelAllScheduled` cancels **what the server lists**, so it also clears reminders this install never
 created. It drops entries the server no longer recognises — delivered, already cancelled, or unknown —
 instead of failing the whole batch, since they are not pending either way. A transient failure, a
-refused API key or another game's Game Version ID in the build stops the run and reports the error, leaving the remaining entries tracked so a later call can retry them.
+refused API key or Game Version ID in the build stops the run and reports the error, leaving the remaining entries tracked so a later call can retry them.
 
 ### The offline fallback
 
@@ -233,13 +235,35 @@ Prefer `GetScheduled`. What this one costs:
   can cancel the first player's reminders — and signing back in does not lose them.
 
 `CancelAllScheduled` falls back to this list, and only when the server read fails; when it fails because the
-API key is refused or the Game Version ID belongs to another game, the call fails with that instead, as every cancel would. The two are never
+API key or the Game Version ID is refused, the call fails with that instead, as every cancel would. The two are never
 merged: an id the server does not report is one it no longer considers pending.
 
 In Blueprint: **Flock Cancel All Scheduled Notifications** and **Flock Get Pending Schedules**. Reach for
 the cancel-all node rather than looping *Flock Cancel Scheduled Notification* over a listing — a ForEach
 fires every cancel in the same frame, and each one rewrites the stored pending list as it completes, so
 they race and the last writer restores entries the others removed. The node walks them sequentially.
+
+## What the player wants to get
+
+A player can turn push and email off, each on its own; the in-game inbox always gets every notification. Both are on until then,
+and the choice holds on every device. Change these only when the player does. Read them for your settings screen, and send the one
+the player changed:
+
+```cpp
+Notifications->GetPreferences([](TFlockResult<FFlockNotificationPreferences> Result)
+{
+    if (Result.bSuccess)
+    {
+        // Result.Value.PushEnabled and Result.Value.EmailEnabled, for the two switches
+    }
+});
+
+Notifications->UpdatePreferences(/*PushEnabled*/ false, /*EmailEnabled*/ TOptional<bool>(),   // email stays as it was
+    [](TFlockResult<FFlockNotificationPreferences> Result) { /* both, as they now are */ });
+```
+
+In Blueprint: **Flock Get Notification Preferences** and **Flock Update Notification Preferences**, where a ticked **Change Push** or
+**Change Email** says which one to change. Two quick changes are sent one after the other, so the last one is kept.
 
 ## The template catalog
 
@@ -332,6 +356,7 @@ error):
 |---|---|
 | The inbox | `Flock Get Notifications`, `Flock Get Unread Notification Count`, `Flock Get Notification Summary`, `Flock Mark Notification Read`, `Flock Mark All Notifications Read` |
 | Scheduling | `Flock Schedule Notification`, `Flock Cancel Scheduled Notification`, `Flock Get Scheduled Notifications`, `Flock Cancel All Scheduled Notifications`, and `Flock Get Pending Schedules` (answers at once, from this install's own record) |
+| The player's choice | `Flock Get Notification Preferences`, `Flock Update Notification Preferences` |
 | Templates | `Flock Get Notification Templates`, `Flock Get Notification Template By Name` |
 | Push device tokens | `Flock Register Device Token`, `Flock Register Device Token For Platform`, `Flock Unregister Device Token` |
 

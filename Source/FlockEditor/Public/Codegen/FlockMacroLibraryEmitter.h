@@ -72,7 +72,7 @@ public:
 
 	/** Builds, compiles, and saves the macro library under a package path. */
 	static FEmitResult Emit(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath,
-		const FFlockFunctionLibraryEmitter::FEmitResult& Functions, FString& OutError);
+		const FFlockFunctionLibraryEmitter::FEmitResult& Functions, FString& OutError, bool bReplaceUnmarked = false);
 
 	/** "Gameplay" -> "GetGameplay". */
 	static FString MakeGetMacroName(const FString& EntityName);

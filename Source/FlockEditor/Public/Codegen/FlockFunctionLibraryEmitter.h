@@ -88,7 +88,7 @@ public:
 	/** Builds, compiles, and saves the library under a package path. */
 	static FEmitResult Emit(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath,
 		const TMap<FString, UUserDefinedStruct*>& StructsById, const TArray<FFlockEnumLookupSpec>& EnumLookups,
-		FString& OutError);
+		FString& OutError, bool bReplaceUnmarked = false);
 
 	/** "WalletTemplate" -> "ReadWalletTemplate": data handle in, typed struct out. */
 	static FString MakeToStructFunctionName(const FString& EntityName);

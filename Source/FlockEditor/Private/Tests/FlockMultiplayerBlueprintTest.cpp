@@ -39,6 +39,7 @@ namespace
 			UFlockGetMySessionAction::StaticClass(), UFlockFindMatchAction::StaticClass(), UFlockRequestJoinTokenAction::StaticClass(),
 			UFlockVerifyJoinTokenAction::StaticClass(), UFlockFindDirectAddressAction::StaticClass(),
 			UFlockWaitForConnectionAction::StaticClass(), UFlockTravelToSessionAction::StaticClass(),
+			UFlockBrowseSessionsAction::StaticClass(), UFlockGetMatchmakingQueuesAction::StaticClass(),
 		};
 		return Classes;
 	}
@@ -91,7 +92,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockMultiplayerNodesInABlueprintTest, "Flock.
 bool FFlockMultiplayerNodesInABlueprintTest::RunTest(const FString& Parameters)
 {
 	const TArray<UFunction*> Factories = NodeFactories();
-	TestEqual(TEXT("every multiplayer node"), Factories.Num(), 24);
+	TestEqual(TEXT("every multiplayer node"), Factories.Num(), 35);
 
 	UBlueprint* Blueprint = FKismetEditorUtilities::CreateBlueprint(AActor::StaticClass(), TemporaryPackage(TEXT("FlockMultiplayerNodes")),
 		TEXT("BP_FlockMultiplayerNodes"), BPTYPE_Normal, UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());

@@ -118,6 +118,15 @@ public:
 	bool TryGetCachedRow(const FString& PlayerDataId, FFlockPlayerData& OutRow) const;
 
 	/**
+	 * The data this row had when it was last read or written, for a save that sends back what the game's struct could not take. Kept
+	 * past the cache, which forgets rows the game may still hold a struct of; false for a row not read since this player signed in.
+	 */
+	bool TryGetLastReadData(const FString& PlayerDataId, FFlockStructuredData& OutData) const;
+
+	/** Lays a write still waiting to be sent over what TryGetLastReadData answers. */
+	void RememberWhatWasWritten(const FString& PlayerDataId, const TSharedRef<FJsonObject>& Fields);
+
+	/**
 	 * Drops the cached rows of whichever player owns this row, so the next read refetches authoritative
 	 * state. The whole player map goes, not the single row: the per-player cache is all-or-nothing, so a
 	 * map missing one row would read as "that template has no row" rather than triggering a refetch.
@@ -146,6 +155,9 @@ public:
 		};
 	}
 
+protected:
+	virtual void ForgetWhatIsInMemory() override;
+
 private:
 	FString MakeUrl(const FString& Path) const { return FString::Printf(TEXT("%s/%s"), *VersionedApiUrl, *Path); }
 
@@ -170,11 +182,16 @@ private:
 	void FinishPlayerDataRead(const FString& PlayerId, const TSharedRef<FPlayerDataRead>& Read,
 		const TFlockResult<TMap<FString, FFlockPlayerData>>& Result);
 
+	/** Keeps the signed-in player's row for TryGetLastReadData. */
+	void RememberWhatWasRead(const FFlockPlayerData& Row);
+
 	void IndexTemplate(const FFlockPlayerTemplateSchema& Template);
 	TArray<FFlockPlayerTemplateSchema> ResolveTemplates(const TArray<FString>& Ids) const;
 
 	/** Returns the cached per-player row map, or (coalesced) paginates and caches it. */
 	void GetOrFetchPlayerData(const FString& PlayerId, TFunction<void(TFlockResult<TMap<FString, FFlockPlayerData>>)> OnComplete);
+	/** Reads every row of a player from the server (coalesced) and keeps those not kept already. */
+	void FetchPlayerData(const FString& PlayerId, TFunction<void(TFlockResult<TMap<FString, FFlockPlayerData>>)> OnComplete);
 	/** Fetches one page of a player's data and either recurses to the next page or finishes the coalesced fetch. */
 	void FetchPlayerDataPage(const FString& PlayerId, int32 Page, const TSharedRef<TMap<FString, FFlockPlayerData>>& Accumulated,
 		const TSharedRef<FPlayerDataRead>& Read);
@@ -190,6 +207,10 @@ private:
 
 	// Per-player row cache, keyed by player id then template id. All-or-nothing (no single-row refetch path).
 	TMap<FString, TMap<FString, FFlockPlayerData>> PlayerDataByPlayer;
+
+	/** The player's rows read in sign-in LastReadSignIn, by row id. */
+	TMap<FString, FFlockPlayerData> LastReadRows;
+	int32 LastReadSignIn = INDEX_NONE;
 
 	TFlockInFlight<TArray<FFlockPlayerTemplateSchema>> TemplateListInFlight;
 	/** The read of each player's rows on its way, by player id; one per player. */

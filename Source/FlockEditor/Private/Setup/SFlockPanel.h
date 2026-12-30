@@ -38,6 +38,12 @@ public:
 	/** Re-evaluates and rebuilds the findings list. Cheap — no network. */
 	void Refresh();
 
+	/**
+	 * Tells the editor that a setting changed, as the Project Settings page does, so what is looked up from it (the Game
+	 * Version's ID, a playtest) is looked up again.
+	 */
+	static void TellTheEditorOfChange(UFlockConfig& Config, FString UFlockConfig::* Member);
+
 private:
 	// ── Setup mode ──
 

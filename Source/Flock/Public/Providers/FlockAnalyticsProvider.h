@@ -71,6 +71,9 @@ struct FLOCK_API FFlockAnalyticsDependencies
 	 * app_update). Empty remembers nothing, and neither event is recorded.
 	 */
 	FString DefaultEventsRecordPath;
+
+	/** Whether a launch before this one kept a device id, so the game ran on this device before: no first_launch then. */
+	bool bDeviceIdWasKept = false;
 };
 
 /**
@@ -105,6 +108,12 @@ public:
 	virtual ~FFlockAnalyticsProvider() override;
 
 	/**
+	 * Notes what earlier launches left on the device, before the game can add to it: the SDK runs it before it raises
+	 * OnInitialized, whose handler may record events or answer about consent. Initialize runs it when nothing did.
+	 */
+	void NoteWhatEarlierLaunchesLeft();
+
+	/**
 	 * Drains any app_termination left by the previous run, starts the pump and the log sink, and
 	 * begins tombstoning this one. Does not start a session — that needs a player id.
 	 */
@@ -119,7 +128,8 @@ public:
 
 	/**
 	 * Granting starts a session when a player is known and auto-start is on. Revoking ends the
-	 * session and drops the spool — a player who opts out should not leave queued data behind.
+	 * session and drops the spool and what earlier launches left — a player who opts out should not leave queued data behind.
+	 * Every answer is saved, and every no deletes, one that turns nothing off included.
 	 * Raises UFlockEvents::OnConsentChanged when the value actually changes.
 	 */
 	void SetConsent(bool bGranted);
@@ -281,7 +291,7 @@ public:
 	 *
 	 * A failed *send* is reported as a failure, and so is an entry the server refused: that entry is dropped and
 	 * the rest are still delivered, but the pass reports the refusal, because something was lost. Deferral is
-	 * not a failure: with nothing queued, a drain already running, or nobody signed in, this succeeds without
+	 * not a failure: with nothing queued, a drain already running, nobody signed in, or an end whose session's lost start is not asked for again yet, this succeeds without
 	 * sending anything, because none of those is a reason for a fire-and-forget flush to look broken. Success
 	 * therefore means "nothing was lost", not "the queue is now empty" — read GetPendingEventCount() if you need
 	 * the latter.
@@ -290,7 +300,7 @@ public:
 	 */
 	void Flush(TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete = nullptr);
 
-	/** Drops the spool, the consent decision, and any tombstone — the "erase my data" path. */
+	/** Drops the spool, the consent decision, any tombstone, and what earlier launches left — the "erase my data" path. */
 	void EraseLocalData();
 
 	int32 GetPendingEventCount() const;
@@ -328,9 +338,6 @@ private:
 	/** One delivery pass over a spool: the log entries or the gameplay events. */
 	struct FDeliveryPass
 	{
-		/** A 409 is answered once, by resending without session ids; a second one is a refusal. */
-		bool bRetriedWithoutSession = false;
-
 		/** Entries still to send one at a time, after the server refused the content of the batch they were in. */
 		int32 EntriesToSendOneAtATime = 0;
 
@@ -462,6 +469,9 @@ private:
 	 */
 	bool RecordSessionEndEvent(const FFlockSessionSnapshot& Snapshot, const FString& Reason);
 
+	/** Settles, before this launch saves anything of its own, whether first_launch is still to come here or the game ran before. */
+	void SettleWhetherThisGameRanBefore();
+
 	/** The crash marker, from start-up: a crash before sign-in is a crash too. Again while it runs does nothing. */
 	void StartLaunchMarker();
 
@@ -473,6 +483,8 @@ private:
 
 	/** Ends the queue could not save: queued again, or sent straight away, before the next session's record replaces theirs. */
 	void DeliverEndsTheQueueCouldNotSave();
+	/** True for an end of a session the server has not named while a start is on its way for it, or must wait to be sent again. */
+	bool WaitsForItsSessionsStart(const FFlockSessionSnapshot& End) const;
 
 	/** Sends an end that waits in EndsTheQueueCouldNotSave, one send at a time for it; delivered or finally refused, it is forgotten. */
 	void SendEndTheQueueCouldNotSave(const FFlockSessionSnapshot& Snapshot, TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete);
@@ -560,6 +572,14 @@ private:
 		TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete,
 		TFunction<bool(const FFlockError&)> IsExpectedFailure = nullptr);
 
+	/** The body that registers a session; the running one's also says what waits on the device. */
+	FString MakeStartBody(const FFlockSessionSnapshot& Snapshot, bool bSayWhatWaits) const;
+	/** What earlier launches left unsent; unset when nothing waits. */
+	TOptional<FFlockSessionPending> WhatEarlierLaunchesLeft() const;
+	/** A registration was answered, or not: one the server may have made is not sent again until a longer wait is over. */
+	void NoteRegistrationAnswer(const FString& LocalSessionId, const TFlockResult<FFlockSessionStartResponse>& Result);
+	bool RegistrationMustWait(const FString& LocalSessionId) const;
+
 	void FlushSessionEnds(TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnComplete);
 	/** Delivered carries the session ids already sent in this pass, so a duplicate record is dropped. */
 	void SendNextEnd(const TSharedRef<TSet<FString>>& Delivered,
@@ -604,8 +624,29 @@ private:
 	/** Its own flag: a log batch in flight must not stop gameplay events being delivered, nor the reverse. */
 	bool bEventsFlushInFlight = false;
 
-	/** Stretched by failures the server answered, reset by a flush that leaves nothing behind. */
+	/** Stretched by failures the server answered, reset by any flush that delivers. */
 	float FlushWaitSeconds = 0.f;
+
+	/** Batches and session ends the server took, so a flush can tell whether it delivered anything. */
+	int32 DeliveriesTaken = 0;
+
+	/** The wait after a registration whose answer was lost, longer each time, and when it is over. */
+	struct FRegistrationWait
+	{
+		double Seconds = 0.0;
+		double OverAt = 0.0;
+	};
+	/** By local session id: one session's lost start holds up no other's. */
+	TMap<FString, FRegistrationWait> RegistrationWaits;
+
+	/** The game is ending: an end nothing keeps on disk goes now or never. */
+	bool bGameIsEnding = false;
+
+	/** What the queues held as this launch started: left by earlier launches. */
+	TSet<FString> EventsFromEarlierLaunches;
+	TSet<FString> LogEventsFromEarlierLaunches;
+	TSet<FString> SessionEndsFromEarlierLaunches;
+	bool bNotedWhatEarlierLaunchesLeft = false;
 
 	/**
 	 * Server session ids a batch was refused for, and the only record of them: checked when an event is recorded and

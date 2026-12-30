@@ -32,7 +32,7 @@ The helpers, which have no execution pins, are on the same menu:
 | Node | Does |
 |---|---|
 | `Make Current Window` | the board's live window — all-time, this week, or this season |
-| `Make Season Window` | one finished season, from its id |
+| `Make Season Window` | one finished season, from its id: copy it from the board's seasons in the dashboard |
 | `Make Period Window` | a raw period key, such as `2026-W31` |
 | `Is Current Window` | true for the live window |
 | `Format Score` | renders a score the way the board measures it |
@@ -127,6 +127,8 @@ These reads, and `GetStandings`, take an explicit window and country on their lo
 Sdk->GetLeaderboardProvider()->GetStandings(TEXT("HighScoreTest"), FFlockLeaderboardWindow::Season(TEXT("s7")),
     TEXT("SA"), /*Page*/ 1, /*Limit*/ 25, [](TFlockResult<FFlockStandings> Result) {});
 ```
+
+A season's id is on the board's seasons in the dashboard; no SDK call returns it.
 
 `ResolveId` exists for logging and deep links. Nothing in the read API consumes the id it returns — every
 read addresses the board by name, and the name is what goes on the wire.

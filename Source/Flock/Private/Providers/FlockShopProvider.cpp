@@ -30,6 +30,7 @@ FFlockShopProvider::FFlockShopProvider(const TSharedRef<FFlockHttpClient>& InCli
 void FFlockShopProvider::GetAll(int32 Page, int32 Limit, TFunction<void(TFlockResult<FFlockShopPage>)> OnComplete)
 {
 	const FString PageKey = FString::Printf(TEXT("all_p%d_l%d"), Page, Limit);
+	ForgetAnswersReadOffline();
 	if (const FFlockShopPage* Cached = ShopPages.Find(PageKey))
 	{
 		if (OnComplete)
@@ -43,7 +44,6 @@ void FFlockShopProvider::GetAll(int32 Page, int32 Limit, TFunction<void(TFlockRe
 	const FString Url = MakeUrl(FString::Printf(TEXT("%s?page=%d&limit=%d"), FlockEndpoints::Shop, Page, Limit));
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockShopProvider> WeakSelf = AsShared();
-	const int32 DropsWhenSent = CatalogDrops;
 
 	FetchWithSnapshot<FFlockShopPage>(SnapshotCategory, PageKey,
 		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<FFlockShopPage>)> OnAttempt)
@@ -66,22 +66,16 @@ void FFlockShopProvider::GetAll(int32 Page, int32 Limit, TFunction<void(TFlockRe
 				});
 		},
 		TEXT("Fetch shops"),
-		[WeakSelf, PageKey, DropsWhenSent, OnComplete](TFlockResult<FFlockShopPage> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf, PageKey](const FFlockShopPage& Read)
 		{
 			if (const TSharedPtr<FFlockShopProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess && Self->KeepsWhatItRead(DropsWhenSent, PageKey))
+				Self->ShopPages.Add(PageKey, Read);
+				for (const FFlockShop& Shop : Read.Items)
 				{
-					Self->ShopPages.Add(PageKey, Result.Value);
-					for (const FFlockShop& Shop : Result.Value.Items)
-					{
-						Self->IndexShop(Shop);
-					}
+					Self->IndexShop(Shop);
 				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
 			}
 		});
 }
@@ -92,6 +86,7 @@ void FFlockShopProvider::GetById(const FString& ShopId, TFunction<void(TFlockRes
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FFlockShop* Cached = ShopsById.Find(ShopId))
 	{
 		if (OnComplete)
@@ -105,7 +100,6 @@ void FFlockShopProvider::GetById(const FString& ShopId, TFunction<void(TFlockRes
 	const FString Url = MakeUrl(FlockEndpoints::ShopById(ShopId));
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockShopProvider> WeakSelf = AsShared();
-	const int32 DropsWhenSent = CatalogDrops;
 
 	FetchWithSnapshot<FFlockShop>(SnapshotCategory, FString::Printf(TEXT("shop_%s"), *ShopId),
 		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<FFlockShop>)> OnAttempt)
@@ -113,19 +107,13 @@ void FFlockShopProvider::GetById(const FString& ShopId, TFunction<void(TFlockRes
 			return ClientRef->GetRaw<FFlockShop>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch shop"),
-		[WeakSelf, ShopId, DropsWhenSent, OnComplete](TFlockResult<FFlockShop> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf, ShopId](const FFlockShop& Read)
 		{
-			// Keyed by the requested id (not shop.Id), so the next call with this id is a hit.
 			if (const TSharedPtr<FFlockShopProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess && Self->KeepsWhatItRead(DropsWhenSent, FString::Printf(TEXT("shop_%s"), *ShopId)))
-				{
-					Self->ShopsById.Add(ShopId, Result.Value);
-				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
+				// Keyed by the requested id (not shop.Id), so the next call with this id is a hit.
+				Self->ShopsById.Add(ShopId, Read);
 			}
 		});
 }
@@ -194,6 +182,7 @@ void FFlockShopProvider::GetByName(const FString& Name, TFunction<void(TFlockRes
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FString* Id = ShopIdByName.Find(Name))
 	{
 		if (const FFlockShop* Cached = ShopsById.Find(*Id))
@@ -210,7 +199,6 @@ void FFlockShopProvider::GetByName(const FString& Name, TFunction<void(TFlockRes
 	const FString Url = MakeUrl(FlockEndpoints::ShopByName(Name));
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockShopProvider> WeakSelf = AsShared();
-	const int32 DropsWhenSent = CatalogDrops;
 
 	FetchWithSnapshot<FFlockShop>(SnapshotCategory, FString::Printf(TEXT("shop_name_%s"), *Name),
 		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<FFlockShop>)> OnAttempt)
@@ -218,22 +206,16 @@ void FFlockShopProvider::GetByName(const FString& Name, TFunction<void(TFlockRes
 			return ClientRef->GetRaw<FFlockShop>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch shop by name"),
-		[WeakSelf, Name, DropsWhenSent, OnComplete](TFlockResult<FFlockShop> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf, Name](const FFlockShop& Read)
 		{
 			if (const TSharedPtr<FFlockShopProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess && Self->KeepsWhatItRead(DropsWhenSent, FString::Printf(TEXT("shop_name_%s"), *Name)))
+				Self->IndexShop(Read);
+				if (!Read.Id.IsEmpty())
 				{
-					Self->IndexShop(Result.Value);
-					if (!Result.Value.Id.IsEmpty())
-					{
-						Self->ShopIdByName.Add(Name, Result.Value.Id);
-					}
+					Self->ShopIdByName.Add(Name, Read.Id);
 				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
 			}
 		});
 }
@@ -244,6 +226,7 @@ void FFlockShopProvider::GetItem(const FString& ShopItemId, TFunction<void(TFloc
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FFlockShopItem* Cached = ItemsById.Find(ShopItemId))
 	{
 		if (OnComplete)
@@ -257,7 +240,6 @@ void FFlockShopProvider::GetItem(const FString& ShopItemId, TFunction<void(TFloc
 	const FString Url = MakeUrl(FlockEndpoints::ShopItemById(ShopItemId));
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockShopProvider> WeakSelf = AsShared();
-	const int32 DropsWhenSent = CatalogDrops;
 
 	FetchWithSnapshot<FFlockShopItem>(SnapshotCategory, FString::Printf(TEXT("item_%s"), *ShopItemId),
 		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<FFlockShopItem>)> OnAttempt)
@@ -265,18 +247,12 @@ void FFlockShopProvider::GetItem(const FString& ShopItemId, TFunction<void(TFloc
 			return ClientRef->GetRaw<FFlockShopItem>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch shop item"),
-		[WeakSelf, ShopItemId, DropsWhenSent, OnComplete](TFlockResult<FFlockShopItem> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf, ShopItemId](const FFlockShopItem& Read)
 		{
 			if (const TSharedPtr<FFlockShopProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess && Self->KeepsWhatItRead(DropsWhenSent, FString::Printf(TEXT("item_%s"), *ShopItemId)))
-				{
-					Self->ItemsById.Add(ShopItemId, Result.Value);
-				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
+				Self->ItemsById.Add(ShopItemId, Read);
 			}
 		});
 }
@@ -291,6 +267,7 @@ void FFlockShopProvider::GetItemsByShop(const FString& ShopId, const FString& Pa
 
 	const FString CacheKey = FString::Printf(TEXT("items_shop_%s_%s"), *ShopId,
 		PatchId.IsEmpty() ? TEXT("current") : *PatchId);
+	ForgetAnswersReadOffline();
 	if (const TArray<FString>* CachedIds = ItemIdsByShop.Find(CacheKey))
 	{
 		if (OnComplete)
@@ -309,7 +286,6 @@ void FFlockShopProvider::GetItemsByShop(const FString& ShopId, const FString& Pa
 	const FString Url = MakeUrl(Path);
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockShopProvider> WeakSelf = AsShared();
-	const int32 DropsWhenSent = CatalogDrops;
 
 	// Enveloped list ({error,response,result:[...]}) — GetList unwraps `result` as a bare array.
 	FetchListWithSnapshot<FFlockShopItem>(SnapshotCategory, CacheKey,
@@ -318,28 +294,22 @@ void FFlockShopProvider::GetItemsByShop(const FString& ShopId, const FString& Pa
 			return ClientRef->GetList<FFlockShopItem>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch shop items"),
-		[WeakSelf, CacheKey, DropsWhenSent, OnComplete](TFlockResult<TArray<FFlockShopItem>> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf, CacheKey](const TArray<FFlockShopItem>& Read)
 		{
 			if (const TSharedPtr<FFlockShopProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess && Self->KeepsWhatItRead(DropsWhenSent, CacheKey))
+				TArray<FString> Ids;
+				Ids.Reserve(Read.Num());
+				for (const FFlockShopItem& Item : Read)
 				{
-					TArray<FString> Ids;
-					Ids.Reserve(Result.Value.Num());
-					for (const FFlockShopItem& Item : Result.Value)
+					if (!Item.Id.IsEmpty())
 					{
-						if (!Item.Id.IsEmpty())
-						{
-							Self->ItemsById.Add(Item.Id, Item);
-							Ids.Add(Item.Id);
-						}
+						Self->ItemsById.Add(Item.Id, Item);
+						Ids.Add(Item.Id);
 					}
-					Self->ItemIdsByShop.Add(CacheKey, Ids);
 				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
+				Self->ItemIdsByShop.Add(CacheKey, Ids);
 			}
 		});
 }
@@ -1133,29 +1103,18 @@ void FFlockShopProvider::ReadInventoryPage(const FString& PlayerId, int32 SignIn
 		MoveTemp(OnComplete), TEXT("Get player inventory"));
 }
 
-bool FFlockShopProvider::KeepsWhatItRead(int32 DropsWhenSent, const FString& SnapshotKey)
-{
-	if (CatalogDrops == DropsWhenSent)
-	{
-		return true;
-	}
-	// Answered across a clear: the snapshot written just before this completion may predate the clear, so it goes too.
-	if (const TSharedPtr<FFlockSnapshotStore>& Store = GetSnapshotStore())
-	{
-		Store->DeleteKey(GetSnapshotScope(SnapshotCategory), SnapshotKey);
-	}
-	return false;
-}
-
-void FFlockShopProvider::ClearCache()
+void FFlockShopProvider::ForgetWhatIsInMemory()
 {
 	ShopPages.Reset();
 	ShopsById.Reset();
 	ShopIdByName.Reset();
 	ItemsById.Reset();
 	ItemIdsByShop.Reset();
-	// A read already on its way may have been answered before what made this clear, and would put it back in memory.
-	++CatalogDrops;
+}
+
+void FFlockShopProvider::ClearCache()
+{
+	ForgetWhatIsInMemory();
 	DeleteSnapshotCategory(SnapshotCategory);
 }
 

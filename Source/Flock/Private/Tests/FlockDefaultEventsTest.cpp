@@ -8,6 +8,8 @@
 #include "Tests/Support/FlockAnalyticsProviderFixture.h"
 
 #include "Analytics/FlockDefaultEvents.h"
+#include "Async/Async.h"
+#include "Async/TaskGraphInterfaces.h"
 #include "GeneralProjectSettings.h"
 #include "Misc/ScopeExit.h"
 
@@ -347,6 +349,46 @@ bool FFlockSessionEndUnsavedSentFirstTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+FLOCK_DEFAULT_EVENTS_TEST(FFlockSessionEndUnsavedSentOnceTest, "SessionEnd.AnEndTheQueueCouldNotSaveIsNotSentAgainWhileItsAnswerIsAwaited")
+bool FFlockSessionEndUnsavedSentOnceTest::RunTest(const FString& Parameters)
+{
+	FFixture Fix(FFlockAnalyticsConfig(), FString(), /*bSendDefaultEvents*/ true);
+	Fix.Provider->Initialize();
+	Fix.Provider->StartSession(TEXT("player-a"));
+	Fix.EndCache->bFailWrites = true;
+	Fix.OnClose(TEXT("srv-1"), FFlockFakeTransport::Offline());
+	Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
+	const auto Closes = [&Fix]() { return RequestsTo(Fix, TEXT("PATCH"), TEXT("analytics/sessions/srv-1")).Num(); };
+	const int32 Before = Closes();
+
+	// A sign-in and the session start right after it both send what waits, before the server has answered the first.
+	Fix.Fake->bDeferred = true;
+	Fix.Provider->HandleAuthenticated(TEXT("player-a"));
+	TestEqual(TEXT("The sign-in sends the kept end"), Closes(), Before + 1);
+	Fix.Provider->StartSession(TEXT("player-a"));
+	TestEqual(TEXT("The session start does not send it a second time"), Closes(), Before + 1);
+
+	// It could not be reached, so it is free to be sent again later.
+	while (Fix.Fake->DeliverNext())
+	{
+	}
+	Fix.Provider->HandleAuthenticated(TEXT("player-a"));
+	TestEqual(TEXT("Once answered as failed, a later sign-in sends it again"), Closes(), Before + 2);
+	return true;
+}
+
+FLOCK_DEFAULT_EVENTS_TEST(FFlockScreenViewFromAnotherThreadTest, "ScreenView.FromAnotherThreadIsRecordedOnTheGameThread")
+bool FFlockScreenViewFromAnotherThreadTest::RunTest(const FString& Parameters)
+{
+	FFixture Fix(FFlockAnalyticsConfig(), FString(), /*bSendDefaultEvents*/ true);
+	Fix.Provider->Initialize();
+	Async(EAsyncExecution::Thread, [&Fix]() { Fix.Provider->RecordScreenView(TEXT("Shop")); }).Wait();
+	TestEqual(TEXT("Nothing is recorded on the other thread"), Named(Fix, FlockDefaultEvents::ScreenView).Num(), 0);
+	FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+	TestEqual(TEXT("The game thread records it"), Named(Fix, FlockDefaultEvents::ScreenView).Num(), 1);
+	return true;
+}
+
 FLOCK_DEFAULT_EVENTS_TEST(FFlockSessionEndRecoveredMarkedTest, "SessionEnd.ASessionAnEndedLaunchLeftOpenWhoseEventWasRecordedIsEndedWithoutASecondEvent")
 bool FFlockSessionEndRecoveredMarkedTest::RunTest(const FString& Parameters)
 {
@@ -438,7 +480,7 @@ bool FFlockSessionEndRecoveredVersionsTest::RunTest(const FString& Parameters)
 	TestEqualSensitive(TEXT("unexpected_exit"), JsonString(P, TEXT("reason")), FString(TEXT("unexpected_exit")));
 	TestEqualSensitive(TEXT("The build the session ran on, not this launch's"), JsonString(P, TEXT("flock_app_version")), FString(TEXT("0.9.0")));
 	TestEqualSensitive(TEXT("Its SDK"), JsonString(P, TEXT("flock_sdk_version")), FString(TEXT("1.90.0")));
-	TestEqualSensitive(TEXT("Its platform"), JsonString(P, TEXT("flock_platform")), FString(TEXT("Android")));
+	TestEqualSensitive(TEXT("Its platform"), JsonString(P, TEXT("flock_platform")), FString(TEXT("android")));
 	TestEqual(TEXT("Its session number"), Number(P, TEXT("flock_session_number")), 7.0);
 
 	// A record from a build that kept no device has this launch's.
@@ -799,7 +841,7 @@ bool FFlockParametersTest::RunTest(const FString& Parameters)
 	TestEqualSensitive(TEXT("flock_app_version: the Project Version"), JsonString(P, TEXT("flock_app_version")),
 		Expected(GetDefault<UGeneralProjectSettings>()->ProjectVersion));
 	TestEqualSensitive(TEXT("flock_sdk_version"), JsonString(P, TEXT("flock_sdk_version")), FString(TEXT("0.7.0")));
-	TestEqualSensitive(TEXT("flock_language"), JsonString(P, TEXT("flock_language")), Expected(FPlatformMisc::GetDefaultLanguage()));
+	TestEqualSensitive(TEXT("flock_language"), JsonString(P, TEXT("flock_language")), Expected(FlockDefaultEvents::LanguageTag(FPlatformMisc::GetDefaultLanguage())));
 	TestFalse(TEXT("No session runs, so no session number"), Has(P, TEXT("flock_session_number")));
 	TestEqual(TEXT("The game's own property"), Number(P, TEXT("level")), 3.0);
 	TestEqualSensitive(TEXT("The game's own properties are never changed"), Mine.ToJsonString(), MineBefore);
@@ -808,8 +850,104 @@ bool FFlockParametersTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Recorded"), Fix.Provider->TrackEvent(TEXT("plain")));
 	const TArray<FFlockSpooledAnalyticsEvent> Plain = Named(Fix, TEXT("plain"));
 	const TSharedPtr<FJsonObject> Q = Plain.Num() == 1 ? Props(Plain[0]) : MakeShared<FJsonObject>();
-	TestEqualSensitive(TEXT("flock_platform"), JsonString(Q, TEXT("flock_platform")), FString(FPlatformProperties::IniPlatformName()));
+	TestEqualSensitive(TEXT("flock_platform"), JsonString(Q, TEXT("flock_platform")), FlockDefaultEvents::PlatformName(FPlatformProperties::IniPlatformName()));
 	TestEqualSensitive(TEXT("flock_os"), JsonString(Q, TEXT("flock_os")), Expected(FPlatformMisc::GetOSVersion()));
+	return true;
+}
+
+FLOCK_DEFAULT_EVENTS_TEST(FFlockParameterWordsTest, "ThePlatformAndLanguageUseTheWordsTheDashboardGroupsBy")
+bool FFlockParameterWordsTest::RunTest(const FString& Parameters)
+{
+	struct FCase { const TCHAR* Engine; const TCHAR* Word; };
+	for (const FCase& Case : { FCase{ TEXT("Windows"), TEXT("windows") }, FCase{ TEXT("WindowsServer"), TEXT("windows") }, FCase{ TEXT("Mac"), TEXT("macos") },
+		FCase{ TEXT("Linux"), TEXT("linux") }, FCase{ TEXT("LinuxArm64"), TEXT("linux") }, FCase{ TEXT("Android"), TEXT("android") },
+		FCase{ TEXT("IOS"), TEXT("ios") }, FCase{ TEXT("TVOS"), TEXT("tvos") }, FCase{ TEXT(""), TEXT("") } })
+	{
+		TestEqualSensitive(Case.Engine, FlockDefaultEvents::PlatformName(Case.Engine), FString(Case.Word));
+	}
+	for (const FCase& Case : { FCase{ TEXT("en-US"), TEXT("en-US") }, FCase{ TEXT("en_US"), TEXT("en-US") }, FCase{ TEXT("ar_SA.UTF-8"), TEXT("ar-SA") },
+		FCase{ TEXT("sr_RS@latin"), TEXT("sr-RS") }, FCase{ TEXT("ar"), TEXT("ar") }, FCase{ TEXT(""), TEXT("") } })
+	{
+		TestEqualSensitive(Case.Engine, FlockDefaultEvents::LanguageTag(Case.Engine), FString(Case.Word));
+	}
+
+	// The Session Platform setting names the platform on events as it does on sessions.
+	FFlockAnalyticsConfig Config;
+	Config.SessionPlatform = TEXT("Steam Deck");
+	FFixture Fix(Config);
+	Fix.Provider->Initialize();
+	Fix.Provider->TrackEvent(TEXT("plain"));
+	const TArray<FFlockSpooledAnalyticsEvent> Events = Named(Fix, TEXT("plain"));
+	TestEqualSensitive(TEXT("The Session Platform as set"), Events.Num() == 1 ? JsonString(Props(Events[0]), TEXT("flock_platform")) : FString(), FString(TEXT("Steam Deck")));
+	return true;
+}
+
+FLOCK_DEFAULT_EVENTS_TEST(FFlockFirstLaunchPlayedBeforeTest, "FirstLaunchIsNotRecordedWhereTheGameRanBefore")
+bool FFlockFirstLaunchPlayedBeforeTest::RunTest(const FString& Parameters)
+{
+	enum class ETrace { None, Consent, Session, DeviceId };
+	for (const ETrace Trace : { ETrace::None, ETrace::Consent, ETrace::Session, ETrace::DeviceId })
+	{
+		FFixture Owner;
+		if (Trace == ETrace::Consent)
+		{
+			FFlockConsentStore(FPaths::Combine(Owner.Dir, TEXT("consent.json"))).Save(true);
+		}
+		if (Trace == ETrace::Session)
+		{
+			PlantOpenSession(Owner.Dir, OpenSession(TEXT("s-old"), 40.f));
+		}
+		FFixture Fix(FFlockAnalyticsConfig(), Owner.Dir, /*bSendDefaultEvents*/ true);
+		if (Trace == ETrace::DeviceId)
+		{
+			Fix.Deps.bDeviceIdWasKept = true;
+			RebuildWithLogger(Fix, FFlockAnalyticsConfig());
+		}
+		Fix.Provider->Initialize();
+		const FString What = FString::Printf(TEXT("trace %d"), static_cast<int32>(Trace));
+		TestEqual(What + TEXT(": first_launch"), Named(Fix, FlockDefaultEvents::FirstLaunch).Num(), Trace == ETrace::None ? 1 : 0);
+		TestEqual(What + TEXT(": app_open as ever"), Named(Fix, FlockDefaultEvents::AppOpen).Num(), 1);
+		TestTrue(What + TEXT(": settled for good"), FlockDefaultEvents::FLaunchRecord::Load(RecordPath(Fix)).bFirstLaunchRecorded);
+	}
+
+	// Another game of this project ran here: a device id and an answer about consent may be that game's, so they say nothing of this one.
+	{
+		FFixture Fix(FFlockAnalyticsConfig(), FString(), /*bSendDefaultEvents*/ true);
+		FlockDefaultEvents::FLaunchRecord Theirs;
+		Theirs.bFirstLaunchRecorded = true;
+		Theirs.Save(FPaths::Combine(FPaths::GetPath(RecordPath(Fix)), TEXT("default_events_another.json")));
+		Fix.Deps.bDeviceIdWasKept = true;
+		RebuildWithLogger(Fix, FFlockAnalyticsConfig());
+		Fix.Provider->Initialize();
+		TestEqual(TEXT("Another game's traces: first_launch"), Named(Fix, FlockDefaultEvents::FirstLaunch).Num(), 1);
+	}
+
+	// The same for one that left no record, on a version from before the default events: its folder says it ran here.
+	{
+		FFixture Fix(FFlockAnalyticsConfig(), FString(), /*bSendDefaultEvents*/ true);
+		const FString Mine = FPaths::GetPath(FPaths::GetPath(Fix.Deps.Launches->GetFolder()));
+		IFileManager::Get().MakeDirectory(*FPaths::Combine(FPaths::GetPath(Mine), TEXT("another")), /*Tree*/ true);
+		Fix.Deps.bDeviceIdWasKept = true;
+		RebuildWithLogger(Fix, FFlockAnalyticsConfig());
+		Fix.Provider->Initialize();
+		TestEqual(TEXT("Another game's folder: first_launch"), Named(Fix, FlockDefaultEvents::FirstLaunch).Num(), 1);
+	}
+
+	// A new install that asks for consent first: its own traces are not an earlier game's, however many launches the yes takes.
+	FFlockAnalyticsConfig Asks;
+	Asks.bRequireExplicitConsent = true;
+	FFixture Owner;
+	{
+		FFixture First(Asks, Owner.Dir, /*bSendDefaultEvents*/ true);
+		First.Provider->Initialize();
+		First.Provider->SetConsent(false);
+		First.EndLaunchWithoutShuttingDown();
+	}
+	FFixture Second(Asks, Owner.Dir, /*bSendDefaultEvents*/ true);
+	Second.Provider->Initialize();
+	TestEqual(TEXT("Nothing without consent"), Second.SpooledEvents().Num(), 0);
+	Second.Provider->SetConsent(true);
+	TestEqual(TEXT("Recorded once the player says yes"), Named(Second, FlockDefaultEvents::FirstLaunch).Num(), 1);
 	return true;
 }
 

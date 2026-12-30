@@ -141,11 +141,17 @@ public:
 	/** How many commands are waiting for the signed-in player. Loads the queue from disk on first ask. */
 	int32 GetPendingWriteCount();
 
+	/** Lays the writes still queued for a row over its cached and last-read copies, oldest first: a server answer older than they are lacks them. */
+	void OverlayQueuedWrites(const FString& PlayerDataId);
+
 	/** Drops the signed-in player's queued commands without sending them, on disk and in memory. */
 	void ClearPendingWrites();
 
 	/** The pump driving foreground/reconnect auto-flush; exposed so tests can raise those without the engine. */
 	FFlockLifecyclePump& GetPumpForTesting() { return Pump; }
+
+	int32 GetMostWritesKeptForTesting() const { return MostWritesKept; }
+	void SetMostWritesKeptForTesting(int32 Most) { MostWritesKept = Most; }
 
 private:
 	FString MakeUrl(const FString& Path) const { return FString::Printf(TEXT("%s/%s"), *VersionedApiUrl, *Path); }
@@ -197,9 +203,6 @@ private:
 
 	bool HasQueuedWriteTo(const FString& PlayerDataId) const;
 
-	/** Lays the writes still queued for a row over its cached copy, oldest first: a server answer older than they are lacks them. */
-	void OverlayQueuedWrites(const FString& PlayerDataId);
-
 	/** Fails a call whose sign-in ended while it read the row it writes to, so it never goes out as the next player. */
 	bool FailIfSignInEnded(int32 SignInNumber, const TFunction<void(TFlockResult<FFlockPlayerData>)>& OnComplete) const;
 
@@ -232,11 +235,11 @@ private:
 	/** Folds a mutated row into the player cache. No-op without a player provider. */
 	void ApplyToPlayerCache(const FFlockPlayerData& Row);
 
-	/**
-	 * Drops the optimistic row a rejected write had left, unless another queued write still targets it —
-	 * that one's overlay has to survive. Called after the rejected entry is already off the queue.
-	 */
-	void EvictOptimisticRow(const FString& PlayerDataId);
+	/** The queue is saved whole with each write, so it holds so many and no more. */
+	void DropTheOldestPastTheLimit();
+
+	/** Once nothing waits to be sent, so the next read brings what the server holds rather than what a dropped or refused write left in the cache. */
+	void ForgetRowsOfDroppedWrites();
 
 	/**
 	 * True when the head of the queue is still the entry a completion was sent for — i.e. ClearPendingWrites()
@@ -261,6 +264,10 @@ private:
 
 	/** Oldest-first; index 0 is the head. A TArray, not a queue type, because it is persisted as a list. */
 	TArray<FFlockPendingCommand> PendingWrites;
+	int32 MostWritesKept = 1000;
+	bool bToldTheQueueIsFull = false;
+	/** The cached rows show a write that was dropped or refused. They stay while others wait: those show there too, and offline nothing could be read in their place. */
+	bool bRowsHoldDroppedWrites = false;
 	bool bQueueLoaded = false;
 	FString QueuePlayerId;
 

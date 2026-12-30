@@ -17,6 +17,7 @@
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Kismet2/StructureEditorUtils.h"
 #include "Misc/FileHelper.h"
+#include "Editor.h"
 #include "Misc/FlockEngineCompat.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -130,6 +131,7 @@ namespace FlockCodegenTestContent
 		const TArray<FAssetData> Assets = AssetsUnder(Root);
 		if (!Assets.IsEmpty())
 		{
+			GEditor->ResetTransaction(FText::FromString(TEXT("A codegen test cleans up")));
 			ObjectTools::DeleteAssets(Assets, /*bShowConfirmation*/ false);
 		}
 		FString Folder;

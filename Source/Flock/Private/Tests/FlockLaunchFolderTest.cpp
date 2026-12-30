@@ -60,6 +60,21 @@ bool FFlockLaunchFolderClaimedOnlyOnceItsOwnerLetsGoTest::RunTest(const FString&
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockLaunchFolderWithoutItsLockTest, "Flock.Misc.LaunchFolder.OneThatCannotBeLockedIsNotLeftBehind",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockLaunchFolderWithoutItsLockTest::RunTest(const FString& Parameters)
+{
+	const FLaunchFolderTestRoot Root;
+	FFlockLaunchFolder::FailTheNextLockForTesting();
+	TestFalse(TEXT("No folder without its lock"), FFlockLaunchFolder::Create(Root.Path).IsValid());
+	TestEqual(TEXT("Nothing left that no launch would ever claim"), FFlockLaunchFolder::FindFolders(Root.Path).Num(), 0);
+	const TSharedPtr<FFlockLaunchFolder> Next = FFlockLaunchFolder::Create(Root.Path);
+	TestTrue(TEXT("The next one is made as ever"), Next.IsValid());
+	TestEqual(TEXT("and stays"), FFlockLaunchFolder::FindFolders(Root.Path).Num(), 1);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockLaunchFolderDeletesEverythingItsLockLastTest, "Flock.Misc.LaunchFolder.DeletesEverythingItsLockLast",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 

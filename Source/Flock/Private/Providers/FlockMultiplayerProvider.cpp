@@ -1,6 +1,7 @@
 // Copyright 2022, Qwacks. Licensed under the MIT License - see LICENSE.md.
 
 #include "Providers/FlockMultiplayerProvider.h"
+#include "Multiplayer/FlockLiveUpdates.h"
 #include "Multiplayer/FlockMatchmaking.h"
 #include "Multiplayer/FlockMatchmakingRequests.h"
 #include "Multiplayer/FlockMultiplayerSessionRequests.h"
@@ -27,7 +28,10 @@ FFlockMultiplayerProvider::FFlockMultiplayerProvider(const TSharedRef<FFlockHttp
 	, Matchmaking(MakeShared<FFlockMatchmaking>(MatchmakingRequests, RepeatingCalls, Sessions, InSession, InLogger, QueueNames))
 	, Parties(MakeShared<FFlockParties>(
 		MakeShared<FFlockPartyRequests>(InClient, InPolicy, InLogger, InSession, InVersionedApiUrl),
-		RepeatingCalls, Matchmaking, InSession, InLogger, InPartyRefreshSeconds))
+		RepeatingCalls, Matchmaking, Sessions, InSession, InLogger, InPartyRefreshSeconds))
+	, LiveUpdates(MakeShared<FFlockLiveUpdates>(
+		MakeShared<FFlockMultiplayerSessionRequests>(InClient, InPolicy, InLogger, InSession, InVersionedApiUrl),
+		RepeatingCalls, InSession, InLogger, InClient->GetTimeoutSeconds()))
 {
 	SetAuthSession(InSession);
 }
@@ -72,6 +76,7 @@ bool FFlockMultiplayerProvider::Tick(float DeltaSeconds)
 	Matchmaking->EndIfSignInEnded();
 	Sessions->EndIfSignInEnded();
 	Sessions->MoveConnectingOn();
+	LiveUpdates->KeepListening();
 	RepeatingCalls->SendThoseDue();
 	return true;
 }
@@ -79,7 +84,38 @@ bool FFlockMultiplayerProvider::Tick(float DeltaSeconds)
 FFlockRequestHandle FFlockMultiplayerProvider::HostSession(TOptional<int32> MaxPlayers, const FFlockCommandData& Data, bool bSameVersionOnly,
 	FFlockOnMultiplayerSession OnComplete)
 {
-	return Sessions->Host(MaxPlayers, Data, bSameVersionOnly, MoveTemp(OnComplete));
+	FFlockMultiplayerSessionSettings Settings;
+	if (MaxPlayers.IsSet())
+	{
+		Settings.SetMaxPlayers(MaxPlayers.GetValue());
+	}
+	if (!Data.IsEmpty())
+	{
+		Settings.SetData(Data);
+	}
+	Settings.SetSameVersionOnly(bSameVersionOnly);
+	return HostSession(Settings, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerProvider::HostSession(const FFlockMultiplayerSessionSettings& Settings, FFlockOnMultiplayerSession OnComplete)
+{
+	return Sessions->Host(Settings, /*PartyId*/ FString(), MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerProvider::QuickJoin(const FFlockMultiplayerSessionSettings& Settings, FFlockOnMultiplayerSession OnComplete)
+{
+	return Sessions->QuickJoin(Settings, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerProvider::BrowseSessions(const FString& Mode, const FString& Map, int32 Page, int32 Limit,
+	TFunction<void(TFlockResult<FFlockMultiplayerSessionListPage>)> OnComplete)
+{
+	return Sessions->Browse(Mode, Map, Page, Limit, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerProvider::JoinSessionById(const FString& SessionId, FFlockOnMultiplayerSession OnComplete)
+{
+	return Sessions->JoinById(SessionId, MoveTemp(OnComplete));
 }
 
 FFlockRequestHandle FFlockMultiplayerProvider::JoinSession(const FString& JoinCode, FFlockOnMultiplayerSession OnComplete)
@@ -132,4 +168,9 @@ FFlockRequestHandle FFlockMultiplayerProvider::FindQueueId(const FString& QueueN
 		return FFlockRequestHandle();
 	}
 	return QueueNames->FindId(QueueName, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerProvider::GetMatchmakingQueues(TFunction<void(TFlockResult<TArray<FFlockMatchmakingQueue>>)> OnComplete)
+{
+	return MatchmakingRequests->ReadQueues(MoveTemp(OnComplete));
 }

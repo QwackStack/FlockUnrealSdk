@@ -25,6 +25,8 @@ struct FFlockMatchmakingTicketRead
 	bool bRead = false;
 	bool bHasTicket = false;
 	FFlockMatchmakingTicketReading Ticket;
+	/** How long the server asked to wait, for one it did not answer. */
+	double RetryAfterSeconds = 0.0;
 };
 
 /**
@@ -56,6 +58,9 @@ public:
 	/** True while a search of this party is known here and has not ended. */
 	bool IsSearching(const UFlockParty* Party) const;
 
+	/** Whether a check of this ticket runs, or of the party's search still waited for: it hears what changes on it. */
+	bool IsChecking(const FString& TicketId) const;
+
 	/**
 	 * The player's own ticket, read with each party refresh so a member's game learns of the leader's search. A read that
 	 * failed answers a reading not read this time, logged at debug, so the refresh goes on.
@@ -72,7 +77,10 @@ public:
 	 */
 	void StartWatching(UFlockParty* Party, const TSharedRef<FFlockRequestsInTurn>& InTurn, TFunction<void()> Then);
 
-	/** Ends the search of a sign-in that has ended, or the one being made for it, as Cancelled; run once a frame. Nothing more is sent for it. */
+	/**
+	 * Ends the search of a sign-in that has ended, or the one being made for it, as Cancelled, and cancels it on the server once as
+	 * the player who searched; run once a frame.
+	 */
 	void EndIfSignInEnded();
 
 	/**
@@ -126,6 +134,11 @@ private:
 	void StopWaiting(const TSharedRef<FSearch>& Waiting, const UFlockParty* Party);
 	/** The game gave up: the search is cancelled on the server, and a match that landed meanwhile gives its seat up. */
 	void CancelSearch(const TSharedRef<FSearch>& Cancelled);
+	void TellPartyCancelled(const FSearch& Cancelled);
+	/** The server did not take the cancel: a search that ended all the same is cancelled as asked, one still queued goes on. */
+	void CancelFailed(const TSharedRef<FSearch>& Cancelled, const FFlockError& Failure);
+	/** The call hears that its search still runs; a party's is followed again. */
+	void GoOnSearching(const TSharedRef<FSearch>& Searching, const FFlockError& Failure);
 	/** Cancels a search; one matched meanwhile gives up the seat the match gave, so a search the game gave up leaves nothing behind. */
 	void CancelOrLeave(int32 SignInNumber, const FString& TicketId, TFunction<void(TFlockResult<bool>)> Then);
 	void LeaveMatched(const FFlockMatchmakingTicketReading& Ended, TFunction<void(TFlockResult<bool>)> Then);
@@ -154,7 +167,7 @@ private:
 	void MatchedSessionOrNone(const FFlockMatchmakingTicketReading& Ticket, TFunction<void(UFlockMultiplayerSession*)> Then);
 	/** The party is told first, then the call: a game's completion can start the next search, which is told after this one's end. */
 	void Complete(const TSharedRef<FSearch>& Completed, const FFlockMatchmakingResult& Result);
-	void AnswerCaller(const TSharedRef<FSearch>& Answered, const TFlockResult<FFlockMatchmakingResult>& Result);
+	static void AnswerCaller(const TSharedRef<FSearch>& Answered, const TFlockResult<FFlockMatchmakingResult>& Result);
 	static FString OutcomeOf(const FFlockMatchmakingTicketReading& Ticket);
 
 	bool RequireSignedIn(int32& OutSignInNumber, FString& OutPlayerId, FFlockError& OutError) const;
@@ -177,6 +190,8 @@ private:
 	TSharedRef<FFlockMatchmakingQueueNames> QueueNames;
 	double CheckIntervalSeconds = DefaultCheckIntervalSeconds;
 	TSharedPtr<FSearch> Search;
+	/** A search the game cancelled whose cancel has not gone through: signing out and quitting send it once more. */
+	TSharedPtr<FSearch> LetGo;
 	/** A search's first request is on its way, so a second one is refused until it lands. */
 	TSharedPtr<FStart> Starting;
 	int32 ReadsSent = 0;

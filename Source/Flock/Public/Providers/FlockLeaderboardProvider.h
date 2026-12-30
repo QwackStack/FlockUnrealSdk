@@ -89,6 +89,9 @@ public:
 	/** Drops the name memo and the leaderboard snapshot category, so the next read hits the backend. */
 	void ClearCache();
 
+protected:
+	virtual void ForgetWhatIsInMemory() override;
+
 private:
 	FString MakeUrl(const FString& Path) const { return FString::Printf(TEXT("%s/%s"), *VersionedApiUrl, *Path); }
 

@@ -90,7 +90,8 @@ namespace
 	{
 		FString WireType;
 		Field->TryGetStringField(TEXT("type"), WireType);
-		const FString Type = WireType.TrimStartAndEnd().ToLower();
+		FString Type = WireType.TrimStartAndEnd().ToLower();
+		Type.RemoveFromEnd(TEXT("?")); // An optional field's type ends in one; the member is typed the same.
 
 		FEdGraphPinType Scalar;
 		if (TryMapScalar(Type, Scalar))
@@ -332,7 +333,7 @@ FFlockStructEmitter::FEmitResult FFlockStructEmitter::BuildAll(const FFlockSchem
 }
 
 FFlockStructEmitter::FEmitResult FFlockStructEmitter::Emit(const FFlockSchemaSnapshot& Snapshot,
-	const FString& ContentPath, FString& OutError)
+	const FString& ContentPath, FString& OutError, bool bReplaceUnmarked)
 {
 	FEmitResult Result;
 
@@ -349,7 +350,7 @@ FFlockStructEmitter::FEmitResult FFlockStructEmitter::Emit(const FFlockSchemaSna
 	{
 		FString Problem;
 		UPackage* Package =
-			FFlockGeneratedAssets::OpenPackageFor(Root, StructName, UUserDefinedStruct::StaticClass(), Problem);
+			FFlockGeneratedAssets::OpenPackageFor(Root, StructName, UUserDefinedStruct::StaticClass(), Problem, bReplaceUnmarked);
 		if (!Package)
 		{
 			Result.Warnings.Add(Problem);

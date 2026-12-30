@@ -179,7 +179,7 @@ bool FFlockAuthSessionRefreshTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("portal: the store keeps the sign-in"), F.Store->bHasTokens);
 		TestEqual(TEXT("portal: no auth-expired"), F.Listener->AuthExpiredCount, 0);
 	}
-	// Success with an empty access token -> treated as a rejection.
+	// Success with an empty access token: no answer, so the player stays signed in.
 	{
 		FSessionFixture F;
 		F.Session->SetTokens(MakeJwt(TEXT("p-1")), TEXT("r-1"), Error);
@@ -187,8 +187,8 @@ bool FFlockAuthSessionRefreshTest::RunTest(const FString& Parameters)
 		bool bResult = true;
 		F.Session->RefreshAccessToken([&](bool bOk) { bResult = bOk; });
 		TestFalse(TEXT("empty token -> failed"), bResult);
-		TestFalse(TEXT("signed out"), F.Session->IsAuthenticated());
-		TestEqual(TEXT("auth-expired raised"), F.Listener->AuthExpiredCount, 1);
+		TestTrue(TEXT("still signed in"), F.Session->IsAuthenticated());
+		TestEqual(TEXT("no auth-expired"), F.Listener->AuthExpiredCount, 0);
 	}
 	return true;
 }

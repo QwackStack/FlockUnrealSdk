@@ -29,7 +29,11 @@ without a phone.
 3. **Set up the items in the Flock dashboard.** Price each item in a currency the game's currency config lists as real
    money, and enter its product id under **Store product IDs**, exactly as the store has it. In the store, make a
    `currency_pack` or `consumable` item a consumable product and a `standard` item a one-time product. Connect the store
-   under **Monetization → Payments**, with the game's store keys, so Flock's server can check each purchase.
+   under **Monetization → Payments**, with the game's store keys, so Flock's server can check each purchase. For Google Play
+   with a key file of your own, the **Google Play Android Developer API** must be turned on in that key's Google Cloud project too.
+
+**One-time products, one at a time.** Flock delivers a one-time or consumable product, one per purchase. It does not deliver a
+subscription, and a purchase of several units (Google Play's multi-quantity) delivers the item once, so sell neither for a Flock item.
 
 ## Connecting
 
@@ -83,7 +87,8 @@ Sdk->GetShopProvider()->Purchase(ShopItemId, [WeakSdk](TFlockResult<FFlockPurcha
 {
     if (Result.bSuccess && !Result.Value.IsPaid())
     {
-        // The store waits for the payment (a slow payment method, a parent's approval). OnPurchaseCompleted follows once paid.
+        // Status is pending: the store waits for the payment (a slow payment method, a parent's approval), and
+        // OnPurchaseCompleted follows once paid. Or refunded since: hand nothing over.
         return;
     }
     if (Result.bSuccess)
@@ -100,13 +105,15 @@ Sdk->GetShopProvider()->Purchase(ShopItemId, [WeakSdk](TFlockResult<FFlockPurcha
     if (Result.Error.bOutcomeUnknown)
     {
         // No answer said whether it was done. A phone store has already taken the payment: tell the player it will arrive,
-        // and never offer it again on this answer. A web checkout's page may still be paid: read the open checkouts
-        // (UFlockStore::Restore) before offering it again.
+        // and never offer it again on this answer. A web checkout's page may still be paid, one that was declined or
+        // expired included (StoreFailureReason says which): OnPurchaseCompleted reports it if it is. When StoreFailureReason
+        // is empty, read the open checkouts (UFlockStore::Restore) before offering it again.
         return;
     }
     if (Result.Error.Type == EFlockErrorType::Store)
     {
-        // The store did not take the payment; nothing was charged. Result.Error.StoreFailureReason says why
+        // The store did not take the payment; nothing was charged (a declined or expired web checkout comes with
+        // bOutcomeUnknown, above). Result.Error.StoreFailureReason says why
         // (FlockStoreFailureReasons::Cancelled when the player closed the store's dialog).
         return;
     }
@@ -118,11 +125,13 @@ Sdk->GetShopProvider()->Purchase(ShopItemId, [WeakSdk](TFlockResult<FFlockPurcha
 
 | Result | Means | What to do |
 |---|---|---|
-| Success, `IsPaid()` false | The store waits for the payment (a slow payment method, a parent's approval) | Nothing yet: `OnPurchaseCompleted` follows once it is paid |
+| Success, `Status` is `FlockPurchaseStatuses::Pending` | The store waits for the payment (a slow payment method, a parent's approval) | Nothing yet: `OnPurchaseCompleted` follows once it is paid |
+| Success, `Status` is `FlockPurchaseStatuses::Refunded` | The store handed back a purchase that Flock has refunded since | Hand nothing over: Flock took the item back, and `OnPurchaseCompleted` is not raised. Read the inventory and wallet again |
 | Success, `IsPaid()` true | Delivered | Show `Granted`. `Inventory` is the row the player now owns only when `HasInventoryRow()` (an item that hands its contents over outright makes none); `Wallet` holds the balances only when `HasWallet()` (currency moved). A web checkout's result carries neither, and its payment dropped the cached wallet: read the wallet (`GetWallet`) and the inventory afterwards |
-| Failure, `Error.Type` is `Store` | The store did not take the payment, or the gateway declined it or let it expire; nothing was charged | Compare `Error.StoreFailureReason` with `FlockStoreFailureReasons` (`Cancelled` when the player closed the dialog). Offer it again if the player wants it |
+| Failure, `Error.Type` is `Store`, `Error.bOutcomeUnknown` not set | The store did not take the payment; nothing was charged | Compare `Error.StoreFailureReason` with `FlockStoreFailureReasons` (`Cancelled` when the player closed the dialog). Offer it again if the player wants it |
 | Failure, `Error.bOutcomeUnknown` set, on a phone store | The store took the payment; whether Flock delivered it is unknown | Tell the player it will arrive, then call `Restore` or wait for `OnPurchaseCompleted`. **Never offer it again** on this answer: the store hands the purchase back, and Flock answers a repeat with what it delivered the first time |
-| Failure, `Error.bOutcomeUnknown` set, on a web checkout | The payment page may still be paid | Read the open checkouts (`Restore`, or `GetPurchases(FlockPurchaseStatuses::Pending, ...)`) before offering it again; one paid meanwhile is delivered by Flock |
+| Failure, `StoreFailureReason` is `PaymentDeclined` or `Expired`, on a web checkout | Not paid so far, but its page may still take another card, or a late payment, so `bOutcomeUnknown` is set | Offer it again if the player wants it, and ask them to close the old page first. If the old one is paid after all, `OnPurchaseCompleted` reports it for the next hour, while the player stays signed in and the game runs |
+| Failure, `Error.bOutcomeUnknown` set, `StoreFailureReason` empty, on a web checkout | The payment page may still be paid | Read the open checkouts (`Restore`, or `GetPurchases(FlockPurchaseStatuses::Pending, ...)`) before offering it again; one paid meanwhile is delivered by Flock |
 | Failure, `Cancelled`, or `Auth` with a `StatusCode` other than 403 | The sign-in the purchase was for ended (the player signed out, another signed in, or the sign-in expired), or nobody was signed in | Nothing was charged if it ended before the store's dialog or the payment page opened. If it ended later, a payment made is still delivered to that player: on a phone once they are signed in again (or through `Restore`); on a web checkout by Flock's server, unreported, so refresh the wallet and inventory after each sign-in |
 | Any other failure | Refused before the store was asked (below), so nothing was charged; or, on a phone store, paid and refused by Flock's server (below) | Show `Error.ToDisplayText()`: its fix says what to change. If `OnPurchaseNotDelivered` reported it, the player paid: do not sell it again, as the store hands it back at the next launch |
 
@@ -235,12 +244,19 @@ UFlockStore::Connect(Sdk, Options, [](TFlockResult<UFlockStore*> Connected) { /*
 
 - **Buying:** the same `Purchase` call reads the item (so one added or repriced in the dashboard since the connect is sold as it
   is now), opens a checkout, opens the gateway's payment page in the player's browser, and reads the purchase about every 3
-  seconds (`CheckEverySeconds`; each wait varies by a quarter either way) until Flock's server reports it. Once paid it
+  seconds (each wait varies by a quarter either way) until Flock's server reports it. Once paid it
   completes with the purchase's `PurchaseId`, `ItemType`, `Status` and `Granted` (and `OnPurchaseCompleted` once); it carries
   no `Inventory` or `Wallet`, so read those afterwards. A payment the gateway declines fails `Store` with
   `FlockStoreFailureReasons::PaymentDeclined`. A page the player closes without paying keeps the call waiting until the
-  checkout expires after its hour, which fails `Store` with `Expired`; show a way to stop waiting in the game if you need
-  one. Flock's server delivers the item itself, so `OnPurchaseNotDelivered` is never raised here.
+  checkout expires, after its hour or once the gateway confirms it was not paid (seven days at most), which fails `Store` with `Expired`; show a way to
+  stop waiting in the game if you need one. Flock's server delivers the item itself, so `OnPurchaseNotDelivered` is never raised here.
+- **A declined or expired checkout can still be paid,** with another card on the same page or by a payment that arrives late.
+  The call fails at once, with `bOutcomeUnknown` set, and the item can be bought again at once. The old checkout is read once a
+  minute for another hour, while the player stays signed in and the game runs, and `OnPurchaseCompleted` reports it if it is paid.
+  Paid after that, it is delivered but not reported. Ask the player to close the old page before buying
+  again, so they do not pay twice.
+- **How often it is read:** about every 3 seconds (`CheckEverySeconds`) while a purchase call waits, for an hour at most; once a
+  minute otherwise, or at `CheckEverySeconds` when that is longer. So a checkout found at a sign-in is reported within about a minute of its payment.
 - **A payment page the browser could not open** fails `Validation` saying why; the checkout is still read, so if the player
   pays it anyway, `OnPurchaseCompleted` reports it.
 - **When the reads stop on a failure** (the player's sign-in refused, a proxy in the way, a checkout the server did not keep),
@@ -324,14 +340,16 @@ not sell that item to the player again meanwhile: the store hands the purchase b
 
 **Flock Purchase**'s success pin can carry a purchase the store is still waiting to be paid for (a pending payment or a
 parent's approval): check *Is Purchase Paid* before handing anything over; On Store Purchase Completed follows once it is
-paid. After a paid purchase, the result's *Inventory* is filled only when **Has Inventory Row** is true and its *Wallet* only
+paid. A purchase refunded since is not paid either, and no event follows. After a paid purchase, the result's *Inventory* is filled only when **Has Inventory Row** is true and its *Wallet* only
 when **Has Wallet** is true; a web checkout's result carries neither, so read them again (**Flock Get Wallet**, **Flock Get
 Owned Item Counts**).
 
 Its failure pin carries the *Error*. Compare its *Store Failure Reason* with the **Flock Store Failure Reason** nodes
 (*Cancelled*, *Payment Declined*, *Already Owned*, *Already Pending*, *Product Unavailable*, *Store Unavailable*, *Not Signed
-In To The Store*, *Expired*, *Unknown*): any of those means nothing was charged. Then check *Outcome Unknown*, true when no
-answer said whether it was done. **Flock Get Store** → **Is Web Checkout** tells the two cases apart:
+In To The Store*, *Expired*, *Unknown*): any of those means nothing was charged so far. The item can be offered
+again, except after *Already Owned* (restore) and *Already Pending* (wait for it). A web
+checkout's *Payment Declined* and *Expired* set *Outcome Unknown* too, as its page may still be paid: On Store Purchase Completed
+reports it if it is. When the reason is empty, check *Outcome Unknown*, true when no answer said whether it was done. **Flock Get Store** → **Is Web Checkout** tells the two cases apart:
 
 - **A phone store** (Is Web Checkout false): the store already took the payment; only Flock's delivery is unknown. Tell the
   player it will arrive, run **Flock Restore Purchases** or wait for On Store Purchase Completed, and never offer the item

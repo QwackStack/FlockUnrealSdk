@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Auth/FlockAuthSession.h"
 #include "Http/FlockProviderBase.h"
+#include "Http/FlockRequestsInTurn.h"
 #include "Models/FlockCommandModels.h"
 #include "Models/FlockMultiplayerModels.h"
 
@@ -13,7 +14,7 @@
  * included, fails Cancelled without sending once that sign-in has ended. Every route is enveloped; a search is read and
  * cancelled by its own player only.
  */
-class FFlockMatchmakingRequests : public FFlockProviderBase
+class FFlockMatchmakingRequests : public FFlockProviderBase, public TSharedFromThis<FFlockMatchmakingRequests>
 {
 public:
 	using FOnTicket = TFunction<void(TFlockResult<FFlockMatchmakingTicketReading>)>;
@@ -29,8 +30,8 @@ public:
 	 */
 	FFlockRequestHandle Create(int32 SignInNumber, const TSharedRef<FJsonObject>& Body, FOnTicketsMade OnComplete);
 
-	/** The ticket, with its match once there is one. */
-	FFlockRequestHandle Read(int32 SignInNumber, const FString& TicketId, FOnTicket OnComplete);
+	/** The ticket, with its match once there is one. With bTryOnce, a failure is not tried again. */
+	FFlockRequestHandle Read(int32 SignInNumber, const FString& TicketId, FOnTicket OnComplete, bool bTryOnce = false);
 
 	/**
 	 * The player's search without its id: the one queued, else the latest, with its match once there is one. Refused
@@ -39,7 +40,7 @@ public:
 	 */
 	FFlockRequestHandle ReadCurrent(int32 SignInNumber, FOnTicket OnComplete, bool bTryOnce = false);
 
-	/** The game's queues, which need only the API key: the list is the game's, so a 401 is a refused key, never a lapsed sign-in. */
+	/** Every queue of the game, oldest first, read a page at a time when there are more than one read returns. They need only the API key: the list is the game's, so a 401 is a refused key, never a lapsed sign-in. */
 	FFlockRequestHandle ReadQueues(TFunction<void(TFlockResult<TArray<FFlockMatchmakingQueue>>)> OnComplete);
 
 	/**
@@ -48,7 +49,17 @@ public:
 	 */
 	FFlockRequestHandle Cancel(int32 SignInNumber, const FString& TicketId, FOnTicket OnComplete);
 
+	/**
+	 * Cancels the search of a sign-in that has ended, as the player it was, with the headers its last request here went out with.
+	 * Sent once, with nobody waiting for the answer; one that fails leaves the search to end by itself.
+	 */
+	void CancelForEndedSignIn(int32 SignInNumber, const FString& TicketId);
+
 private:
+	/** Reads the next queues after those Read, one page of FFlockMatchmakingQueueNames::MostQueuesListed at a time. */
+	void ReadMoreQueues(const TArray<FFlockMatchmakingQueue>& Read, const TSharedRef<FFlockRequestsInTurn>& InTurn,
+		TFunction<void(TFlockResult<TArray<FFlockMatchmakingQueue>>)> OnComplete);
+
 	FString Url(const FString& Path) const { return FString::Printf(TEXT("%s/%s"), *VersionedApiUrl, *Path); }
 
 	/** Sends one enveloped matchmaking request as the given sign-in, under the retry policy. */
@@ -60,6 +71,15 @@ private:
 
 	static FString ToJson(const TSharedRef<FJsonObject>& Object);
 
+	/** What a sign-in's requests last went out with, a renewed token included. */
+	struct FSentAs
+	{
+		int32 SignInNumber = 0;
+		TMap<FString, FString> Headers;
+	};
+
+	/** The latest sign-in that sent a request, and the one before it, whose search may still be cancelled. */
+	const TSharedRef<TArray<FSentAs>> SentAs = MakeShared<TArray<FSentAs>>();
 	TSharedRef<FFlockAuthSession> Session;
 	FString VersionedApiUrl;
 };

@@ -43,6 +43,20 @@ namespace
 					|| Asset.IsInstanceOf(UUserDefinedEnum::StaticClass());
 			});
 	}
+
+	/** True when an SDK before 1.38.2 made what the manifest records: it marked no asset, so none of them can be told from a game's. */
+	bool WasMadeBeforeAssetsWereMarked(const FFlockCodegenManifest& Manifest)
+	{
+		TArray<FString> Parts;
+		Manifest.SdkVersion.ParseIntoArray(Parts, TEXT("."));
+		if (Parts.Num() != 3)
+		{
+			return false;
+		}
+		const int32 Major = FCString::Atoi(*Parts[0]);
+		const int32 Minor = FCString::Atoi(*Parts[1]);
+		return Major < 1 || (Major == 1 && (Minor < 38 || (Minor == 38 && FCString::Atoi(*Parts[2]) < 2)));
+	}
 }
 
 FString FFlockCodegenRunner::FRunResult::Describe() const
@@ -50,6 +64,11 @@ FString FFlockCodegenRunner::FRunResult::Describe() const
 	if (!bSucceeded)
 	{
 		return FString::Printf(TEXT("Flock schema sync failed: %s"), *Error);
+	}
+	if (bAlreadyCurrent && !bProjectFilePatched)
+	{
+		return FString::Printf(TEXT("Flock schemas for %s are already up to date: %d template(s), %d config(s), %d shop(s). Nothing was written."),
+			*GameVersionId, TemplateCount, ConfigCount, ShopCount);
 	}
 	const FString WarningSuffix = Warnings.Num() > 0
 		? FString::Printf(TEXT(" (%d warning(s))"), Warnings.Num())
@@ -100,6 +119,33 @@ FFlockCodegenRunner::FRunResult FFlockCodegenRunner::EmitAll(const FFlockSchemaS
 
 	const UFlockConfig* Settings = GetDefault<UFlockConfig>();
 	const EFlockCodegenTarget Target = Settings ? Settings->CodegenTarget : EFlockCodegenTarget::Blueprint;
+
+	if (Snapshot.PlayerTemplates.IsEmpty() && Snapshot.GameConfigs.IsEmpty() && Snapshot.Shops.IsEmpty())
+	{
+		Result.Error = FString::Printf(TEXT("Game Version '%s' declares no templates, configs or shops, so nothing was generated and what the last sync "
+			"generated was left as it is. Check that Game Version in Project Settings > Plugins > Flock SDK Settings names the one your content is "
+			"in, or add content to it in the Flock dashboard, then sync again."), *Snapshot.GameVersionId);
+		return Result;
+	}
+
+	FFlockCodegenManifest Stored;
+	const bool bHasStored = FFlockCodegenManifest::TryRead(GeneratedCodeRoot, Stored);
+	if (bHasStored && Stored.WarningCount == 0
+		&& FFlockCodegenManifest::Compare(Stored, Snapshot, Target, GeneratedCodeRoot, ContentRoot) == EFlockCodegenDrift::Current)
+	{
+		Result.bAlreadyCurrent = true;
+		Result.bCppTarget = Target == EFlockCodegenTarget::Cpp;
+		if (Result.bCppTarget)
+		{
+			// The project's file is not one a sync generates, so its entry for the module is checked on its own.
+			Result.ModuleName = FFlockCppModuleEmitter::ModuleNameFromRoot(GeneratedCodeRoot);
+			Result.bSucceeded = FFlockCppModuleEmitter::RegisterModule(ProjectFilePath, Result.ModuleName, Result.bProjectFilePatched, Result.Error);
+			return Result;
+		}
+		Result.bSucceeded = true;
+		return Result;
+	}
+	const bool bReplaceUnmarked = bHasStored && WasMadeBeforeAssetsWereMarked(Stored);
 
 	// The C++ skeleton goes first, and a failure here aborts before anything else runs. A generated module
 	// that will not compile breaks the whole project's build rather than one feature, so there is no
@@ -175,7 +221,7 @@ FFlockCodegenRunner::FRunResult FFlockCodegenRunner::EmitAll(const FFlockSchemaS
 	// The catalog first: it is the browsable record of what this sync saw, and is useful even if a later
 	// emitter has trouble.
 	FString CatalogError;
-	if (!FFlockCatalogBuilder::Save(Snapshot, ContentRoot, CatalogError))
+	if (!FFlockCatalogBuilder::Save(Snapshot, ContentRoot, CatalogError, bReplaceUnmarked))
 	{
 		Result.Warnings.Add(FString::Printf(TEXT("Content catalog: %s"), *CatalogError));
 	}
@@ -200,7 +246,7 @@ FFlockCodegenRunner::FRunResult FFlockCodegenRunner::EmitAll(const FFlockSchemaS
 	// supply.
 	FString StructError;
 	const FFlockStructEmitter::FEmitResult Structs =
-		FFlockStructEmitter::Emit(Snapshot, ContentRoot, StructError);
+		FFlockStructEmitter::Emit(Snapshot, ContentRoot, StructError, bReplaceUnmarked);
 	Result.Warnings.Append(Structs.Warnings);
 	Result.StructCount = Structs.StructCount;
 	if (!StructError.IsEmpty())
@@ -209,7 +255,7 @@ FFlockCodegenRunner::FRunResult FFlockCodegenRunner::EmitAll(const FFlockSchemaS
 	}
 
 	FString EnumError;
-	const FFlockEnumEmitter::FEmitResult Enums = FFlockEnumEmitter::Emit(Snapshot, ContentRoot, EnumError);
+	const FFlockEnumEmitter::FEmitResult Enums = FFlockEnumEmitter::Emit(Snapshot, ContentRoot, EnumError, bReplaceUnmarked);
 	Result.Warnings.Append(Enums.Warnings);
 	Result.EnumCount = Enums.EnumCount();
 	if (!EnumError.IsEmpty())
@@ -238,7 +284,7 @@ FFlockCodegenRunner::FRunResult FFlockCodegenRunner::EmitAll(const FFlockSchemaS
 
 	FString LibraryError;
 	const FFlockFunctionLibraryEmitter::FEmitResult Library = FFlockFunctionLibraryEmitter::Emit(
-		Snapshot, ContentRoot, Structs.StructById, Lookups, LibraryError);
+		Snapshot, ContentRoot, Structs.StructById, Lookups, LibraryError, bReplaceUnmarked);
 	Result.Warnings.Append(Library.Warnings);
 	Result.FunctionCount = Library.FunctionCount;
 	if (!LibraryError.IsEmpty())
@@ -251,7 +297,7 @@ FFlockCodegenRunner::FRunResult FFlockCodegenRunner::EmitAll(const FFlockSchemaS
 	// and the reason the rest of the tier exists.
 	FString MacroError;
 	const FFlockMacroLibraryEmitter::FEmitResult Macros = FFlockMacroLibraryEmitter::Emit(
-		Snapshot, ContentRoot, Library, MacroError);
+		Snapshot, ContentRoot, Library, MacroError, bReplaceUnmarked);
 	Result.Warnings.Append(Macros.Warnings);
 	Result.MacroCount = Macros.MacroCount;
 	if (!MacroError.IsEmpty())
@@ -270,8 +316,12 @@ FFlockCodegenRunner::FRunResult FFlockCodegenRunner::EmitAll(const FFlockSchemaS
 		return Result;
 	}
 
+	FFlockCodegenManifest Written = FFlockCodegenManifest::FromSnapshot(Snapshot);
+	Written.Target = FFlockCodegenManifest::NameOf(Target);
+	Written.OutputHash = FFlockCodegenManifest::HashOutput(GeneratedCodeRoot, ContentRoot);
+	Written.WarningCount = Result.Warnings.Num();
 	FString ManifestError;
-	if (!FFlockCodegenManifest::Write(GeneratedCodeRoot, FFlockCodegenManifest::FromSnapshot(Snapshot), ManifestError))
+	if (!FFlockCodegenManifest::Write(GeneratedCodeRoot, Written, ManifestError))
 	{
 		// Fatal: without a manifest nothing can tell whether the generated code is current, which is worse
 		// than a failed sync because it is silent.

@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Models/FlockMultiplayerModels.h"
+#include "Multiplayer/FlockMultiplayerSession.h"
 #include "Multiplayer/FlockParty.h"
 #include "FlockPartyTestListener.generated.h"
 
@@ -21,6 +22,9 @@ public:
 	TWeakObjectPtr<UFlockParty> Party;
 	int32 MembersChanged = 0;
 	int32 LeaderChanged = 0;
+	int32 SettingsChanged = 0;
+	/** Each session the party's members were told of, by id. */
+	TArray<FString> SessionsHosted;
 	TArray<EFlockPartyEndReason> Ended;
 	/** What the party's own state said inside each Ended handler: a handler must find it over. */
 	TArray<bool> EndedSawPartyOver;
@@ -41,6 +45,8 @@ public:
 		InParty->OnMembersChanged.AddDynamic(this, &UFlockPartyTestListener::HandleMembersChanged);
 		InParty->OnLeaderChanged.AddDynamic(this, &UFlockPartyTestListener::HandleLeaderChanged);
 		InParty->OnEnded.AddDynamic(this, &UFlockPartyTestListener::HandleEnded);
+		InParty->OnSettingsChanged.AddDynamic(this, &UFlockPartyTestListener::HandleSettingsChanged);
+		InParty->OnSessionHosted.AddDynamic(this, &UFlockPartyTestListener::HandleSessionHosted);
 		InParty->OnSearchStarted.AddDynamic(this, &UFlockPartyTestListener::HandleSearchStarted);
 		InParty->OnSearchEnded.AddDynamic(this, &UFlockPartyTestListener::HandleSearchEnded);
 	}
@@ -62,6 +68,26 @@ public:
 	{
 		SearchHeard.Add(TEXT("ended ") + Result.Outcome);
 		SearchesEnded.Add(Result);
+		if (AlsoInHandler)
+		{
+			AlsoInHandler();
+		}
+	}
+
+	UFUNCTION()
+	void HandleSettingsChanged()
+	{
+		++SettingsChanged;
+		if (AlsoInHandler)
+		{
+			AlsoInHandler();
+		}
+	}
+
+	UFUNCTION()
+	void HandleSessionHosted(UFlockMultiplayerSession* Hosted)
+	{
+		SessionsHosted.Add(Hosted != nullptr ? Hosted->GetId() : FString());
 		if (AlsoInHandler)
 		{
 			AlsoInHandler();

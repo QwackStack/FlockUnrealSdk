@@ -8,6 +8,8 @@
 #include "Models/FlockStructuredData.h"
 #include "FlockStructLibrary.generated.h"
 
+class UFlockLocalPlayer;
+
 /**
  * The wildcard bridge between a provider's flattened data and a generated Blueprint struct.
  *
@@ -20,7 +22,7 @@
  * per entity, so a graph sees `Get Player Progress` / `Update Player Progress` rather than these. They
  * stay public because they also work by hand against a struct you authored yourself.
  *
- * Round trip: **Flock Data To Struct** → *Set members in struct* → **Flock Struct To Command Data** →
+ * Round trip: **Flock Data To Struct** → *Set members in struct* → **Flock Struct To Save Data** →
  * Flock Update Player Data. Member names go out to the server as spelled, unless the struct registered wire
  * names (a generated C++ struct does), so a struct you author yourself names its members as its template does.
  */
@@ -48,4 +50,19 @@ public:
 		meta = (CustomStructureParam = "Struct", DisplayName = "Flock Struct To Command Data"))
 	static FFlockCommandData StructToCommandData(const int32& Struct);
 	DECLARE_FUNCTION(execStructToCommandData);
+
+	/**
+	 * Flock Struct To Command Data for saving back a row the struct was read from, as the generated Save does: where the row holds a
+	 * value the struct could not take (text where its member is a number) and the graph left the member as it was read, what the row
+	 * holds is sent rather than the 0, false or empty read in its place. PlayerDataId is that row, read since this player signed in;
+	 * for any other row this is Flock Struct To Command Data.
+	 */
+	UFUNCTION(BlueprintPure, CustomThunk, Category = "Flock|Commands",
+		meta = (WorldContext = "WorldContextObject", CustomStructureParam = "Struct", AdvancedDisplay = "LocalPlayer", DisplayName = "Flock Struct To Save Data"))
+	static FFlockCommandData StructToSaveData(const UObject* WorldContextObject, const FString& PlayerDataId, const int32& Struct, UFlockLocalPlayer* LocalPlayer = nullptr);
+	DECLARE_FUNCTION(execStructToSaveData);
+
+	/** StructToSaveData for C++, where the struct's type is known. */
+	static FFlockCommandData MakeSaveData(const UObject* WorldContextObject, const FString& PlayerDataId, const UScriptStruct* StructType, const void* Struct,
+		const UFlockLocalPlayer* LocalPlayer = nullptr);
 };

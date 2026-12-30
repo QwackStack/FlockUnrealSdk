@@ -8,7 +8,7 @@
 
 namespace
 {
-	const FString GameVersionHeader = TEXT("X-Game-Version-ID");
+	const TCHAR* const NoLongerAllowed = TEXT("The player's answer no longer allows this recording to be sent.");
 }
 
 FProtokitePlaytestRecordingUploads::FProtokitePlaytestRecordingUploads(const TSharedRef<FProtokiteClient>& InClient,
@@ -19,21 +19,9 @@ FProtokitePlaytestRecordingUploads::FProtokitePlaytestRecordingUploads(const TSh
 {
 }
 
-TMap<FString, FString> FProtokitePlaytestRecordingUploads::MakeUploadHeaders(const TMap<FString, FString>& LaunchHeaders,
-	const FString& SessionGameVersionId)
-{
-	TMap<FString, FString> Headers = LaunchHeaders;
-	if (!SessionGameVersionId.IsEmpty())
-	{
-		// The key stays this launch's -- a saved session never holds one -- while the version becomes the session's.
-		Headers.Add(GameVersionHeader, SessionGameVersionId);
-	}
-	return Headers;
-}
-
 void FProtokitePlaytestRecordingUploads::UploadOne(const TSharedRef<FProtokitePlaytestRecordingRun>& Run,
 	const FProtokitePlaytestRecordingSession& Session, const TMap<FString, FString>& LaunchHeaders,
-	TFunction<void(FProtokitePlaytestRecordingUploadOutcome)> OnDone)
+	TFunction<void(FProtokitePlaytestRecordingUploadOutcome)> OnDone, TFunction<bool()> MayBeSent)
 {
 	FProtokitePlaytestRecordingUploadOutcome Refused;
 
@@ -45,7 +33,9 @@ void FProtokitePlaytestRecordingUploads::UploadOne(const TSharedRef<FProtokitePl
 		return;
 	}
 
-	AskForLinkAndSend(Run, Session, MakeUploadHeaders(LaunchHeaders, Session.FlockGameVersionId), 0, MoveTemp(OnDone));
+	// The key stays this launch's -- a saved session never holds one -- while the version becomes the session's.
+	AskForLinkAndSend(Run, Session, FProtokiteClient::HeadersNamingTheVersion(LaunchHeaders, Session.FlockGameVersionId), 0, MoveTemp(OnDone),
+		MoveTemp(MayBeSent));
 }
 
 namespace
@@ -71,7 +61,7 @@ namespace
 
 void FProtokitePlaytestRecordingUploads::AskForLinkAndSend(const TSharedRef<FProtokitePlaytestRecordingRun>& Run,
 	const FProtokitePlaytestRecordingSession& Session, const TMap<FString, FString>& UploadHeaders, int32 AttemptsSoFar,
-	TFunction<void(FProtokitePlaytestRecordingUploadOutcome)> OnDone)
+	TFunction<void(FProtokitePlaytestRecordingUploadOutcome)> OnDone, TFunction<bool()> MayBeSent)
 {
 	const FString VideoFilePath = Run->GetVideoFilePath();
 	const int32 Attempt = AttemptsSoFar + 1;
@@ -82,7 +72,7 @@ void FProtokitePlaytestRecordingUploads::AskForLinkAndSend(const TSharedRef<FPro
 
 	Client->RequestRecordingUploadLink(Session.ProtokiteApiUrl, UploadHeaders, Session.ProtokiteSessionId,
 		ProtokitePlaytestRecordingContentTypes::WebM,
-		[WeakSelf, Run, Session, UploadHeaders, Attempt, VideoFilePath, OnDone]
+		[WeakSelf, Run, Session, UploadHeaders, Attempt, VideoFilePath, OnDone, MayBeSent]
 		(TFlockResult<FProtokitePlaytestRecordingUploadLink> Link)
 		{
 			const TSharedPtr<FProtokitePlaytestRecordingUploads> Self = WeakSelf.Pin();
@@ -93,6 +83,14 @@ void FProtokitePlaytestRecordingUploads::AskForLinkAndSend(const TSharedRef<FPro
 
 			FProtokitePlaytestRecordingUploadOutcome Outcome;
 			Outcome.LinkRequests = Attempt;
+
+			// The player may have answered while the link was on its way, or before it was asked for.
+			if (MayBeSent && !MayBeSent())
+			{
+				Outcome.Error = NoLongerAllowed;
+				OnDone(Outcome);
+				return;
+			}
 
 			if (!Link.IsSuccess())
 			{
@@ -105,7 +103,7 @@ void FProtokitePlaytestRecordingUploads::AskForLinkAndSend(const TSharedRef<FPro
 
 			Self->Uploader->UploadFile(Link.Value.UploadUrl, VideoFilePath, ProtokitePlaytestRecordingContentTypes::WebM,
 				Self->UploadTimeoutSeconds, nullptr,
-				[WeakSelf, Run, Session, UploadHeaders, Attempt, VideoFilePath, OnDone](FFlockFileUploadOutcome Sent)
+				[WeakSelf, Run, Session, UploadHeaders, Attempt, VideoFilePath, OnDone, MayBeSent](FFlockFileUploadOutcome Sent)
 				{
 					const TSharedPtr<FProtokitePlaytestRecordingUploads> SelfAgain = WeakSelf.Pin();
 					if (!SelfAgain.IsValid())
@@ -149,7 +147,7 @@ void FProtokitePlaytestRecordingUploads::AskForLinkAndSend(const TSharedRef<FPro
 						// another rather than sending to the same address again.
 						SelfAgain->Logger->LogDebug(FString::Printf(
 							TEXT("%s Asking for a fresh link and trying once more."), *Outcome.Error));
-						SelfAgain->AskForLinkAndSend(Run, Session, UploadHeaders, Attempt, OnDone);
+						SelfAgain->AskForLinkAndSend(Run, Session, UploadHeaders, Attempt, OnDone, MayBeSent);
 						return;
 					}
 
@@ -158,13 +156,13 @@ void FProtokitePlaytestRecordingUploads::AskForLinkAndSend(const TSharedRef<FPro
 						TEXT("%s The recording is kept for a later launch to upload."), *Outcome.Error));
 					OnDone(Outcome);
 				});
-		});
+		}, MayBeSent);
 }
 
 void FProtokitePlaytestRecordingUploads::UploadEveryOneWaiting(const FString& RecordingsFolder,
 	const TMap<FString, FString>& LaunchHeaders, TFunction<void(int32, int32)> OnDone,
 	TFunction<void(const FString&)> OnEachStarted,
-	TFunction<void(const FString&, const FProtokitePlaytestRecordingUploadOutcome&)> OnEachFinished)
+	TFunction<void(const FString&, const FProtokitePlaytestRecordingUploadOutcome&)> OnEachFinished, TFunction<bool()> MayBeSent)
 {
 	const TArray<FProtokitePlaytestRecordingWaitingToUpload> Waiting =
 		FProtokitePlaytestRecordingsFolder::FindRecordingsWaitingToUpload(RecordingsFolder);
@@ -182,7 +180,7 @@ void FProtokitePlaytestRecordingUploads::UploadEveryOneWaiting(const FString& Re
 	// each upload's completion holds it strongly, so it is freed with the last completion rather than never.
 	const TSharedRef<TFunction<void()>> UploadNext = MakeShared<TFunction<void()>>();
 	const TWeakPtr<TFunction<void()>> WeakUploadNext = UploadNext;
-	*UploadNext = [WeakSelf, ToUpload, Uploaded, Left, Next, LaunchHeaders, WeakUploadNext, OnDone, OnEachStarted, OnEachFinished]()
+	*UploadNext = [WeakSelf, ToUpload, Uploaded, Left, Next, LaunchHeaders, WeakUploadNext, OnDone, OnEachStarted, OnEachFinished, MayBeSent]()
 	{
 		const TSharedPtr<FProtokitePlaytestRecordingUploads> Self = WeakSelf.Pin();
 		if (!Self.IsValid())
@@ -193,6 +191,11 @@ void FProtokitePlaytestRecordingUploads::UploadEveryOneWaiting(const FString& Re
 		while (*Next < ToUpload->Num())
 		{
 			const FProtokitePlaytestRecordingWaitingToUpload Recording = (*ToUpload)[(*Next)++];
+			if (MayBeSent && !MayBeSent())
+			{
+				++(*Left);
+				continue;
+			}
 
 			// Taking hold is what says no other launch is uploading this one. One it holds is left alone.
 			const TSharedPtr<FProtokitePlaytestRecordingRun> Run = FProtokitePlaytestRecordingRun::ClaimEnded(Recording.RunFolder);
@@ -228,7 +231,7 @@ void FProtokitePlaytestRecordingUploads::UploadEveryOneWaiting(const FString& Re
 						++(*Left);
 					}
 					(*ThisStep)();
-				});
+				}, MayBeSent);
 			return;
 		}
 

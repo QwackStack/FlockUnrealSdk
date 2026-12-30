@@ -32,6 +32,7 @@ void FFlockPlayerProvider::GetDataById(const FString& PlayerDataId, TFunction<vo
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	const FString Url = MakeUrl(FlockEndpoints::PlayerDataById(PlayerDataId));
+	const TWeakPtr<FFlockPlayerProvider> WeakSelf = AsShared();
 
 	// Enveloped ({error,response,result}); never cached — a direct row read is always fresh. Sent only while the sign-in
 	// current now lasts, the token read on each attempt.
@@ -40,7 +41,19 @@ void FFlockPlayerProvider::GetDataById(const FString& PlayerDataId, TFunction<vo
 		{
 			return ClientRef->Get<FFlockPlayerData>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		}),
-		MoveTemp(OnComplete), TEXT("Fetch player data"));
+		[WeakSelf, OnComplete = MoveTemp(OnComplete)](TFlockResult<FFlockPlayerData> Result)
+		{
+			const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin();
+			if (Self.IsValid() && Result.bSuccess)
+			{
+				Self->RememberWhatWasRead(Result.Value);
+			}
+			if (OnComplete)
+			{
+				OnComplete(MoveTemp(Result));
+			}
+		},
+		TEXT("Fetch player data"));
 }
 
 void FFlockPlayerProvider::GetAllData(const FString& PlayerId, int32 Page, int32 Limit,
@@ -61,6 +74,7 @@ void FFlockPlayerProvider::ReadDataPage(const FString& PlayerId, int32 SignInNum
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	const FString Url = MakeUrl(Path);
+	const TWeakPtr<FFlockPlayerProvider> WeakSelf = AsShared();
 
 	// Bare paginated ({items,total,page,limit}); never cached. GetPaged returns the template page — copy it
 	// into the concrete, Blueprint-able page struct. Sent only while SignInNumber lasts, the token read on each attempt.
@@ -83,7 +97,21 @@ void FFlockPlayerProvider::ReadDataPage(const FString& PlayerId, int32 SignInNum
 					OnAttempt(TFlockResult<FFlockPlayerDataPage>::Ok(Page));
 				});
 		}),
-		MoveTemp(OnComplete), TEXT("Fetch player data list"));
+		[WeakSelf, OnComplete = MoveTemp(OnComplete)](TFlockResult<FFlockPlayerDataPage> Result)
+		{
+			if (const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin())
+			{
+				for (const FFlockPlayerData& Row : Result.Value.Items)
+				{
+					Self->RememberWhatWasRead(Row);
+				}
+			}
+			if (OnComplete)
+			{
+				OnComplete(MoveTemp(Result));
+			}
+		},
+		TEXT("Fetch player data list"));
 }
 
 void FFlockPlayerProvider::GetMyData(int32 Page, int32 Limit,
@@ -113,14 +141,20 @@ void FFlockPlayerProvider::GetMyDataByTemplate(const FString& PlayerTemplateId, 
 	}
 
 	const FString TemplateId = PlayerTemplateId;
-	GetOrFetchPlayerData(PlayerId,
-		[TemplateId, OnComplete](TFlockResult<TMap<FString, FFlockPlayerData>> Result)
+	// The records kept may be older than this one (made since by the game's server, another device or a command), so a
+	// template missing from them is asked for again.
+	const TMap<FString, FFlockPlayerData>* Kept = PlayerDataByPlayer.Find(PlayerId);
+	const bool bAskAgain = Kept != nullptr && !Kept->Contains(TemplateId) && IsServerReachable();
+	TFunction<void(TFlockResult<TMap<FString, FFlockPlayerData>>)> Answer =
+		[TemplateId, bAskAgain, OnComplete](TFlockResult<TMap<FString, FFlockPlayerData>> Result)
 		{
 			if (!OnComplete)
 			{
 				return;
 			}
-			if (!Result.bSuccess)
+			// With no connection the records kept are the answer: the player has none for this template.
+			const bool bNoConnection = Result.Error.Type == EFlockErrorType::Connection || Result.Error.Type == EFlockErrorType::Timeout;
+			if (!Result.bSuccess && !(bAskAgain && bNoConnection))
 			{
 				OnComplete(TFlockResult<FFlockPlayerData>::Fail(Result.Error));
 				return;
@@ -133,7 +167,13 @@ void FFlockPlayerProvider::GetMyDataByTemplate(const FString& PlayerTemplateId, 
 			// No row for this template yet — Ok with an empty record (empty Id) rather than a failure,
 			// because not having written one is a normal state and not an error the caller can act on.
 			OnComplete(TFlockResult<FFlockPlayerData>::Ok(FFlockPlayerData()));
-		});
+		};
+	if (bAskAgain)
+	{
+		FetchPlayerData(PlayerId, MoveTemp(Answer));
+		return;
+	}
+	GetOrFetchPlayerData(PlayerId, MoveTemp(Answer));
 }
 
 void FFlockPlayerProvider::GetMyDataByTag(const FString& Tag, TFunction<void(TFlockResult<FFlockPlayerData>)> OnComplete)
@@ -181,7 +221,7 @@ void FFlockPlayerProvider::GetWallet(TFunction<void(TFlockResult<FFlockWallet>)>
 		{
 			OnComplete(TFlockResult<FFlockWallet>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Validation,
 				TEXT("The signed-in player has no wallet in this Game Version"),
-				TEXT("The server makes a player's wallet when the player registers, from the Game Version's currency template, so a player who registered before that template existed, or under another Game Version, has none. Create the currency template first, then register the player under this build's Game Version."))));
+				FFlockErrorHints::NoWalletInThisVersion())));
 			return;
 		}
 		OnComplete(TFlockResult<FFlockWallet>::Ok(FFlockWallet::From(Result.Value)));
@@ -192,6 +232,7 @@ void FFlockPlayerProvider::GetWallet(TFunction<void(TFlockResult<FFlockWallet>)>
 
 void FFlockPlayerProvider::GetTemplates(TFunction<void(TFlockResult<TArray<FFlockPlayerTemplateSchema>>)> OnComplete)
 {
+	ForgetAnswersReadOffline();
 	if (bAllTemplatesFetched)
 	{
 		if (OnComplete)
@@ -226,10 +267,14 @@ void FFlockPlayerProvider::GetTemplates(TFunction<void(TFlockResult<TArray<FFloc
 			{
 				return;
 			}
-			if (Result.bSuccess)
+			Self->TemplateListInFlight.Complete(Key, Result);
+		},
+		[WeakSelf](const TArray<FFlockPlayerTemplateSchema>& Read)
+		{
+			if (const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin())
 			{
 				Self->AllTemplateIds.Reset();
-				for (const FFlockPlayerTemplateSchema& Template : Result.Value)
+				for (const FFlockPlayerTemplateSchema& Template : Read)
 				{
 					Self->IndexTemplate(Template);
 					if (!Template.Id.IsEmpty())
@@ -239,7 +284,6 @@ void FFlockPlayerProvider::GetTemplates(TFunction<void(TFlockResult<TArray<FFloc
 				}
 				Self->bAllTemplatesFetched = true;
 			}
-			Self->TemplateListInFlight.Complete(Key, Result);
 		});
 }
 
@@ -249,6 +293,7 @@ void FFlockPlayerProvider::GetTemplateById(const FString& PlayerTemplateId, TFun
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FFlockPlayerTemplateSchema* Cached = TemplatesById.Find(PlayerTemplateId))
 	{
 		if (OnComplete)
@@ -262,6 +307,7 @@ void FFlockPlayerProvider::GetTemplateById(const FString& PlayerTemplateId, TFun
 	const FString Url = MakeUrl(FlockEndpoints::PlayerTemplateById(PlayerTemplateId));
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockPlayerProvider> WeakSelf = AsShared();
+	const int32 ClearsWhenSent = GetClears();
 
 	// Memoize only: a single by-id template read is not worth a snapshot entry — the all-templates
 	// fetch is the one that has to survive an outage.
@@ -270,11 +316,11 @@ void FFlockPlayerProvider::GetTemplateById(const FString& PlayerTemplateId, TFun
 		{
 			return ClientRef->Get<FFlockPlayerTemplateSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
-		[WeakSelf, OnComplete](TFlockResult<FFlockPlayerTemplateSchema> Result)
+		[WeakSelf, ClearsWhenSent, OnComplete](TFlockResult<FFlockPlayerTemplateSchema> Result)
 		{
 			if (const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess)
+				if (Result.bSuccess && Self->GetClears() == ClearsWhenSent)
 				{
 					Self->IndexTemplate(Result.Value);
 				}
@@ -293,6 +339,7 @@ void FFlockPlayerProvider::GetTemplateByName(const FString& Name, TFunction<void
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FString* Id = TemplateIdByName.Find(Name))
 	{
 		if (const FFlockPlayerTemplateSchema* Cached = TemplatesById.Find(*Id))
@@ -309,17 +356,18 @@ void FFlockPlayerProvider::GetTemplateByName(const FString& Name, TFunction<void
 	const FString Url = MakeUrl(FlockEndpoints::PlayerTemplateByName(Name));
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockPlayerProvider> WeakSelf = AsShared();
+	const int32 ClearsWhenSent = GetClears();
 
 	Execute<FFlockPlayerTemplateSchema>(
 		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<FFlockPlayerTemplateSchema>)> OnAttempt)
 		{
 			return ClientRef->Get<FFlockPlayerTemplateSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
-		[WeakSelf, OnComplete](TFlockResult<FFlockPlayerTemplateSchema> Result)
+		[WeakSelf, ClearsWhenSent, OnComplete](TFlockResult<FFlockPlayerTemplateSchema> Result)
 		{
 			if (const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess)
+				if (Result.bSuccess && Self->GetClears() == ClearsWhenSent)
 				{
 					Self->IndexTemplate(Result.Value);
 				}
@@ -376,13 +424,29 @@ void FFlockPlayerProvider::GetTemplatePlayerData(const FString& PlayerTemplateId
 	const FString Url = MakeUrl(FlockEndpoints::PlayerTemplateData(PlayerTemplateId));
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 
+	const TWeakPtr<FFlockPlayerProvider> WeakSelf = AsShared();
+
 	// Enveloped list; never cached (a template's rows change as players play).
 	Execute<TArray<FFlockPlayerData>>(
 		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<TArray<FFlockPlayerData>>)> OnAttempt)
 		{
 			return ClientRef->GetList<FFlockPlayerData>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
-		MoveTemp(OnComplete), TEXT("Fetch player data for template"));
+		[WeakSelf, OnComplete = MoveTemp(OnComplete)](TFlockResult<TArray<FFlockPlayerData>> Result)
+		{
+			if (const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin())
+			{
+				for (const FFlockPlayerData& Row : Result.Value)
+				{
+					Self->RememberWhatWasRead(Row);
+				}
+			}
+			if (OnComplete)
+			{
+				OnComplete(MoveTemp(Result));
+			}
+		},
+		TEXT("Fetch player data for template"));
 }
 
 // ─────────────────────────────────────── Bans ──────────────────────────────────
@@ -425,12 +489,27 @@ void FFlockPlayerProvider::GetBan(const FString& PlayerId, TFunction<void(TFlock
 
 // ────────────────────────── Game-commands write-through seam ───────────────────
 
+namespace
+{
+	/**
+	 * Two money answers can arrive in the opposite order to the one the server wrote them in: the older never replaces the newer.
+	 * False when there is none to replace, or a time cannot be read.
+	 */
+	bool IsOlderThan(const FFlockPlayerData& Row, const FFlockPlayerData* Kept)
+	{
+		FDateTime KeptAt;
+		FDateTime RowAt;
+		return Kept && FDateTime::ParseIso8601(*Kept->UpdatedAt, KeptAt) && FDateTime::ParseIso8601(*Row.UpdatedAt, RowAt) && RowAt < KeptAt;
+	}
+}
+
 void FFlockPlayerProvider::ApplyServerPlayerData(const FFlockPlayerData& Row)
 {
 	if (Row.PlayerId.IsEmpty())
 	{
 		return;
 	}
+	RememberWhatWasRead(Row);
 	// Newer than any read of player data already on its way: that read is not kept, and a read from now on is sent afresh.
 	DropReadsOnTheirWay(Row.PlayerId);
 	if (Row.Id.IsEmpty() || Row.PlayerTemplateId.IsEmpty())
@@ -441,16 +520,9 @@ void FFlockPlayerProvider::ApplyServerPlayerData(const FFlockPlayerData& Row)
 	// off a single row, and every other template would then read as absent without a refetch.
 	if (TMap<FString, FFlockPlayerData>* Rows = PlayerDataByPlayer.Find(Row.PlayerId))
 	{
-		// Two money answers can arrive in the opposite order to the one the server wrote them in: the older never replaces
-		// the newer. A row whose time cannot be read replaces the cached one, as before.
-		if (const FFlockPlayerData* Cached = Rows->Find(Row.PlayerTemplateId))
+		if (IsOlderThan(Row, Rows->Find(Row.PlayerTemplateId)))
 		{
-			FDateTime CachedAt;
-			FDateTime RowAt;
-			if (FDateTime::ParseIso8601(*Cached->UpdatedAt, CachedAt) && FDateTime::ParseIso8601(*Row.UpdatedAt, RowAt) && RowAt < CachedAt)
-			{
-				return;
-			}
+			return;
 		}
 		// A refusal describes the one write it came back with, never the row a later read finds.
 		FFlockPlayerData Kept = Row;
@@ -477,6 +549,44 @@ bool FFlockPlayerProvider::TryGetCachedRow(const FString& PlayerDataId, FFlockPl
 		}
 	}
 	return false;
+}
+
+bool FFlockPlayerProvider::TryGetLastReadData(const FString& PlayerDataId, FFlockStructuredData& OutData) const
+{
+	const FFlockPlayerData* Row = LastReadSignIn == Session->GetSignInNumber() ? LastReadRows.Find(PlayerDataId) : nullptr;
+	if (!Row)
+	{
+		return false;
+	}
+	OutData = Row->Data;
+	return true;
+}
+
+void FFlockPlayerProvider::RememberWhatWasRead(const FFlockPlayerData& Row)
+{
+	const FString PlayerId = Session->GetPlayerId();
+	if (Row.Id.IsEmpty() || PlayerId.IsEmpty() || !Row.PlayerId.Equals(PlayerId, ESearchCase::CaseSensitive))
+	{
+		return;
+	}
+	if (LastReadSignIn != Session->GetSignInNumber())
+	{
+		LastReadSignIn = Session->GetSignInNumber();
+		LastReadRows.Reset();
+	}
+	if (!IsOlderThan(Row, LastReadRows.Find(Row.Id)))
+	{
+		LastReadRows.Add(Row.Id, Row);
+	}
+}
+
+void FFlockPlayerProvider::RememberWhatWasWritten(const FString& PlayerDataId, const TSharedRef<FJsonObject>& Fields)
+{
+	FFlockPlayerData* Row = LastReadSignIn == Session->GetSignInNumber() ? LastReadRows.Find(PlayerDataId) : nullptr;
+	if (Row && Fields->Values.Num() > 0)
+	{
+		Row->Data.OverlayFields(Fields);
+	}
 }
 
 void FFlockPlayerProvider::EvictPlayerCacheByRow(const FString& PlayerDataId)
@@ -509,12 +619,17 @@ void FFlockPlayerProvider::EvictPlayerCacheByRow(const FString& PlayerDataId)
 	}
 }
 
-void FFlockPlayerProvider::ClearCache()
+void FFlockPlayerProvider::ForgetWhatIsInMemory()
 {
 	TemplatesById.Reset();
 	TemplateIdByName.Reset();
 	bAllTemplatesFetched = false;
 	AllTemplateIds.Reset();
+}
+
+void FFlockPlayerProvider::ClearCache()
+{
+	ForgetWhatIsInMemory();
 	ClearPlayerDataCache();
 	DeleteSnapshotCategory(SnapshotCategory);
 }
@@ -578,6 +693,11 @@ void FFlockPlayerProvider::GetOrFetchPlayerData(const FString& PlayerId, TFuncti
 		}
 		return;
 	}
+	FetchPlayerData(PlayerId, MoveTemp(OnComplete));
+}
+
+void FFlockPlayerProvider::FetchPlayerData(const FString& PlayerId, TFunction<void(TFlockResult<TMap<FString, FFlockPlayerData>>)> OnComplete)
+{
 	// Coalesce concurrent asks for the same player: only the first caller kicks off the paged fetch. A read sent under a sign-in
 	// that has ended (the same player signing in again) is not joined: its later pages are refused, so this one goes out afresh.
 	if (const TSharedRef<FPlayerDataRead>* OnItsWay = PlayerDataReads.Find(PlayerId))
@@ -661,7 +781,15 @@ void FFlockPlayerProvider::FinishPlayerDataRead(const FString& PlayerId, const T
 	// An answer sent before a drop or a server row may be older than either, so it goes to its callers but is not kept.
 	if (Result.bSuccess && Read->DropsWhenSent == PlayerDataDrops)
 	{
-		PlayerDataByPlayer.Add(PlayerId, Result.Value);
+		// Records already kept stay as they are: they may hold a write the server has not answered yet.
+		TMap<FString, FFlockPlayerData>& Kept = PlayerDataByPlayer.FindOrAdd(PlayerId);
+		for (const TPair<FString, FFlockPlayerData>& Row : Result.Value)
+		{
+			if (!Kept.Contains(Row.Key))
+			{
+				Kept.Add(Row.Key, Row.Value);
+			}
+		}
 	}
 	TArray<TFunction<void(TFlockResult<TMap<FString, FFlockPlayerData>>)>> Waiters = MoveTemp(Read->Waiters);
 	Read->Waiters.Reset();

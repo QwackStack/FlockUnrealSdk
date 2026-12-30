@@ -215,6 +215,82 @@ bool FFlockEnumEmptyTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ── A graph remembers a picked member by its engine-given name, so a sync never hands that name to another member ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockEnumPickedMemberTest, "Flock.Editor.EnumEmitter.APickedMemberStaysItselfAcrossSyncs",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockEnumPickedMemberTest::RunTest(const FString& Parameters)
+{
+	UPackage* Outer = NewObject<UPackage>(nullptr, *FString::Printf(TEXT("/Temp/FlockPicked_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Digits)), RF_Transient);
+	const auto NameOf = [](const FFlockEnumEmitter::FEnumResult& Built, const FString& DisplayName)
+	{
+		for (int32 Index = 0; Index < MemberCount(Built.Enum); ++Index)
+		{
+			if (DisplayNameAt(Built.Enum, Index).Equals(DisplayName, ESearchCase::CaseSensitive))
+			{
+				// The wire values are in the enum's order: the lookup function pairs them by index.
+				return Built.Enum->GetNameStringByIndex(Index) + TEXT(" ") + Built.WireValueByDisplayName[Index].Value;
+			}
+		}
+		return FString();
+	};
+	TArray<FString> Warnings;
+	const auto Sync = [Outer, &Warnings](const TArray<TPair<FString, FString>>& Members)
+	{
+		return FFlockEnumEmitter::BuildEnum(Outer, TEXT("FlockPicked"), Members, Warnings);
+	};
+
+	const FFlockEnumEmitter::FEnumResult First = Sync({ { TEXT("Gold"), TEXT("gold") }, { TEXT("Shard"), TEXT("shard") } });
+	const FString Gold = NameOf(First, TEXT("Gold"));
+	const FString Shard = NameOf(First, TEXT("Shard"));
+	TestFalse(TEXT("both are there"), Gold.IsEmpty() || Shard.IsEmpty());
+
+	// One sorted before both.
+	const FFlockEnumEmitter::FEnumResult Added = Sync({ { TEXT("Apple"), TEXT("apple") }, { TEXT("Gold"), TEXT("gold") }, { TEXT("Shard"), TEXT("shard") } });
+	TestEqual(TEXT("three members"), MemberCount(Added.Enum), 3);
+	TestEqualSensitive(TEXT("Gold stays Gold"), NameOf(Added, TEXT("Gold")), Gold);
+	TestEqualSensitive(TEXT("Shard stays Shard"), NameOf(Added, TEXT("Shard")), Shard);
+	const FString Apple = NameOf(Added, TEXT("Apple"));
+	TestTrue(TEXT("the new one carries its own value"), Apple.EndsWith(TEXT(" apple")));
+
+	// One removed: the others stay, and its name goes to nobody.
+	const FFlockEnumEmitter::FEnumResult Removed = Sync({ { TEXT("Apple"), TEXT("apple") }, { TEXT("Pearl"), TEXT("pearl") }, { TEXT("Shard"), TEXT("shard") } });
+	TestEqual(TEXT("still three"), MemberCount(Removed.Enum), 3);
+	TestTrue(TEXT("Gold is gone"), NameOf(Removed, TEXT("Gold")).IsEmpty());
+	TestEqualSensitive(TEXT("Shard is still itself"), NameOf(Removed, TEXT("Shard")), Shard);
+	TestEqualSensitive(TEXT("Apple is still itself"), NameOf(Removed, TEXT("Apple")), Apple);
+	FString PearlName, GoldName, Rest;
+	NameOf(Removed, TEXT("Pearl")).Split(TEXT(" "), &PearlName, &Rest);
+	Gold.Split(TEXT(" "), &GoldName, &Rest);
+	TestFalse(TEXT("the new one does not take Gold's name"), PearlName.IsEmpty() || PearlName.Equals(GoldName));
+
+	// A namesake whose id sorts first takes the plain name, and one is renamed: each still stands for its own item.
+	const auto ById = [](const FFlockEnumEmitter::FEnumResult& Built, const FString& Id)
+	{
+		const int32 Index = Built.WireValueByDisplayName.IndexOfByPredicate([&Id](const TPair<FString, FString>& Member) { return Member.Value == Id; });
+		return Index == INDEX_NONE ? FString() : Built.Enum->GetNameStringByIndex(Index);
+	};
+	const auto SyncItems = [Outer, &Warnings](const TArray<TPair<FString, FString>>& Members)
+	{
+		return FFlockEnumEmitter::BuildEnum(Outer, TEXT("FlockPickedItems"), Members, Warnings);
+	};
+	const FFlockEnumEmitter::FEnumResult Alone = SyncItems({ { TEXT("GemPack"), TEXT("item-2") }, { TEXT("Sword"), TEXT("item-3") } });
+	const FString GemPack = ById(Alone, TEXT("item-2"));
+	const FString Sword = ById(Alone, TEXT("item-3"));
+	const FFlockEnumEmitter::FEnumResult Namesake = SyncItems({ { TEXT("GemPack"), TEXT("item-1") }, { TEXT("GemPack_2"), TEXT("item-2") }, { TEXT("Blade"), TEXT("item-3") } });
+	TestEqualSensitive(TEXT("the picked pack is still item-2"), ById(Namesake, TEXT("item-2")), GemPack);
+	TestEqualSensitive(TEXT("shown under its new name"), DisplayNameAt(Namesake.Enum, 0), FString(TEXT("GemPack_2")));
+	TestEqualSensitive(TEXT("the renamed one is still item-3"), ById(Namesake, TEXT("item-3")), Sword);
+	TestEqualSensitive(TEXT("under its new name"), DisplayNameAt(Namesake.Enum, 1), FString(TEXT("Blade")));
+	TestEqualSensitive(TEXT("the new one comes last"), DisplayNameAt(Namesake.Enum, 2), FString(TEXT("GemPack")));
+	// Two trading names.
+	const FFlockEnumEmitter::FEnumResult Traded = SyncItems({ { TEXT("GemPack_2"), TEXT("item-1") }, { TEXT("GemPack"), TEXT("item-2") }, { TEXT("Blade"), TEXT("item-3") } });
+	TestEqualSensitive(TEXT("item-2 is still itself"), ById(Traded, TEXT("item-2")), GemPack);
+	TestEqualSensitive(TEXT("with the plain name back"), DisplayNameAt(Traded.Enum, 0), FString(TEXT("GemPack")));
+	TestEqual(TEXT("no warnings"), Warnings.Num(), 0);
+	return true;
+}
+
 // ── Colliding display names are disambiguated rather than dropped ──
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockEnumCollisionTest, "Flock.Editor.EnumEmitter.DisambiguatesCollidingNames",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

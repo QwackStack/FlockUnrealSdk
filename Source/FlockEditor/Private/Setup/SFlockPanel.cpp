@@ -375,11 +375,25 @@ void SFlockPanel::CommitField(const FText& NewValue, ETextCommit::Type CommitTyp
 
 	Config->*Member = Incoming;
 	Config->TryUpdateDefaultConfigFile();
+	TellTheEditorOfChange(*Config, Member);
 
 	// A credential change invalidates whatever the last probe concluded — reporting "key accepted"
 	// about a key that has since been edited would be a lie.
 	FFlockSetupContext::ClearProbe();
 	Refresh();
+}
+
+void SFlockPanel::TellTheEditorOfChange(UFlockConfig& Config, FString UFlockConfig::* Member)
+{
+	for (TFieldIterator<FStrProperty> Property(UFlockConfig::StaticClass()); Property; ++Property)
+	{
+		if (Property->ContainerPtrToValuePtr<FString>(&Config) == &(Config.*Member))
+		{
+			FPropertyChangedEvent Changed(*Property, EPropertyChangeType::ValueSet);
+			Config.PostEditChangeProperty(Changed);
+			return;
+		}
+	}
 }
 
 void SFlockPanel::RunFix(EFlockSetupFix Fix)

@@ -34,7 +34,7 @@ namespace
 }
 
 const FString UFlockSubsystem::ApiVersion = TEXT("v1");
-const FString UFlockSubsystem::SdkVersion = TEXT("1.58.2");
+const FString UFlockSubsystem::SdkVersion = TEXT("1.59.0");
 
 UFlockSubsystem* UFlockSubsystem::Get(const UObject* WorldContextObject)
 {
@@ -148,6 +148,10 @@ void UFlockSubsystem::InitializeWithConfig(const FFlockInitConfig& Config)
 	InitializationError.Empty();
 	GetLogger().LogInfo(FString::Printf(TEXT("SDK initialized (GameId=%s, GameVersionId=%s)."),
 		*ActiveConfig.GameId, *ActiveConfig.GameVersionId));
+	if (AnalyticsProvider.IsValid())
+	{
+		AnalyticsProvider->NoteWhatEarlierLaunchesLeft();
+	}
 	GetEvents()->InvokeInitialized();
 
 	// Before the restore below can raise OnAuthenticated and open a new session: this drains any
@@ -314,6 +318,8 @@ bool UFlockSubsystem::TryInitialize(const FFlockInitConfig& Config, FString& Out
 		Deps.bEnableLogSink = true;
 		Deps.CoverageNoticeMarkerPath = FPaths::Combine(AnalyticsFolder, TEXT("coverage_notice.txt"));
 		// One per game: first_launch and app_update are each game's own, like its sign-in.
+		// Read before this launch asks for one.
+		Deps.bDeviceIdWasKept = FPaths::FileExists(DeviceIdFile->GetPath());
 		Deps.DefaultEventsRecordPath = FPaths::Combine(AnalyticsFolder, FFlockGameKey::Named(TEXT("default_events"), GameKey) + TEXT(".json"));
 
 		// The provider's queues keep nothing, and no record is kept for a later launch, when this launch holds no folder: what

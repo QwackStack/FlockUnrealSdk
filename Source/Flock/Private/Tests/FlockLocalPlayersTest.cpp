@@ -15,6 +15,7 @@
 #include "Blueprint/FlockCommandAsyncActions.h"
 #include "Blueprint/FlockLeaderboardAsyncActions.h"
 #include "Blueprint/FlockPlayerAsyncActions.h"
+#include "Blueprint/FlockStructLibrary.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "FlockLogger.h"
@@ -171,6 +172,33 @@ bool FFlockLocalPlayersOwnSignInsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Sara's sign-in is raised on her own events"), SaraListener->AuthenticatedCount, 1);
 	TestEqual(TEXT("And never on the main hub, so analytics stays the main player's"), F.MainListener->AuthenticatedCount, 0);
 	TestEqual(TEXT("No analytics session was started for a local player"), F.Fake->CountTo(TEXT("analytics/sessions")), 0);
+	return true;
+}
+
+FLOCK_LOCAL_PLAYERS_TEST(FFlockLocalPlayersSaveTest, "ASaveKeepsWhatThatPlayersRowHolds")
+bool FFlockLocalPlayersSaveTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	UFlockLocalPlayer* Sara = F.Sdk->AddLocalPlayer();
+	F.SignIn(Sara, TEXT("typed-name:sara"), TEXT("p-sara"), TEXT("r-sara"));
+	F.Fake->On(TEXT("player_data/row-1"), FFlockFakeTransport::Ok(TEXT("{\"result\":{\"id\":\"row-1\",\"player_template_id\":\"t\",\"player_id\":\"p-sara\",\"data\":[")
+		TEXT("{\"type\":\"string\",\"field_name\":\"Price\",\"value\":\"gold\"}]}}")));
+	F.Fake->On(TEXT("v1/player_data"), FFlockFakeTransport::Ok(TEXT("{\"items\":[{\"id\":\"row-1\",\"player_template_id\":\"t\",\"player_id\":\"p-sara\",\"data\":[")
+		TEXT("{\"type\":\"string\",\"field_name\":\"Price\",\"value\":\"gold\"}]}],\"total\":1,\"page\":1,\"limit\":10}")));
+	F.MyData(Sara);
+	const FFlockShopItem Item;
+	auto Sent = [&Item](const TCHAR* RowId, const UFlockLocalPlayer* Local)
+	{
+		return UFlockStructLibrary::MakeSaveData(nullptr, RowId, FFlockShopItem::StaticStruct(), &Item, Local).ToJsonString();
+	};
+	TestTrue(TEXT("Sara's row keeps its text"), Sent(TEXT("row-1"), Sara).Contains(TEXT("\"Price\":\"gold\"")));
+	// The player clears the text; the row is read again before that write is sent.
+	Sara->GetCommandProvider()->SetReachabilityProbe([]() { return false; });
+	Sara->GetCommandProvider()->UpdatePlayerDataField(TEXT("row-1"), TEXT("Price"), 0, nullptr);
+	Sara->GetPlayerProvider()->GetDataById(TEXT("row-1"), nullptr);
+	TestTrue(TEXT("A field the player cleared stays cleared"), Sent(TEXT("row-1"), Sara).Contains(TEXT("\"Price\":0")));
+	TestTrue(TEXT("Counter-case: a row never read is sent as the struct says"), Sent(TEXT("row-2"), Sara).Contains(TEXT("\"Price\":0")));
+	TestTrue(TEXT("Counter-case: another player's"), Sent(TEXT("row-1"), F.Sdk->AddLocalPlayer()).Contains(TEXT("\"Price\":0")));
 	return true;
 }
 

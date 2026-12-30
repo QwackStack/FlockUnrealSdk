@@ -464,6 +464,10 @@ Remove Local Player** ends them. Keep the returned object in a variable for as l
   - A sign-in answered after `ShutdownSdk` is not kept, and its caller hears `EFlockErrorType::Cancelled`.
   - When the server refuses a refresh because another run of the game, sharing the saved sign-in, renewed
     it first, the player carries on with that newer sign-in instead of being signed out.
+  - A refresh answered without an access token, or with another player's, is not used: the player stays signed in, the log says why
+    (an error, usually a proxy or a cache between the game and the server), and the next call that needs it asks again.
+  - Two copies of the game on one machine share the saved sign-in. A refresh never replaces another player's, and a refused one never
+    deletes another player's. A new sign-in still replaces it, and `Logout` still deletes it, whoever's it is.
 
 ---
 

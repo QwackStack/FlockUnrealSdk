@@ -174,6 +174,47 @@ namespace FlockSessionsTestHelpers
 			return Answer;
 		}
 
+		FSessionAnswerRef HostWith(const FFlockMultiplayerSessionSettings& Settings)
+		{
+			const FSessionAnswerRef Answer = NewAnswer();
+			Provider->HostSession(Settings, KeepingInto(Answer));
+			return Answer;
+		}
+
+		FSessionAnswerRef QuickJoin(const FFlockMultiplayerSessionSettings& Settings)
+		{
+			const FSessionAnswerRef Answer = NewAnswer();
+			Provider->QuickJoin(Settings, KeepingInto(Answer));
+			return Answer;
+		}
+
+		FSessionAnswerRef JoinById(const FString& SessionId)
+		{
+			const FSessionAnswerRef Answer = NewAnswer();
+			Provider->JoinSessionById(SessionId, KeepingInto(Answer));
+			return Answer;
+		}
+
+		TSharedRef<TCallAnswer<FFlockMultiplayerSessionListPage>> Browse(const FString& Mode = FString(), const FString& Map = FString(), int32 Page = 1, int32 Limit = 20)
+		{
+			const TSharedRef<TCallAnswer<FFlockMultiplayerSessionListPage>> Answer = MakeShared<TCallAnswer<FFlockMultiplayerSessionListPage>>();
+			Provider->BrowseSessions(Mode, Map, Page, Limit, Into(Answer));
+			return Answer;
+		}
+
+		FSessionAnswerRef Update(UFlockMultiplayerSession* Of, const FFlockMultiplayerSessionSettings& Settings)
+		{
+			const FSessionAnswerRef A = NewAnswer();
+			Of->Update(Settings, Into(A));
+			return A;
+		}
+
+		FSessionAnswerRef Kick(UFlockMultiplayerSession* Of, const FString& PlayerId) { const FSessionAnswerRef A = NewAnswer(); Of->Kick(PlayerId, Into(A)); return A; }
+		FSessionAnswerRef NewJoinCode(UFlockMultiplayerSession* Of) { const FSessionAnswerRef A = NewAnswer(); Of->NewJoinCode(Into(A)); return A; }
+
+		FSessionAnswerRef FindReplacements(UFlockMultiplayerSession* Of, int32 Seconds = 0) { const FSessionAnswerRef A = NewAnswer(); Of->FindReplacementPlayers(Seconds, Into(A)); return A; }
+		FSessionAnswerRef StopReplacements(UFlockMultiplayerSession* Of) { const FSessionAnswerRef A = NewAnswer(); Of->StopFindingReplacementPlayers(Into(A)); return A; }
+
 		FSessionAnswerRef Join(const FString& Code)
 		{
 			const FSessionAnswerRef Answer = NewAnswer();
@@ -2107,7 +2148,8 @@ bool FFlockSessionEveryRouteTest::RunTest(const FString& Parameters)
 	}
 	const TCHAR* Routes[] = { TEXT("Host"), TEXT("Join"), TEXT("Read"), TEXT("ReadCurrent"), TEXT("Heartbeat"), TEXT("Leave"), TEXT("End"),
 		TEXT("MakeHost"), TEXT("PublishConnection"), TEXT("PublishSeatConnection"), TEXT("RequestJoinToken"), TEXT("VerifyJoinToken"),
-		TEXT("ReadStunServers"), TEXT("RelayLogins") };
+		TEXT("ReadStunServers"), TEXT("RelayLogins"), TEXT("QuickJoin"), TEXT("JoinById"), TEXT("Browse"), TEXT("Update"), TEXT("Kick"), TEXT("NewJoinCode"),
+		TEXT("FindReplacementPlayers"), TEXT("StopFindingReplacementPlayers"), TEXT("WaitForUpdates") };
 	// Every route the file defines is one of these, so a route added without its line here fails.
 	const FString Definition = TEXT("FFlockRequestHandle FFlockMultiplayerSessionRequests::");
 	for (int32 At = Text.Find(Definition, ESearchCase::CaseSensitive); At != INDEX_NONE;
@@ -2146,13 +2188,21 @@ bool FFlockSessionEveryRouteTest::RunTest(const FString& Parameters)
 	F.Publish(Session, TEXT("direct"));
 	Session->RequestJoinToken([](TFlockResult<FFlockMultiplayerSessionJoinToken>) {});
 	Session->VerifyJoinToken(TEXT("token-x"), [](TFlockResult<FString>) {});
+	F.Update(Session, FFlockMultiplayerSessionSettings().SetMap(TEXT("dust")));
+	F.NewJoinCode(Session);
+	F.FindReplacements(Session);
+	F.StopReplacements(Session);
+	F.Kick(Session, SessionPlayerC);
+	F.Browse();
+	F.JoinById(Session->GetId());
 	F.MakeHost(Session, SessionPlayerB);
 	F.Leave(Session);
+	F.QuickJoin(FFlockMultiplayerSessionSettings());
 	for (const FFlockHttpRequest& Request : F.Server->Requests)
 	{
 		TestEqualSensitive(FString::Printf(TEXT("%s went out as A"), *Request.Url), FFlockFakePartyServer::PlayerOf(Request), SessionPlayerA);
 	}
-	TestEqual(TEXT("nine routes were driven"), F.Server->Requests.Num(), 9);
+	TestEqual(TEXT("eighteen routes were driven, and a read of the session a stop found no search in"), F.Server->Requests.Num(), 19);
 	return true;
 }
 
@@ -2166,6 +2216,16 @@ bool FFlockSessionHintsTest::RunTest(const FString& Parameters)
 	};
 	const FNamed Hints[] = {
 		{ EFlockErrorCode::MultiplayerSessionNotFound, TEXT("JoinSession") },
+		{ EFlockErrorCode::MultiplayerSessionNotFound, TEXT("BrowseSessions") },
+		{ EFlockErrorCode::MultiplayerSessionNotFound, TEXT("QuickJoin") },
+		{ EFlockErrorCode::MultiplayerSessionClosed, TEXT("Update") },
+		{ EFlockErrorCode::MultiplayerSessionClosed, TEXT("FindReplacementPlayers") },
+		{ EFlockErrorCode::MultiplayerBackfillUnavailable, TEXT("QuickJoin") },
+		{ EFlockErrorCode::MultiplayerBackfillUnavailable, TEXT("BrowseSessions") },
+		{ EFlockErrorCode::MultiplayerNoOpenSeats, TEXT("FindReplacementPlayers") },
+		{ EFlockErrorCode::MultiplayerBackfillNotFound, TEXT("GetReplacementSearch") },
+		{ EFlockErrorCode::MultiplayerBackfillNotFound, TEXT("StopFindingReplacementPlayers") },
+		{ EFlockErrorCode::MultiplayerMaxPlayersBelowSeated, TEXT("Kick") },
 		{ EFlockErrorCode::MultiplayerNotHost, TEXT("GetSession") },
 		{ EFlockErrorCode::MultiplayerInvalidJoinToken, TEXT("RequestJoinToken") },
 		{ EFlockErrorCode::MultiplayerInvalidJoinToken, TEXT("JoinSession") },
@@ -2202,8 +2262,1288 @@ bool FFlockSessionHintsTest::RunTest(const FString& Parameters)
 		const FString Hint = FFlockErrorHints::For(Named.Code);
 		TestTrue(FString::Printf(TEXT("the hint for %d names %s"), static_cast<int32>(Named.Code), Named.Call), NamedAsAWord(Hint, Named.Call));
 		TestTrue(FString::Printf(TEXT("%s is a call the SDK declares"), Named.Call),
-			Declared.Contains(FString::Printf(TEXT("FFlockRequestHandle %s("), Named.Call), ESearchCase::CaseSensitive));
+			Declared.Contains(FString::Printf(TEXT("FFlockRequestHandle %s("), Named.Call), ESearchCase::CaseSensitive)
+			|| Declared.Contains(FString::Printf(TEXT("FFlockReplacementSearch %s("), Named.Call), ESearchCase::CaseSensitive));
 	}
+	return true;
+}
+
+// ---- a player the host removed ----
+
+FLOCK_SESSION_TEST(FFlockSessionKickedTest, "AHeartbeatOfAPlayerTheHostRemovedEndsTheSessionAsKicked")
+bool FFlockSessionKickedTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->MakesHost(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->Kicks(F.Server->Sessions[0], SessionPlayerA);
+	UFlockSessionTestListener* Listener = F.Listen(Session);
+	F.Advance(20.0);
+	TestEqualSensitive(TEXT("ended as kicked"), Listener->EndedAs(), FString(TEXT("kicked")));
+	TestNull(TEXT("no longer held"), F.Held());
+	F.Advance(20.0);
+	TestEqual(TEXT("no heartbeat after"), F.Server->Count(ERoute::Heartbeat), 1);
+	TestEqual(TEXT("an outcome the game hears of, not a failed call"), F.Log->Errors.Num(), 0);
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionKickedUnreadableTest, "ACallRefusedAsKickedWhoseSessionCannotBeReadEndsAsKicked")
+bool FFlockSessionKickedUnreadableTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->MakesHost(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->Kicks(F.Server->Sessions[0], SessionPlayerA);
+	UFlockSessionTestListener* Listener = F.Listen(Session);
+	F.Server->AnswerNext(ERoute::Read, FFlockFakeSessionServer::Refused(404, TEXT("multiplayer.session_not_found")));
+	const TSharedRef<FTokenAnswer> Token = MakeShared<FTokenAnswer>();
+	Session->RequestJoinToken(Into(Token));
+	TestTrue(TEXT("the call failed"), Token->FailureType() == EFlockErrorType::Auth);
+	TestEqualSensitive(TEXT("ended as kicked"), Listener->EndedAs(), FString(TEXT("kicked")));
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionSeatGoneThenEndedTest, "ASeatRemovedOrDroppedBeforeTheSessionEndedTellsHowThatSeatWent")
+bool FFlockSessionSeatGoneThenEndedTest::RunTest(const FString& Parameters)
+{
+	const auto EndsAs = [this](TFunctionRef<void(FSessionsFixture&)> Happens)
+	{
+		FSessionsFixture F;
+		F.SignIn(SessionPlayerA);
+		UFlockMultiplayerSession* Session = F.Hosted(*this);
+		if (Session == nullptr)
+		{
+			return FString();
+		}
+		F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+		F.Server->MakesHost(F.Server->Sessions[0], SessionPlayerB);
+		UFlockSessionTestListener* Listener = F.Listen(Session);
+		Happens(F);
+		F.Advance(20.0);
+		return Listener->EndedAs();
+	};
+	TestEqualSensitive(TEXT("dropped, then the session ended"), EndsAs([](FSessionsFixture& F)
+	{
+		F.Server->Drops(F.Server->Sessions[0], SessionPlayerA);
+		F.Server->Ends(F.Server->Sessions[0]);
+	}), FString(FlockMultiplayerSessionEndReasons::Dropped));
+	TestEqualSensitive(TEXT("removed, then the session ended"), EndsAs([](FSessionsFixture& F)
+	{
+		F.Server->Kicks(F.Server->Sessions[0], SessionPlayerA);
+		F.Server->Ends(F.Server->Sessions[0]);
+	}), FString(TEXT("kicked")));
+	TestEqualSensitive(TEXT("control: seated until the end, the session's own reason"), EndsAs([](FSessionsFixture& F)
+	{
+		F.Server->Ends(F.Server->Sessions[0]);
+	}), FString(FlockMultiplayerSessionEndReasons::EndedByHost));
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionNoSeatsReadTest, "AReadingWithNoSeatsAtAllEndsNothing")
+bool FFlockSessionNoSeatsReadTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	UFlockSessionTestListener* Listener = F.Listen(Session);
+	const TArray<FFlockFakeSessionServer::FSeat> Seats = F.Server->Sessions[0]->Seats;
+	const TSharedRef<FFlockFakePartyServer::FHeld> Beat = F.Server->HoldNext(ERoute::Heartbeat);
+	F.Advance(20.0);
+	TSharedPtr<FJsonObject> Body;
+	FJsonSerializer::Deserialize(TJsonReaderFactory<TCHAR>::Create(Beat->Response.Body), Body);
+	if (!TestTrue(TEXT("precondition: the heartbeat's answer"), Body.IsValid() && Body->HasField(TEXT("result"))))
+	{
+		return false;
+	}
+	Body->GetObjectField(TEXT("result"))->SetArrayField(TEXT("participants"), TArray<TSharedPtr<FJsonValue>>());
+	Beat->Response = FFlockFakePartyServer::Answer(200, Body.ToSharedRef());
+	Beat->Release();
+	TestTrue(TEXT("still held"), F.Held() == Session && !Session->HasEnded());
+	TestEqual(TEXT("its players stay as they were"), Session->GetPlayers().Num(), 1);
+	TestEqualSensitive(TEXT("nothing raised"), Listener->EndedAs(), FString());
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionRefusedBeatNoSeatsTest, "AHeartbeatRefusedWithAReadingOfNoSeatsAfterItStillEndsTheSession")
+bool FFlockSessionRefusedBeatNoSeatsTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->MakesHost(F.Server->Sessions[0], SessionPlayerB);
+	F.Server->Kicks(F.Server->Sessions[0], SessionPlayerA);
+	UFlockSessionTestListener* Listener = F.Listen(Session);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Read = F.Server->HoldNext(ERoute::Read);
+	F.Advance(20.0);
+	TSharedPtr<FJsonObject> Body;
+	FJsonSerializer::Deserialize(TJsonReaderFactory<TCHAR>::Create(Read->Response.Body), Body);
+	if (!TestTrue(TEXT("precondition: the reading after the refusal"), Body.IsValid() && Body->HasField(TEXT("result"))))
+	{
+		return false;
+	}
+	Body->GetObjectField(TEXT("result"))->SetArrayField(TEXT("participants"), TArray<TSharedPtr<FJsonValue>>());
+	Read->Response = FFlockFakePartyServer::Answer(200, Body.ToSharedRef());
+	Read->Release();
+	TestEqualSensitive(TEXT("ended as the refusal said, not held with nothing keeping it"), Listener->EndedAs(), FString(TEXT("kicked")));
+	return true;
+}
+
+// ---- a host or join given up on its way ----
+
+FLOCK_SESSION_TEST(FFlockSessionHostGivenUpTest, "AHostGivenUpOnItsWayLeavesNoSessionBehind")
+bool FFlockSessionHostGivenUpTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+	const FSessionAnswerRef GivenUp = NewAnswer();
+	FFlockRequestHandle Handle = F.Provider->HostSession(TOptional<int32>(), FFlockCommandData(), true, Into(GivenUp));
+	Handle.Cancel();
+	TestTrue(TEXT("the call is answered at once"), GivenUp->bAnswered && GivenUp->FailureType() == EFlockErrorType::Cancelled);
+	Hosting->Release();
+	TestFalse(TEXT("the session the server had made by then is over"), F.Server->Sessions[0]->IsLive());
+	TestNull(TEXT("and the game holds none"), F.Held());
+
+	// Control: a host nobody gives up stays.
+	TestTrue(TEXT("control: a host left alone is held"), F.Host()->Succeeded() && F.Held() != nullptr && F.Server->Sessions[1]->IsLive());
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionJoinGivenUpTest, "AJoinGivenUpOnItsWayLeavesThePlayerSeatedNowhere")
+bool FFlockSessionJoinGivenUpTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+	F.SignIn(SessionPlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::Join);
+	const FSessionAnswerRef GivenUp = NewAnswer();
+	FFlockRequestHandle Handle = F.Provider->JoinSession(Theirs->Code, Into(GivenUp));
+	Handle.Cancel();
+	Joining->Release();
+	TestTrue(TEXT("answered as cancelled"), GivenUp->bAnswered && GivenUp->FailureType() == EFlockErrorType::Cancelled);
+	TestFalse(TEXT("the seat the server had given by then is given up"), Theirs->IsSeated(SessionPlayerA));
+	TestTrue(TEXT("the other player's session goes on"), Theirs->IsLive() && Theirs->IsSeated(SessionPlayerB));
+	TestNull(TEXT("and the game holds none"), F.Held());
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionOvertakenChangeTest, "AChangeAnsweredAfterANewerReadingDoesNotBringTheOlderSessionBack")
+bool FFlockSessionOvertakenChangeTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	const TSharedRef<FFlockFakePartyServer::FHeld> Publishing = F.Server->HoldNext(ERoute::Publish);
+	const FSessionAnswerRef Published = F.Publish(Session, TEXT("custom"));
+	F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+	F.Advance(20.0);
+	TestEqualSensitive(TEXT("precondition: the heartbeat after it shows the player who joined"), PlayersOf(Session), FString(TEXT("player-a,player-b")));
+	Publishing->Release();
+	TestTrue(TEXT("the change succeeds"), Published->Succeeded());
+	TestEqualSensitive(TEXT("the player who joined since is still there"), PlayersOf(Session), FString(TEXT("player-a,player-b")));
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionGivenUpElsewhereTest, "AHostGivenUpWhileInAnotherSession_EndsBoth_AndOneThatFailedEndsNeither")
+bool FFlockSessionGivenUpElsewhereTest::RunTest(const FString& Parameters)
+{
+	{
+		FSessionsFixture F;
+		F.SignIn(SessionPlayerA);
+		UFlockMultiplayerSession* First = F.Hosted(*this);
+		if (First == nullptr)
+		{
+			return false;
+		}
+		UFlockSessionTestListener* Heard = F.Listen(First);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+		FFlockRequestHandle Handle = F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer()));
+		Handle.Cancel();
+		Hosting->Release();
+		TestEqualSensitive(TEXT("the session held is over, as the server gave its seat up"), Heard->EndedAs(), FString(TEXT("moved_to_another_session")));
+		TestFalse(TEXT("and so is the one given up"), F.Server->Sessions[1]->IsLive());
+	}
+	{
+		FSessionsFixture F;
+		F.SignIn(SessionPlayerA);
+		UFlockMultiplayerSession* First = F.Hosted(*this);
+		if (First == nullptr)
+		{
+			return false;
+		}
+		const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::Join);
+		FFlockRequestHandle Handle = F.Provider->JoinSession(TEXT("NOCODE"), Into(NewAnswer()));
+		Handle.Cancel();
+		Joining->Release();
+		TestTrue(TEXT("a join refused after it was given up leaves the held session alone"), F.Held() == First && !First->HasEnded());
+		TestEqual(TEXT("and leaves nothing"), F.Server->Count(ERoute::Leave), 0);
+
+		const TSharedRef<FFlockFakePartyServer::FHeld> Again = F.Server->HoldNext(ERoute::Join);
+		FFlockRequestHandle SameOne = F.Provider->JoinSession(First->GetJoinCode(), Into(NewAnswer()));
+		SameOne.Cancel();
+		Again->Release();
+		TestTrue(TEXT("a join of the session already held, given up, keeps it"), F.Held() == First && F.Server->Sessions[0]->IsSeated(SessionPlayerA));
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionGivenUpWaitTest, "CallsAskedWhileOneIsGivenUp_AreSentOnceItIsUndone")
+bool FFlockSessionGivenUpWaitTest::RunTest(const FString& Parameters)
+{
+	for (const bool bShutDown : { false, true })
+	{
+		FSessionsFixture F;
+		const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+		Theirs->bPublic = true;
+		F.SignIn(SessionPlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::JoinById);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Leaving = F.Server->HoldNext(ERoute::Leave);
+		FFlockRequestHandle Handle = F.Provider->JoinSessionById(Theirs->Id, Into(NewAnswer()));
+		Handle.Cancel();
+		const FSessionAnswerRef Mine = F.GetMine();
+		const FSessionAnswerRef Next = F.Host();
+		TestEqual(TEXT("the player's session is not read yet"), F.Server->Count(ERoute::Current), 0);
+		Joining->Release();
+		TestEqual(TEXT("nor hosted while the leave is on its way"), F.Server->Count(ERoute::Host), 0);
+		if (bShutDown)
+		{
+			F.Provider->Shutdown();
+			TestTrue(TEXT("shut down: both are answered"), Mine->bAnswered && !Mine->Result.bSuccess && Next->bAnswered && !Next->Result.bSuccess);
+			TestEqual(TEXT("sending nothing"), F.Server->Count(ERoute::Current) + F.Server->Count(ERoute::Host), 0);
+			continue;
+		}
+		Leaving->Release();
+		TestTrue(TEXT("the read then finds the player seated nowhere"), Mine->Succeeded() && Mine->Result.Value == nullptr);
+		TestTrue(TEXT("and the host goes ahead"), Next->Succeeded() && F.Held() == Next->Result.Value);
+		TestFalse(TEXT("the seat given up is gone"), Theirs->IsSeated(SessionPlayerA));
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionGivenUpLostTest, "ACallGivenUpWhoseAnswerIsLost_IsUndoneAllTheSame")
+bool FFlockSessionGivenUpLostTest::RunTest(const FString& Parameters)
+{
+	FFlockHttpResponse Lost;
+	Lost.Result = EFlockHttpResult::Timeout;
+	{
+		FSessionsFixture F;
+		F.SignIn(SessionPlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+		FFlockRequestHandle Handle = F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer()));
+		Handle.Cancel();
+		Hosting->Response = Lost;
+		Hosting->Release();
+		TestFalse(TEXT("the session the server made is over"), F.Server->Sessions[0]->IsLive());
+		TestNull(TEXT("and the game holds none"), F.Held());
+	}
+	{
+		FSessionsFixture F;
+		const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+		F.SignIn(SessionPlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::Join);
+		FFlockRequestHandle Handle = F.Provider->JoinSession(Theirs->Code, Into(NewAnswer()));
+		Handle.Cancel();
+		Joining->Response = Lost;
+		Joining->Release();
+		TestTrue(TEXT("the seat the server gave is given up, the session goes on"), !Theirs->IsSeated(SessionPlayerA) && Theirs->IsLive());
+	}
+	{
+		// Control: the server never got it, so the session held is still the player's.
+		FSessionsFixture F;
+		F.SignIn(SessionPlayerA);
+		UFlockMultiplayerSession* First = F.Hosted(*this);
+		F.Server->AnswerNext(ERoute::Host, Lost);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+		FFlockRequestHandle Handle = F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer()));
+		Handle.Cancel();
+		Hosting->Release();
+		TestTrue(TEXT("control: the session held is kept"), First != nullptr && F.Held() == First && F.Server->Sessions[0]->IsLive());
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionGivenUpBesideAnotherTest, "ACallGivenUp_LeavesTheSeatAnotherCallOnItsWayWon")
+bool FFlockSessionGivenUpBesideAnotherTest::RunTest(const FString& Parameters)
+{
+	{
+		// The same join asked twice, the first one given up.
+		FSessionsFixture F;
+		const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+		Theirs->bPublic = true;
+		F.SignIn(SessionPlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> First = F.Server->HoldNext(ERoute::JoinById);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Second = F.Server->HoldNext(ERoute::JoinById);
+		FFlockRequestHandle Handle = F.Provider->JoinSessionById(Theirs->Id, Into(NewAnswer()));
+		const FSessionAnswerRef Kept = F.JoinById(Theirs->Id);
+		Handle.Cancel();
+		First->Release();
+		Second->Release();
+		TestTrue(TEXT("the player keeps the seat the other join asked for"), Theirs->IsSeated(SessionPlayerA));
+		TestTrue(TEXT("and the game holds it"), Kept->Succeeded() && F.Held() != nullptr && F.Held() == Kept->Result.Value);
+	}
+	{
+		// A host whose answer is lost, given up beside a join the server handled after it.
+		FSessionsFixture F;
+		const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+		F.SignIn(SessionPlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::Join);
+		FFlockRequestHandle Handle = F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer()));
+		const FSessionAnswerRef Kept = F.Join(Theirs->Code);
+		Handle.Cancel();
+		Hosting->Response = FFlockHttpResponse();
+		Hosting->Response.Result = EFlockHttpResult::Timeout;
+		Hosting->Release();
+		Joining->Release();
+		TestTrue(TEXT("the join's seat is kept"), Theirs->IsSeated(SessionPlayerA));
+		TestTrue(TEXT("and held"), Kept->Succeeded() && F.Held() != nullptr && F.Held() == Kept->Result.Value);
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionLostAnswerGuessTest, "ALostAnswer_GivesUpOnlyASessionTheCallCouldHaveBrought")
+bool FFlockSessionLostAnswerGuessTest::RunTest(const FString& Parameters)
+{
+	FFlockHttpResponse NeverArrived;
+	NeverArrived.Result = EFlockHttpResult::ConnectionError;
+	const auto GiveUp = [&NeverArrived](FSessionsFixture& F, ERoute Route, TFunction<FFlockRequestHandle()> Send)
+	{
+		F.Server->AnswerNext(Route, NeverArrived);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Held = F.Server->HoldNext(Route);
+		FFlockRequestHandle Handle = Send();
+		Handle.Cancel();
+		Held->Release();
+	};
+	{
+		// Seated meanwhile by the leader of the party: no host brings a session someone else hosts.
+		FSessionsFixture F;
+		const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+		F.Server->Joins(Theirs, SessionPlayerA);
+		F.SignIn(SessionPlayerA);
+		GiveUp(F, ERoute::Host, [&F]() { return F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer())); });
+		TestTrue(TEXT("a host never leaves another player's session"), Theirs->IsSeated(SessionPlayerA));
+		GiveUp(F, ERoute::JoinById, [&F]() { return F.Provider->JoinSessionById(TEXT("01SESSIONANOTHER"), Into(NewAnswer())); });
+		TestTrue(TEXT("a join by id leaves no other session"), Theirs->IsSeated(SessionPlayerA));
+		Theirs->bPublic = true;
+		GiveUp(F, ERoute::Join, [&F]() { return F.Provider->JoinSession(TEXT("OTHER1"), Into(NewAnswer())); });
+		TestTrue(TEXT("nor does a join by another code"), Theirs->IsSeated(SessionPlayerA));
+	}
+	{
+		FSessionsFixture F;
+		const FFlockFakeSessionServer::FSessionRef Match = F.Server->SeatedByMatch({ SessionPlayerA, SessionPlayerB });
+		F.SignIn(SessionPlayerA);
+		GiveUp(F, ERoute::Host, [&F]() { return F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer())); });
+		GiveUp(F, ERoute::QuickJoin, [&F]() { return F.Provider->QuickJoin(FFlockMultiplayerSessionSettings(), Into(NewAnswer())); });
+		TestTrue(TEXT("a match's session is no host's or quick join's"), Match->IsLive() && Match->IsSeated(SessionPlayerA));
+	}
+	{
+		// Hosted before the game crashed, with a friend still in it: at worst the friend hosts on.
+		FSessionsFixture F;
+		const FFlockFakeSessionServer::FSessionRef Before = F.Server->HostedBy(SessionPlayerA);
+		F.Server->Joins(Before, SessionPlayerB);
+		F.SignIn(SessionPlayerA);
+		GiveUp(F, ERoute::Host, [&F]() { return F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer())); });
+		TestTrue(TEXT("a session with others in it is never ended for them on a guess"), Before->IsLive() && Before->IsSeated(SessionPlayerB));
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionLostJoinOfAMatchTest, "AJoinByCodeOfAMatchsSession_WhoseAnswerIsLost_IsLeft")
+bool FFlockSessionLostJoinOfAMatchTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Match = F.Server->SeatedByMatch({ SessionPlayerB });
+	Match->bPublic = true;
+	F.SignIn(SessionPlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::Join);
+	FFlockRequestHandle Handle = F.Provider->JoinSession(Match->Code, Into(NewAnswer()));
+	TestTrue(TEXT("precondition: seated by its code"), Match->IsSeated(SessionPlayerA));
+	Handle.Cancel();
+	Joining->Response = FFlockHttpResponse();
+	Joining->Response.Result = EFlockHttpResult::Timeout;
+	Joining->Release();
+	TestFalse(TEXT("left: its code is the one asked for"), Match->IsSeated(SessionPlayerA));
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionJoinReadsAGivenUpHostTest, "AJoinReadAgainWhileAHostIsGivenUp_IsNotAnsweredWithThatHostsSession")
+bool FFlockSessionJoinReadsAGivenUpHostTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+	F.SignIn(SessionPlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::Join);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+	const FSessionAnswerRef Joined = F.Join(Theirs->Code);
+	FFlockRequestHandle Handle = F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer()));
+	F.Server->AnswerNext(ERoute::Current, FFlockFakeSessionServer::Refused(404, TEXT("multiplayer.session_not_found")));
+	F.GetMine();
+	Handle.Cancel();
+	Joining->Release();
+	TestTrue(TEXT("answered with the session it joined, over since"),
+		Joined->Succeeded() && Joined->Result.Value != nullptr && Joined->Result.Value->GetId() == Theirs->Id && Joined->Result.Value->HasEnded());
+	Hosting->Release();
+	TestFalse(TEXT("the host given up is over"), F.Server->Sessions[1]->IsLive());
+	TestNull(TEXT("and none is held"), F.Held());
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionJoinedAgainAfterLeaveTest, "ASessionJoinedAgainWhileItIsBeingLeft_StaysHeldWhenTheLeaveIsAnswered")
+bool FFlockSessionJoinedAgainAfterLeaveTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+	Theirs->bPublic = true;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Joined(*this, Theirs->Code);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	const TSharedRef<FFlockFakePartyServer::FHeld> Leaving = F.Server->HoldNext(ERoute::Leave);
+	Session->Leave(Into(NewAnswer()));
+	const FSessionAnswerRef Again = F.JoinById(Theirs->Id);
+	Leaving->Release();
+	TestTrue(TEXT("joined again"), Again->Succeeded() && Theirs->IsSeated(SessionPlayerA));
+	TestTrue(TEXT("and held"), F.Held() != nullptr && !F.Held()->HasEnded());
+	if (F.Held() != nullptr)
+	{
+		F.Held()->Leave(Into(NewAnswer()));
+	}
+	TestTrue(TEXT("control: left once more, it is over"), F.Held() == nullptr && !Theirs->IsSeated(SessionPlayerA));
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionReadFromShutdownTest, "MySessionAskedFromTheAnswerAShutdownGives_IsNotSent")
+bool FFlockSessionReadFromShutdownTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+	F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer())).Cancel();
+	const FSessionAnswerRef Mine = NewAnswer();
+	FFlockMultiplayerProvider* Provider = &F.Provider.Get();
+	F.Provider->HostSession(FFlockMultiplayerSessionSettings(), [Provider, Mine](TFlockResult<UFlockMultiplayerSession*>)
+	{
+		Provider->GetMySession(Into(Mine));
+	});
+	F.Provider->Shutdown();
+	TestTrue(TEXT("answered as failed"), Mine->bAnswered && !Mine->Result.bSuccess);
+	TestEqual(TEXT("sending nothing"), F.Server->Count(ERoute::Current), 0);
+	{
+		FSessionsFixture NothingGivenUp;
+		NothingGivenUp.SignIn(SessionPlayerA);
+		NothingGivenUp.Provider->Shutdown();
+		const FSessionAnswerRef After = NothingGivenUp.GetMine();
+		TestTrue(TEXT("nor is one asked after the shutdown"), After->bAnswered && !After->Result.bSuccess && NothingGivenUp.Server->Count(ERoute::Current) == 0);
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionGivenUpWhileReadAgainTest, "AHostGivenUpWhileItIsReadAgain_IsEnded")
+bool FFlockSessionGivenUpWhileReadAgainTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+	const FSessionAnswerRef Hosted = NewAnswer();
+	FFlockRequestHandle Handle = F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(Hosted));
+	F.Server->AnswerNext(ERoute::Current, FFlockFakeSessionServer::Refused(404, TEXT("multiplayer.session_not_found")));
+	F.GetMine();
+	const TSharedRef<FFlockFakePartyServer::FHeld> ReadingAgain = F.Server->HoldNext(ERoute::Current);
+	Hosting->Release();
+	TestTrue(TEXT("precondition: overtaken, so read again"), ReadingAgain->bArrived && !Hosted->bAnswered);
+	Handle.Cancel();
+	TestTrue(TEXT("answered as cancelled at once"), Hosted->bAnswered && Hosted->FailureType() == EFlockErrorType::Cancelled);
+	ReadingAgain->Release();
+	TestNull(TEXT("none held"), F.Held());
+	TestFalse(TEXT("and the session is over"), F.Server->Sessions[0]->IsLive());
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionUndoneForAnotherPlayerTest, "AGivenUpHostEndedAfterThePlayerChanged_LeavesTheNextPlayersSession")
+bool FFlockSessionUndoneForAnotherPlayerTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Ending = F.Server->HoldNext(ERoute::End);
+	FFlockRequestHandle Handle = F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer()));
+	Handle.Cancel();
+	Hosting->Release();
+	TestTrue(TEXT("precondition: being ended"), Ending->bArrived);
+	const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+	F.SignIn(SessionPlayerB);
+	const FSessionAnswerRef Mine = F.Get(Theirs->Id);
+	TestTrue(TEXT("precondition: the next player's session is held"), F.Held() != nullptr && F.Held() == Mine->Result.Value);
+	Ending->Release();
+	TestTrue(TEXT("and stays held"), F.Held() != nullptr && !F.Held()->HasEnded());
+	{
+		// Both players of this device joined the same session.
+		FSessionsFixture Same;
+		const FFlockFakeSessionServer::FSessionRef Shared = Same.Server->HostedBy(TEXT("player-c"));
+		Same.Server->Joins(Shared, SessionPlayerB);
+		Same.SignIn(SessionPlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Joining = Same.Server->HoldNext(ERoute::Join);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Leaving = Same.Server->HoldNext(ERoute::Leave);
+		FFlockRequestHandle Joined = Same.Provider->JoinSession(Shared->Code, Into(NewAnswer()));
+		Joined.Cancel();
+		Joining->Release();
+		TestTrue(TEXT("precondition: being left"), Leaving->bArrived);
+		Same.SignIn(SessionPlayerB);
+		Same.Get(Shared->Id);
+		TestTrue(TEXT("precondition: the next player holds that session"), Same.Held() != nullptr && Same.Held()->GetId() == Shared->Id);
+		Leaving->Release();
+		TestTrue(TEXT("the first player leaving it does not end it for the next"), Same.Held() != nullptr && !Same.Held()->HasEnded());
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionUndoAnswerLostTest, "TheSessionHeldEnds_WhenTheAnswerToEndingAGivenUpHostIsLost")
+bool FFlockSessionUndoAnswerLostTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockSessionTestListener* Heard = F.Listen(F.Hosted(*this));
+	const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Ending = F.Server->HoldNext(ERoute::End);
+	FFlockRequestHandle Handle = F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer()));
+	Handle.Cancel();
+	Hosting->Release();
+	Ending->Response = FFlockHttpResponse();
+	Ending->Response.Result = EFlockHttpResult::Timeout;
+	Ending->Release();
+	TestEqual(TEXT("the session the server gave up is over, before its next heartbeat"), Heard->Ended.Num(), 1);
+	TestNull(TEXT("and not held"), F.Held());
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionHostNotHandedOverTest, "AHostThatCannotBeHandedOver_IsEnded")
+bool FFlockSessionHostNotHandedOverTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockSessionTestListener* Heard = F.Listen(F.Hosted(*this));
+	const TSharedRef<FFlockFakePartyServer::FHeld> Before = F.Server->HoldNext(ERoute::Heartbeat);
+	F.Advance(20.0);
+	const FFlockHttpResponse StillSeated = Before->Response;
+	Before->Release();
+	const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+	const FSessionAnswerRef Hosted = F.Host();
+	// A heartbeat sent after the host that the server answered before it.
+	F.Server->AnswerNext(ERoute::Heartbeat, StillSeated);
+	F.Advance(20.0);
+	F.Server->AnswerNext(ERoute::Current, FFlockFakeSessionServer::Refused(500, TEXT("server.error")));
+	Hosting->Release();
+	TestTrue(TEXT("answered as failed"), Hosted->bAnswered && !Hosted->Result.bSuccess);
+	TestFalse(TEXT("the session the game was not given is over"), F.Server->Sessions[1]->IsLive());
+	TestEqualSensitive(TEXT("and so is the one it held"), Heard->EndedAs(), FString(TEXT("moved_to_another_session")));
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionReadAgainWaitsTest, "MySessionReadAgain_WaitsForAJoinGivenUpMeanwhile")
+bool FFlockSessionReadAgainWaitsTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+	F.SignIn(SessionPlayerA);
+	F.Hosted(*this);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Before = F.Server->HoldNext(ERoute::Heartbeat);
+	F.Advance(20.0);
+	const FFlockHttpResponse StillSeated = Before->Response;
+	Before->Release();
+	const TSharedRef<FFlockFakePartyServer::FHeld> Reading = F.Server->HoldNext(ERoute::Current);
+	const FSessionAnswerRef Mine = F.GetMine();
+	const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::Join);
+	FFlockRequestHandle Handle = F.Provider->JoinSession(Theirs->Code, Into(NewAnswer()));
+	Handle.Cancel();
+	F.Server->AnswerNext(ERoute::Heartbeat, StillSeated);
+	F.Advance(20.0);
+	Reading->Release();
+	TestEqual(TEXT("overtaken, but not read again yet"), F.Server->Count(ERoute::Current), 1);
+	Joining->Release();
+	TestTrue(TEXT("read once the seat is given up"), Mine->Succeeded() && Mine->Result.Value == nullptr);
+	TestTrue(TEXT("the cancelled join left no seat"), !Theirs->IsSeated(SessionPlayerA) && F.Held() == nullptr);
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionSignedOutInHandlerTest, "AHandlerThatSignsOut_HearsNoMoreOfThatReading")
+bool FFlockSessionSignedOutInHandlerTest::RunTest(const FString& Parameters)
+{
+	for (const bool bSignsOut : { false, true })
+	{
+		FSessionsFixture F;
+		F.SignIn(SessionPlayerA);
+		UFlockSessionTestListener* Heard = F.Listen(F.Hosted(*this));
+		F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+		F.Server->MakesHost(F.Server->Sessions[0], SessionPlayerB);
+		if (bSignsOut)
+		{
+			Heard->AlsoInHandler = [&F]() { F.SignOut(); };
+		}
+		F.Advance(20.0);
+		TestEqual(TEXT("precondition: heard of the players"), Heard->PlayersChanged, 1);
+		TestEqual(bSignsOut ? TEXT("signed out: not told of the host") : TEXT("control: told of the host"), Heard->HostChanged, bSignsOut ? 0 : 1);
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionGivenUpEndTriedAgainTest, "AHostGivenUp_IsEndedAgainWhenTheFirstEndFails")
+bool FFlockSessionGivenUpEndTriedAgainTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F(1);
+	F.SignIn(SessionPlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+	F.Server->AnswerNext(ERoute::End, FFlockFakeSessionServer::Refused(503, TEXT("server.unavailable")));
+	FFlockRequestHandle Handle = F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(NewAnswer()));
+	Handle.Cancel();
+	Hosting->Release();
+	FlockTestRetries::Pump();
+	TestFalse(TEXT("the session is over"), F.Server->Sessions[0]->IsLive());
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionOlderHostLandsLateTest, "AnOlderHostOrJoinAnsweredLate_LeavesTheNewerSessionHeld")
+bool FFlockSessionOlderHostLandsLateTest::RunTest(const FString& Parameters)
+{
+	for (const bool bGivenUp : { false, true })
+	{
+		FSessionsFixture F;
+		const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+		F.SignIn(SessionPlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+		const FSessionAnswerRef Older = NewAnswer();
+		FFlockRequestHandle Handle = F.Provider->HostSession(FFlockMultiplayerSessionSettings(), Into(Older));
+		UFlockMultiplayerSession* Newer = F.Joined(*this, Theirs->Code);
+		if (bGivenUp)
+		{
+			Handle.Cancel();
+		}
+		Hosting->Release();
+		const FString Which = bGivenUp ? TEXT(", the older one given up") : FString();
+		TestTrue(TEXT("the server has the player in the newer one") + Which, Theirs->IsSeated(SessionPlayerA));
+		TestTrue(TEXT("and so has the game") + Which, Newer != nullptr && F.Held() == Newer && !Newer->HasEnded());
+		if (!bGivenUp)
+		{
+			TestTrue(TEXT("the older call is answered with where the player is"), Older->Succeeded() && Older->Result.Value == Newer);
+		}
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionSeatOvertakenTest, "AHostOrJoinOvertakenByAReading_AnswersTheSessionAsItIsNow")
+bool FFlockSessionSeatOvertakenTest::RunTest(const FString& Parameters)
+{
+	{
+		FSessionsFixture F;
+		F.SignIn(SessionPlayerA);
+		UFlockMultiplayerSession* Session = F.Hosted(*this);
+		F.Server->Sessions[0]->bPublic = true;
+		const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::JoinById);
+		const FSessionAnswerRef Again = F.JoinById(F.Server->Sessions[0]->Id);
+		F.Server->Joins(F.Server->Sessions[0], SessionPlayerB);
+		F.Advance(20.0);
+		UFlockSessionTestListener* Heard = F.Listen(Session);
+		Joining->Release();
+		TestTrue(TEXT("joining the session held again answers it"), Again->Succeeded() && Again->Result.Value == Session);
+		TestEqualSensitive(TEXT("the player who joined since is still there"), PlayersOf(Session), FString(TEXT("player-a,player-b")));
+		TestEqual(TEXT("and nobody is told they went and came"), Heard->PlayersChanged, 0);
+	}
+	{
+		// The session was over by the time the answer landed, and the read since says so.
+		FSessionsFixture F;
+		F.SignIn(SessionPlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+		const FSessionAnswerRef Hosted = F.Host();
+		F.Server->Ends(F.Server->Sessions[0]);
+		TestTrue(TEXT("precondition: seated nowhere"), F.GetMine()->Succeeded());
+		Hosting->Release();
+		TestTrue(TEXT("the host is answered with a session that is over, never with none"),
+			Hosted->Succeeded() && Hosted->Result.Value != nullptr && Hosted->Result.Value->HasEnded());
+		TestNull(TEXT("and it is not held"), F.Held());
+	}
+	{
+		// Neither the reading before nor the one after can say: the host's own answer counts.
+		FSessionsFixture F;
+		F.SignIn(SessionPlayerA);
+		const TSharedRef<FFlockFakePartyServer::FHeld> Hosting = F.Server->HoldNext(ERoute::Host);
+		const FSessionAnswerRef Hosted = F.Host();
+		F.Server->AnswerNext(ERoute::Current, FFlockFakeSessionServer::Refused(404, TEXT("multiplayer.session_not_found")));
+		F.GetMine();
+		F.Server->AnswerNext(ERoute::Current, FFlockFakeSessionServer::Refused(500, TEXT("server.error")));
+		Hosting->Release();
+		TestTrue(TEXT("a read that fails leaves the session hosted held"), Hosted->Succeeded() && F.Held() != nullptr && F.Held() == Hosted->Result.Value);
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionPublishOvertakenTest, "APublishOvertakenByAnOlderReading_StillShowsTheAddress_WhenReadingAfterwardsFails")
+bool FFlockSessionPublishOvertakenTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	const TSharedRef<FFlockFakePartyServer::FHeld> Before = F.Server->HoldNext(ERoute::Heartbeat);
+	F.Advance(20.0);
+	const FFlockHttpResponse WithNoAddress = Before->Response;
+	Before->Release();
+	const TSharedRef<FFlockFakePartyServer::FHeld> Publishing = F.Server->HoldNext(ERoute::Publish);
+	const FSessionAnswerRef Published = F.Publish(Session, TEXT("custom"));
+	// A heartbeat sent after the publish that the server answered before it.
+	F.Server->AnswerNext(ERoute::Heartbeat, WithNoAddress);
+	F.Advance(20.0);
+	TestFalse(TEXT("precondition: no address yet"), Session->HasConnection());
+	F.Server->AnswerNext(ERoute::Read, FFlockFakeSessionServer::Refused(500, TEXT("server.error")));
+	Publishing->Release();
+	TestTrue(TEXT("published"), Published->Succeeded());
+	TestTrue(TEXT("and the session says how to reach the host"), Session->HasConnection());
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionShutDownInEndedTest, "AHandlerThatShutsFlockDownWhileTheSessionMoves_LeavesNoneHeld")
+bool FFlockSessionShutDownInEndedTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockSessionTestListener* Heard = F.Listen(F.Hosted(*this));
+	Heard->AlsoInHandler = [&F]() { F.Provider->Shutdown(); };
+	F.Host();
+	TestEqual(TEXT("precondition: heard"), Heard->Ended.Num(), 1);
+	TestNull(TEXT("none held after Flock shut down"), F.Held());
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionReadWhileGivenUpTest, "ASessionReadWhileItsSeatIsGivenUp_EndsAsLeft")
+bool FFlockSessionReadWhileGivenUpTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+	F.SignIn(SessionPlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::Join);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Reading = F.Server->HoldNext(ERoute::Current);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Leaving = F.Server->HoldNext(ERoute::Leave);
+	FFlockRequestHandle Handle = F.Provider->JoinSession(Theirs->Code, Into(NewAnswer()));
+	// Asked before the join is given up, so it is on its way already and finds the player seated.
+	const FSessionAnswerRef Mine = F.GetMine();
+	Handle.Cancel();
+	Joining->Release();
+	Reading->Release();
+	Leaving->Release();
+	TestFalse(TEXT("the seat is given up"), Theirs->IsSeated(SessionPlayerA));
+	TestNull(TEXT("the game holds no session the player is out of"), F.Held());
+	if (TestTrue(TEXT("the read was answered"), Mine->bAnswered) && Mine->Result.bSuccess && Mine->Result.Value != nullptr)
+	{
+		TestEqualSensitive(TEXT("what it handed over ended as left"), Mine->Result.Value->GetEndReason(), FString(TEXT("left")));
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionQuickJoinGivenUpTest, "AQuickJoinGivenUp_LeavesTheSessionItFound")
+bool FFlockSessionQuickJoinGivenUpTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Theirs = F.Server->HostedBy(SessionPlayerB);
+	Theirs->bPublic = true;
+	F.SignIn(SessionPlayerA);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Joining = F.Server->HoldNext(ERoute::QuickJoin);
+	FFlockRequestHandle Handle = F.Provider->QuickJoin(FFlockMultiplayerSessionSettings(), Into(NewAnswer()));
+	Handle.Cancel();
+	Joining->Release();
+	TestTrue(TEXT("the other player's session goes on"), Theirs->IsLive());
+	TestFalse(TEXT("without this player"), Theirs->IsSeated(SessionPlayerA));
+	return true;
+}
+
+// ---- hosting, finding and changing a session ----
+
+FLOCK_SESSION_TEST(FFlockSessionSettingsWireTest, "HostSendsEachSettingGiven_AndTheSessionShowsThem")
+bool FFlockSessionSettingsWireTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	const FSessionAnswerRef Made = F.HostWith(FFlockMultiplayerSessionSettings().SetPublic(true).SetOpenToNewPlayers(false).SetMode(TEXT("Duel"))
+		.SetMap(TEXT("Dust")).SetMaxPlayers(4).SetData(FFlockCommandData().Set(TEXT("Level"), 3)).SetSameVersionOnly(false));
+	if (!TestTrue(TEXT("hosted"), Made->Succeeded()))
+	{
+		return false;
+	}
+	const UFlockMultiplayerSession* Session = Made->Result.Value;
+	TestTrue(TEXT("public"), Session->IsPublic());
+	TestFalse(TEXT("closed to new players"), Session->IsOpenToNewPlayers());
+	TestEqualSensitive(TEXT("its mode"), Session->GetMode(), FString(TEXT("Duel")));
+	TestEqualSensitive(TEXT("its map"), Session->GetMap(), FString(TEXT("Dust")));
+	TestEqualSensitive(TEXT("the body"), FlockTestAt(F.Server->Requests, 0).JsonBody,
+		FString(TEXT("{\"visibility\":\"public\",\"joinable\":false,\"mode\":\"Duel\",\"map\":\"Dust\",\"max_players\":4,\"data\":{\"Level\":3},\"same_version_only\":false}")));
+
+	const FSessionAnswerRef Plain = F.HostWith(FFlockMultiplayerSessionSettings());
+	TestTrue(TEXT("none given: private, open, no mode or map"), Plain->Succeeded() && !Plain->Result.Value->IsPublic()
+		&& Plain->Result.Value->IsOpenToNewPlayers() && Plain->Result.Value->GetMode().IsEmpty() && Plain->Result.Value->GetMap().IsEmpty());
+	TestEqualSensitive(TEXT("and nothing sent"), FlockTestAt(F.Server->Requests, 1).JsonBody, FString(TEXT("{}")));
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionBrowseTest, "BrowseListsTheSessionsAPlayerCanJoin_ByModeAndMap_InPages")
+bool FFlockSessionBrowseTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.Server->HostedBy(SessionPlayerB);
+	const FFlockFakeSessionServer::FSessionRef Older = F.Server->HostedBy(SessionPlayerC, 4);
+	Older->bPublic = true;
+	Older->Mode = TEXT("2v2 & more");
+	Older->Map = TEXT("Dust");
+	Older->Data->SetStringField(TEXT("Host"), TEXT("Ann"));
+	const FFlockFakeSessionServer::FSessionRef Newer = F.Server->HostedBy(SessionPlayerD);
+	Newer->bPublic = true;
+	F.SignIn(SessionPlayerA);
+
+	const auto All = F.Browse();
+	if (!TestTrue(TEXT("read"), All->Succeeded()) || !TestEqual(TEXT("the two public ones"), All->Result.Value.Items.Num(), 2))
+	{
+		return false;
+	}
+	TestEqualSensitive(TEXT("newest first"), All->Result.Value.Items[0].Id, Newer->Id);
+	TestFalse(TEXT("one page holds them"), All->Result.Value.bHasMore);
+	TestNull(TEXT("browsing holds nothing"), F.Held());
+	TestEqualSensitive(TEXT("asked"), FlockTestAt(F.Server->Requests, 0).Url, FString(TEXT("http://x/v1/multiplayer/sessions?page=1&limit=20")));
+
+	const auto ByMode = F.Browse(TEXT("2v2 & more"), TEXT("Dust"));
+	if (TestTrue(TEXT("a mode with a space and an ampersand reaches the server whole"), ByMode->Succeeded() && ByMode->Result.Value.Items.Num() == 1))
+	{
+		const FFlockMultiplayerSessionListing& Found = ByMode->Result.Value.Items[0];
+		TestEqualSensitive(TEXT("its id"), Found.Id, Older->Id);
+		TestEqualSensitive(TEXT("its host"), Found.HostPlayerId, SessionPlayerC);
+		TestTrue(TEXT("its seats"), Found.MaxPlayers == 4 && Found.PlayersSeated == 1 && Found.FreeSeats == 3);
+		TestEqualSensitive(TEXT("its mode"), Found.Mode, FString(TEXT("2v2 & more")));
+		TestEqualSensitive(TEXT("its map"), Found.Map, FString(TEXT("Dust")));
+		TestTrue(TEXT("its version"), Found.bSameVersionOnly && Found.GameVersionId == FFlockFakeSessionServer::GameBuild);
+		FString Host;
+		TestTrue(TEXT("its data"), Found.Data.TryGetString(TEXT("Host"), Host) && Host == TEXT("Ann"));
+	}
+	TestTrue(TEXT("another letter case is another map"), F.Browse(FString(), TEXT("dust"))->Result.Value.Items.Num() == 0);
+
+	const auto First = F.Browse(FString(), FString(), 1, 1);
+	TestTrue(TEXT("page 1 of 2"), First->Succeeded() && First->Result.Value.Items.Num() == 1 && First->Result.Value.Total == 2 && First->Result.Value.bHasMore);
+	const auto Second = F.Browse(FString(), FString(), 2, 1);
+	TestTrue(TEXT("page 2 of 2"), Second->Succeeded() && Second->Result.Value.Items.Num() == 1 && !Second->Result.Value.bHasMore);
+	TestTrue(TEXT("a limit the server refuses is a failure"), F.Browse(FString(), FString(), 1, 51)->bAnswered && !F.Browse(FString(), FString(), 1, 51)->Result.bSuccess);
+	F.SignOut();
+	TestEqual(TEXT("signed out: refused"), F.Browse()->FailureType(), EFlockErrorType::Auth);
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionJoinByIdTest, "JoinByIdTakesASeatInAPublicSession_AndIsToldWhyNot")
+bool FFlockSessionJoinByIdTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Hidden = F.Server->HostedBy(SessionPlayerB);
+	const FFlockFakeSessionServer::FSessionRef Shown = F.Server->HostedBy(SessionPlayerC);
+	Shown->bPublic = true;
+	F.SignIn(SessionPlayerA);
+	TestTrue(TEXT("a private one is not found"), F.JoinById(Hidden->Id)->FailedWith(EFlockErrorCode::MultiplayerSessionNotFound));
+	Shown->bJoinable = false;
+	TestTrue(TEXT("a closed one says so"), F.JoinById(Shown->Id)->FailedWith(EFlockErrorCode::MultiplayerSessionClosed));
+	Shown->bJoinable = true;
+	const FSessionAnswerRef Joined = F.JoinById(Shown->Id);
+	TestTrue(TEXT("a public one is joined and held"), Joined->Succeeded() && F.Held() == Joined->Result.Value && Shown->IsSeated(SessionPlayerA));
+	const int32 Sent = F.Server->Requests.Num();
+	TestEqual(TEXT("no id is refused here"), F.JoinById(FString())->FailureType(), EFlockErrorType::Validation);
+	TestEqual(TEXT("sending nothing"), F.Server->Requests.Num(), Sent);
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionQuickJoinTest, "QuickJoinSeatsThePlayerInTheFullestThatFits_OrHostsAPublicOne")
+bool FFlockSessionQuickJoinTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Fuller = F.Server->HostedBy(SessionPlayerB);
+	Fuller->bPublic = true;
+	F.Server->Joins(Fuller, SessionPlayerC);
+	F.Server->HostedBy(SessionPlayerD)->bPublic = true;
+	F.SignIn(SessionPlayerA);
+	const FSessionAnswerRef Found = F.QuickJoin(FFlockMultiplayerSessionSettings());
+	TestTrue(TEXT("joined the fuller one"), Found->Succeeded() && Found->Result.Value->GetId() == Fuller->Id && !Found->Result.Value->IsHost());
+	const FSessionAnswerRef Made = F.QuickJoin(FFlockMultiplayerSessionSettings().SetPublic(true).SetMap(TEXT("Dust")));
+	TestTrue(TEXT("none on that map: hosts a public one"), Made->Succeeded() && Made->Result.Value->IsHost() && Made->Result.Value->IsPublic()
+		&& Made->Result.Value->GetMap() == TEXT("Dust"));
+	TestEqualSensitive(TEXT("what the server decides is not sent"), F.Server->RequestsTo(ERoute::QuickJoin).Last().JsonBody, FString(TEXT("{\"map\":\"Dust\"}")));
+	const int32 Sent = F.Server->Requests.Num();
+	for (const FFlockMultiplayerSessionSettings& Cannot : { FFlockMultiplayerSessionSettings().SetPublic(false), FFlockMultiplayerSessionSettings().SetOpenToNewPlayers(false) })
+	{
+		const FSessionAnswerRef Refused = F.QuickJoin(Cannot);
+		TestTrue(TEXT("a private or closed one is refused, with the fix"), Refused->FailureType() == EFlockErrorType::Validation && Refused->Result.Error.Hint.Contains(TEXT("HostSession")));
+	}
+	TestEqual(TEXT("sending nothing"), F.Server->Requests.Num(), Sent);
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionUpdateTest, "UpdateChangesWhatIsGivenOnly_AndEveryPlayerHearsIt")
+bool FFlockSessionUpdateTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	const FSessionAnswerRef Made = F.HostWith(FFlockMultiplayerSessionSettings().SetMode(TEXT("Duel")).SetMap(TEXT("Dust")));
+	UFlockMultiplayerSession* Session = Made->Result.Value;
+	if (!TestNotNull(TEXT("precondition: hosted"), Session))
+	{
+		return false;
+	}
+	UFlockSessionTestListener* Heard = F.Listen(Session);
+	TestTrue(TEXT("changed"), F.Update(Session, FFlockMultiplayerSessionSettings().SetMap(TEXT("dust")).SetPublic(true))->Succeeded());
+	TestEqualSensitive(TEXT("only what was given is sent"), F.Server->RequestsTo(ERoute::Update).Last().JsonBody, FString(TEXT("{\"visibility\":\"public\",\"map\":\"dust\"}")));
+	TestTrue(TEXT("the session shows it"), Session->IsPublic() && Session->GetMode() == TEXT("Duel"));
+	TestTrue(TEXT("heard once, the session already up to date, a change of letter case alone counted"),
+		Heard->SettingsChanged == 1 && Heard->SettingsSeen[0].Equals(TEXT("dust/S10001"), ESearchCase::CaseSensitive));
+
+	F.Update(Session, FFlockMultiplayerSessionSettings().SetMap(FString()));
+	TestTrue(TEXT("an empty map clears it"), Session->GetMap().IsEmpty() && F.Server->Sessions[0]->Map.IsEmpty());
+	F.Update(Session, FFlockMultiplayerSessionSettings().SetData(FFlockCommandData().Set(TEXT("key"), 1)));
+	const int32 Before = Heard->SettingsChanged;
+	F.Update(Session, FFlockMultiplayerSessionSettings().SetData(FFlockCommandData().Set(TEXT("Key"), 1)));
+	TestEqual(TEXT("data whose key changes letter case alone is a change"), Heard->SettingsChanged, Before + 1);
+	F.Advance(20.0);
+	TestEqual(TEXT("a reading that says the same raises nothing"), Heard->SettingsChanged, Before + 1);
+	F.Server->Sessions[0]->bJoinable = false;
+	F.Advance(20.0);
+	TestTrue(TEXT("what another device changed is heard from the next reading"), Heard->SettingsChanged == Before + 2 && !Session->IsOpenToNewPlayers());
+	TestEqual(TEXT("no player came or went"), Heard->PlayersChanged, 0);
+
+	const int32 Sent = F.Server->Requests.Num();
+	TestEqual(TEXT("nothing given is refused"), F.Update(Session, FFlockMultiplayerSessionSettings())->FailureType(), EFlockErrorType::Validation);
+	TestEqual(TEXT("Same Version Only is refused"), F.Update(Session, FFlockMultiplayerSessionSettings().SetMap(TEXT("x")).SetSameVersionOnly(false))->FailureType(), EFlockErrorType::Validation);
+	TestEqual(TEXT("sending nothing"), F.Server->Requests.Num(), Sent);
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionTwoUpdatesTest, "OfTwoChangesAtOnce_TheSessionShowsTheServersLast_WhicheverIsAnsweredFirst")
+bool FFlockSessionTwoUpdatesTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	const TSharedRef<FFlockFakePartyServer::FHeld> Older = F.Server->HoldNext(ERoute::Update);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Newer = F.Server->HoldNext(ERoute::NewJoinCode);
+	const FString OldCode = Session->GetJoinCode();
+	const FSessionAnswerRef First = F.Update(Session, FFlockMultiplayerSessionSettings().SetMap(TEXT("dust")));
+	const FSessionAnswerRef Second = F.NewJoinCode(Session);
+	UFlockSessionTestListener* Heard = F.Listen(Session);
+	Newer->Release();
+	Older->Release();
+	TestTrue(TEXT("both succeed"), First->Succeeded() && Second->Succeeded());
+	TestTrue(TEXT("both changes show"), Session->GetMap() == TEXT("dust") && Session->GetJoinCode() != OldCode);
+	TestEqual(TEXT("and the older never showed alone"), Heard->SettingsChanged, 1);
+
+	// A change overtaken whose reading afterwards fails still succeeded: the server made it.
+	const TSharedRef<FFlockFakePartyServer::FHeld> Overtaken = F.Server->HoldNext(ERoute::Update);
+	const FSessionAnswerRef Third = F.Update(Session, FFlockMultiplayerSessionSettings().SetMap(TEXT("sand")));
+	F.Advance(20.0);
+	F.Server->AnswerNext(ERoute::Read, FFlockFakeSessionServer::Refused(500, TEXT("server.error")));
+	Overtaken->Release();
+	TestTrue(TEXT("succeeded, and said that the reading failed"), Third->Succeeded() && FFlockRecordingLogger::AnyContains(F.Log->Warnings, TEXT("reading it afterwards failed")));
+	return true;
+}
+
+// Two requests on their way at once reach the server in either order, and the last to arrive is the one it keeps.
+FLOCK_SESSION_TEST(FFlockSessionUpdatesInOrderTest, "UpdatesAreSentOneAtATime_InTheOrderTheyWereMade")
+bool FFlockSessionUpdatesInOrderTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	const auto MapOf = [](const TCHAR* Map) { return FFlockMultiplayerSessionSettings().SetMap(Map); };
+	const TSharedRef<FFlockFakePartyServer::FHeld> Held = F.Server->HoldNext(ERoute::Update);
+	const FSessionAnswerRef First = F.Update(Session, MapOf(TEXT("dust")));
+	const FSessionAnswerRef GivenUp = MakeShared<FSessionAnswer>();
+	FFlockRequestHandle Handle = Session->Update(MapOf(TEXT("sand")), Into(GivenUp));
+	const FSessionAnswerRef Last = F.Update(Session, MapOf(TEXT("ice")));
+	TestEqual(TEXT("only the first is on its way"), F.Server->Count(ERoute::Update), 1);
+	Handle.Cancel();
+	TestTrue(TEXT("one waiting its turn is given up at once"), GivenUp->bAnswered && GivenUp->FailureType() == EFlockErrorType::Cancelled);
+	Held->Release();
+	TestTrue(TEXT("both succeed"), First->Succeeded() && Last->Succeeded());
+	TestEqual(TEXT("the one given up was never sent"), F.Server->Count(ERoute::Update), 2);
+	TestTrue(TEXT("the server keeps the last"), F.Server->Sessions[0]->Map == TEXT("ice") && Session->GetMap() == TEXT("ice"));
+
+	F.Server->AnswerNext(ERoute::Update, FFlockFakeSessionServer::Refused(500, TEXT("server.error")));
+	const TSharedRef<FFlockFakePartyServer::FHeld> Failing = F.Server->HoldNext(ERoute::Update);
+	const FSessionAnswerRef Failed = F.Update(Session, MapOf(TEXT("fire")));
+	const FSessionAnswerRef After = F.Update(Session, MapOf(TEXT("fog")));
+	Failing->Release();
+	TestTrue(TEXT("one that fails holds up none after it"), Failed->bAnswered && !Failed->Result.bSuccess && After->Succeeded());
+
+	// A completion that lets go of its own handle, as one that makes another update into the same variable does.
+	const TSharedRef<FFlockFakePartyServer::FHeld> Slow = F.Server->HoldNext(ERoute::Update);
+	F.Update(Session, MapOf(TEXT("snow")));
+	const TSharedRef<FString> Note = MakeShared<FString>(TEXT("kept"));
+	FString NoteAfterwards;
+	FFlockRequestHandle Replaced;
+	Replaced = Session->Update(MapOf(TEXT("rain")), [&Replaced, &NoteAfterwards, Note](TFlockResult<UFlockMultiplayerSession*>)
+	{
+		Replaced = FFlockRequestHandle();
+		NoteAfterwards = *Note;
+	});
+	TestEqual(TEXT("precondition: held by the test, the call and nothing else"), Note.GetSharedReferenceCount() >= 2, true);
+	Replaced.Cancel();
+	TestEqual(TEXT("it runs to its end"), NoteAfterwards, FString(TEXT("kept")));
+	Slow->Release();
+	TestEqual(TEXT("and is let go once answered"), Note.GetSharedReferenceCount(), 1);
+
+	// Another session's update waits for none of this one's.
+	const TSharedRef<FFlockFakePartyServer::FHeld> Stuck = F.Server->HoldNext(ERoute::Update);
+	F.Update(Session, MapOf(TEXT("mud")));
+	const FSessionAnswerRef Orphan = F.Update(Session, MapOf(TEXT("clay")));
+	UFlockMultiplayerSession* Next = F.Host()->Result.Value;
+	if (!TestTrue(TEXT("precondition: another session is held"), Next != nullptr && Next != Session && Session->HasEnded()))
+	{
+		return false;
+	}
+	TestTrue(TEXT("the new session's update goes at once"), F.Update(Next, MapOf(TEXT("sea")))->Succeeded() && Next->GetMap() == TEXT("sea"));
+	TestEqual(TEXT("one of a session that ended is refused at once"), F.Update(Session, MapOf(TEXT("x")))->FailureType(), EFlockErrorType::Validation);
+	Stuck->Release();
+	TestTrue(TEXT("the one left waiting is refused as ended"), Orphan->bAnswered && Orphan->Result.Error.Message.Contains(TEXT("ended")));
+	Session = Next;
+
+	const TSharedRef<FFlockFakePartyServer::FHeld> Ending = F.Server->HoldNext(ERoute::Update);
+	F.Update(Session, MapOf(TEXT("lava")));
+	const FSessionAnswerRef TooLate = F.Update(Session, MapOf(TEXT("moon")));
+	const int32 Sent = F.Server->Count(ERoute::Update);
+	F.SignOut();
+	F.Frame();
+	Ending->Release();
+	TestTrue(TEXT("one waiting when the sign-in ended fails"), TooLate->bAnswered && !TooLate->Result.bSuccess);
+	TestEqual(TEXT("and is never sent"), F.Server->Count(ERoute::Update), Sent);
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionKickTest, "KickRemovesAPlayer_WhoseSessionEndsAsKicked_AndNewJoinCodeReplacesTheOld")
+bool FFlockSessionKickTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	const FFlockFakeSessionServer::FSessionRef Served = F.Server->Sessions[0];
+	F.Server->Joins(Served, SessionPlayerB);
+	F.Advance(20.0);
+	UFlockSessionTestListener* Heard = F.Listen(Session);
+	TestTrue(TEXT("removed"), F.Kick(Session, SessionPlayerB)->Succeeded());
+	TestTrue(TEXT("gone from the players, heard once"), PlayersOf(Session) == SessionPlayerA && Heard->PlayersChanged == 1);
+	TestTrue(TEXT("a player not in it"), F.Kick(Session, SessionPlayerD)->FailedWith(EFlockErrorCode::MultiplayerTargetNotAParticipant));
+	TestTrue(TEXT("the host themselves"), F.Kick(Session, SessionPlayerA)->FailedWith(EFlockErrorCode::MultiplayerCannotKickHost));
+	TestEqual(TEXT("nobody named: refused here"), F.Kick(Session, FString())->FailureType(), EFlockErrorType::Validation);
+
+	const FString Old = Session->GetJoinCode();
+	TestTrue(TEXT("a new code"), F.NewJoinCode(Session)->Succeeded() && Session->GetJoinCode() == Served->Code && Session->GetJoinCode() != Old);
+	TestEqual(TEXT("heard as a change of settings"), Heard->SettingsChanged, 1);
+
+	FSessionsFixture Theirs;
+	Theirs.SignIn(SessionPlayerB);
+	const FFlockFakeSessionServer::FSessionRef Hosted = Theirs.Server->HostedBy(SessionPlayerC);
+	UFlockMultiplayerSession* Seat = Theirs.Joined(*this, Hosted->Code);
+	if (Seat != nullptr)
+	{
+		UFlockSessionTestListener* Removed = Theirs.Listen(Seat);
+		Theirs.Server->Kicks(Hosted, SessionPlayerB);
+		Theirs.Advance(20.0);
+		TestEqualSensitive(TEXT("the removed player's session"), Removed->EndedAs(), FString(TEXT("kicked")));
+		TestTrue(TEXT("and they cannot come back"), Theirs.Join(Hosted->Code)->FailedWith(EFlockErrorCode::MultiplayerKicked));
+	}
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionReplacementsTest, "ReplacementPlayersFillAMatchsFreeSeats_OnTheTeamWithRoom")
+bool FFlockSessionReplacementsTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Match = F.Server->SeatedByMatch({ SessionPlayerA, SessionPlayerB });
+	Match->Seats[0].Team = 1;
+	Match->Seats[1].Team = 2;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.GetMine()->Result.Value;
+	if (!TestNotNull(TEXT("precondition: the match's session"), Session))
+	{
+		return false;
+	}
+	const auto TeamOf = [Session](const FString& PlayerId)
+	{
+		const TArray<FFlockMultiplayerSessionPlayer> Players = Session->GetPlayers();
+		const FFlockMultiplayerSessionPlayer* Found = Players.FindByPredicate([&](const FFlockMultiplayerSessionPlayer& Each) { return Each.PlayerId == PlayerId; });
+		return Found != nullptr ? Found->Team : -1;
+	};
+	TestTrue(TEXT("each on their team"), TeamOf(SessionPlayerA) == 1 && TeamOf(SessionPlayerB) == 2);
+	TestFalse(TEXT("no search yet"), Session->HasReplacementSearch());
+	UFlockSessionTestListener* Heard = F.Listen(Session);
+	TestTrue(TEXT("no seat is free"), F.FindReplacements(Session)->FailedWith(EFlockErrorCode::MultiplayerNoOpenSeats));
+	TestFalse(TEXT("so none started"), Session->HasReplacementSearch());
+
+	F.Server->Leaves(Match, SessionPlayerB);
+	TestTrue(TEXT("searching"), F.FindReplacements(Session, 90)->Succeeded());
+	TestEqualSensitive(TEXT("the time limit sent"), F.Server->RequestsTo(ERoute::FindReplacements).Last().JsonBody, FString(TEXT("{\"time_limit_seconds\":90}")));
+	FFlockReplacementSearch Search = Session->GetReplacementSearch();
+	TestEqualSensitive(TEXT("open"), Search.Status, FString(FlockReplacementSearchStatuses::Open));
+	TestEqual(TEXT("one seat to fill"), Search.SeatsOpen, 1);
+	TestTrue(TEXT("until its time limit"), Search.ExpiresAt >= FDateTime(2026, 10, 7, 17, 40, 34) && Search.ExpiresAt < FDateTime(2026, 10, 7, 17, 40, 35));
+	TestEqual(TEXT("heard once"), Heard->ReplacementSearchChanged, 1);
+	F.Advance(20.0);
+	TestEqual(TEXT("nothing changed since"), Heard->ReplacementSearchChanged, 1);
+
+	const int32 PlayersBefore = Heard->PlayersChanged;
+	F.Server->SeatsReplacement(Match, SessionPlayerC, 2);
+	F.Advance(20.0);
+	Search = Session->GetReplacementSearch();
+	TestTrue(TEXT("filled, one seated"), Search.Status == FlockReplacementSearchStatuses::Filled && Search.SeatsFilled == 1 && Search.SeatsOpen == 0);
+	TestEqual(TEXT("on the team with room"), TeamOf(SessionPlayerC), 2);
+	TestTrue(TEXT("both heard"), Heard->ReplacementSearchChanged == 2 && Heard->PlayersChanged == PlayersBefore + 1);
+	TestEqual(TEXT("not told as a change of settings"), Heard->SettingsChanged, 0);
+	Match->Seats.Last().Team = 1;
+	F.Advance(20.0);
+	TestEqual(TEXT("a player moved to another team is heard"), Heard->PlayersChanged, PlayersBefore + 2);
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionStopReplacementsTest, "StoppingASearchForReplacementsThatIsAlreadyOver_CountsAsStopped")
+bool FFlockSessionStopReplacementsTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	const FFlockFakeSessionServer::FSessionRef Match = F.Server->SeatedByMatch({ SessionPlayerA, SessionPlayerB });
+	F.Server->Leaves(Match, SessionPlayerB);
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.GetMine()->Result.Value;
+	if (!TestNotNull(TEXT("precondition: the match's session"), Session))
+	{
+		return false;
+	}
+	F.FindReplacements(Session);
+	TestEqualSensitive(TEXT("the queue's own search time"), F.Server->RequestsTo(ERoute::FindReplacements).Last().JsonBody, FString(TEXT("{}")));
+	Match->Replacements = TEXT("expired");
+	TestTrue(TEXT("counts as stopped"), F.StopReplacements(Session)->Succeeded());
+	TestEqualSensitive(TEXT("read once to say what became of it"), Session->GetReplacementSearch().Status, FString(FlockReplacementSearchStatuses::Expired));
+	TestFalse(TEXT("logged as no failed call"), FFlockRecordingLogger::AnyContains(F.Log->Errors, TEXT("Stop finding replacement players"))
+		|| FFlockRecordingLogger::AnyContains(F.Log->Warnings, TEXT("Stop finding replacement players")));
+	TestFalse(TEXT("the session goes on"), Session->HasEnded());
+
+	F.Server->AnswerNext(ERoute::Read, FFlockFakeSessionServer::Refused(500, TEXT("server.error")));
+	TestTrue(TEXT("stopped though the reading failed"), F.StopReplacements(Session)->Succeeded());
+
+	TestTrue(TEXT("searching again"), F.FindReplacements(Session)->Succeeded() && Session->GetReplacementSearch().Status == FlockReplacementSearchStatuses::Open);
+	TestTrue(TEXT("stopped"), F.StopReplacements(Session)->Succeeded());
+	TestEqualSensitive(TEXT("by the host"), Session->GetReplacementSearch().Status, FString(FlockReplacementSearchStatuses::Cancelled));
+
+	F.Server->MakesHost(Match, SessionPlayerB);
+	TestTrue(TEXT("control: another refusal is a failure, and logged"), F.StopReplacements(Session)->FailedWith(EFlockErrorCode::MultiplayerNotHost)
+		&& (FFlockRecordingLogger::AnyContains(F.Log->Errors, TEXT("Stop finding replacement players"))
+			|| FFlockRecordingLogger::AnyContains(F.Log->Warnings, TEXT("Stop finding replacement players"))));
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionStopWhileFindingTest, "StoppingWhileAFindWaitsToBeTriedAgain_StartsNoSearchAfterwards")
+bool FFlockSessionStopWhileFindingTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F(3);
+	const FFlockFakeSessionServer::FSessionRef Match = F.Server->SeatedByMatch({ SessionPlayerA, SessionPlayerB });
+	F.Server->Leaves(Match, SessionPlayerB);
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.GetMine()->Result.Value;
+	if (!TestNotNull(TEXT("precondition: the match's session"), Session))
+	{
+		return false;
+	}
+	F.Server->AnswerNext(ERoute::FindReplacements, FFlockFakeSessionServer::Refused(503, TEXT("server.unavailable")));
+	const FSessionAnswerRef Finding = F.FindReplacements(Session);
+	TestFalse(TEXT("precondition: waiting to be tried again"), Finding->bAnswered);
+	TestTrue(TEXT("stopped"), F.StopReplacements(Session)->Succeeded());
+	FlockTestRetries::Pump();
+	TestTrue(TEXT("the find is given up"), Finding->bAnswered && Finding->FailureType() == EFlockErrorType::Cancelled);
+	TestEqual(TEXT("and never tried again"), F.Server->Count(ERoute::FindReplacements), 1);
+	TestTrue(TEXT("so no search runs"), Match->Replacements.IsEmpty());
+
+	// Asked twice, the first still waiting: the stop gives up both.
+	const int32 Sent = F.Server->Count(ERoute::FindReplacements);
+	F.Server->AnswerNext(ERoute::FindReplacements, FFlockFakeSessionServer::Refused(503, TEXT("server.unavailable")));
+	F.FindReplacements(Session);
+	TestTrue(TEXT("the second is answered at once"), F.FindReplacements(Session)->Succeeded());
+	TestTrue(TEXT("stopped again"), F.StopReplacements(Session)->Succeeded());
+	FlockTestRetries::Pump();
+	TestEqual(TEXT("neither is sent again"), F.Server->Count(ERoute::FindReplacements), Sent + 2);
+	TestFalse(TEXT("so none runs"), Match->Replacements == TEXT("open"));
+
+	F.Server->AnswerNext(ERoute::FindReplacements, FFlockFakeSessionServer::Refused(503, TEXT("server.unavailable")));
+	const FSessionAnswerRef Again = F.FindReplacements(Session);
+	FlockTestRetries::Pump();
+	TestTrue(TEXT("control: one not stopped is tried again"), Again->Succeeded() && Match->Replacements == TEXT("open"));
+
+	const TSharedRef<FFlockFakePartyServer::FHeld> Reading = F.Server->HoldNext(ERoute::Read);
+	Match->Replacements = TEXT("expired");
+	const FSessionAnswerRef Stopping = F.StopReplacements(Session);
+	TestFalse(TEXT("precondition: reading what became of it"), Stopping->bAnswered);
+	F.SignOut();
+	Reading->Release();
+	TestTrue(TEXT("a sign-out meanwhile: answered once"), Stopping->bAnswered);
+	return true;
+}
+
+FLOCK_SESSION_TEST(FFlockSessionNoReplacementsTest, "ReplacementPlayersAreRefusedForAHostedSession_AndForATimeLimitTheServerDoesNotTake")
+bool FFlockSessionNoReplacementsTest::RunTest(const FString& Parameters)
+{
+	FSessionsFixture F;
+	F.SignIn(SessionPlayerA);
+	UFlockMultiplayerSession* Session = F.Hosted(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	for (const int32 Seconds : { -1, 14, 3601 })
+	{
+		const FSessionAnswerRef Refused = F.FindReplacements(Session, Seconds);
+		TestEqual(FString::Printf(TEXT("%d seconds: refused here"), Seconds), Refused->FailureType(), EFlockErrorType::Validation);
+		TestFalse(TEXT("with the fix"), Refused->Result.Error.Hint.IsEmpty());
+	}
+	TestEqual(TEXT("sending nothing"), F.Server->Count(ERoute::FindReplacements), 0);
+	for (const int32 Seconds : { 15, 3600 })
+	{
+		TestTrue(TEXT("a session no queue made"), F.FindReplacements(Session, Seconds)->FailedWith(EFlockErrorCode::MultiplayerBackfillUnavailable));
+	}
+	F.Server->Sessions[0]->bJoinable = false;
+	TestTrue(TEXT("a closed one"), F.FindReplacements(Session)->FailedWith(EFlockErrorCode::MultiplayerSessionClosed));
 	return true;
 }
 

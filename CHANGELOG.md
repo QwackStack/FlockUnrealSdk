@@ -5,6 +5,256 @@ All notable changes to this plugin will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.59.0] - 2026-12-29
+
+A player's no now reaches everything it should: a recording being uploaded, one waiting on the device, and analytics an earlier launch
+left behind. What the SDK read while offline no longer outlives the connection's return, and a schema sync writes only what changed.
+Multiplayer sessions can be public, browsed and quick joined, and their host can change them, remove a player, replace the join code and have
+matchmaking fill the seats of players who left.
+
+### Added
+
+- **Public sessions.** `HostSession` also takes `FFlockMultiplayerSessionSettings`: public or private, open to new players or not, a mode, a map, the
+  player count, data and Same Version Only. `BrowseSessions` lists the public ones the player can join, `JoinSessionById` joins one and `QuickJoin` takes
+  a seat in the fullest that fits, or hosts one. A session is still private unless its settings say otherwise.
+- **The host's calls on a session:** `Update` changes its settings and data, `Kick` removes a player, who cannot join it again and is disconnected if they came through Travel To Session, and
+  `NewJoinCode` replaces the join code. `IsPublic`, `IsOpenToNewPlayers`, `GetMode` and `GetMap` read the settings, and `OnSettingsChanged` is raised on
+  every player's game.
+- **A party plays together without matchmaking:** the leader calls the party's `HostSession`, every member gets a seat, and `OnSessionHosted` hands the
+  session to each member's game.
+- `OnSettingsChanged` on a party: the leader changed its size or its settings.
+- **Teams:** `Team` on each player of a session's `GetPlayers()`, the team matchmaking put them on.
+- **Replacement players:** the host's `FindReplacementPlayers` has matchmaking fill the free seats of a session a match made, and
+  `StopFindingReplacementPlayers` stops it. `GetReplacementSearch` says how it goes, and `OnReplacementSearchChanged` is raised on every player's game.
+- `GetMatchmakingQueues` lists the game's queues with their player counts, teams and data.
+- Blueprint nodes for each: **Flock Host Session With Settings**, **Flock Browse Sessions**, **Flock Join Session By Id**, **Flock Quick Join Session**,
+  **Flock Update Session**, **Flock Kick From Session**, **Flock New Session Join Code**, **Flock Party Host Session**, **Flock Get Matchmaking Queues**,
+  **Flock Find Replacement Players** and **Flock Stop Finding Replacement Players**.
+- **Notification preferences:** the notification provider's `GetPreferences` and `UpdatePreferences` read and change whether push and email reach the player, on
+  every device. Nodes **Flock Get Notification Preferences** and **Flock Update Notification Preferences**.
+- Node **Flock Struct To Save Data**, and `UFlockStructLibrary::MakeSaveData` in C++: for a save chain built by hand, what the generated `Save` now does (under Fixed).
+- **Playtest ID** (Protokite Playtest settings): paste the ID from the playtest's page in Protokite, and the build joins that playtest while the
+  Flock SDK keeps the game's own Game Version, with its templates, configs and shop. The editor finds the playtest through Flock
+  and shows its **Playtest Version ID**. An ID that was not found leaves playtesting off with the new status
+  `PlaytestIdNotResolved`, and packaging warns about it. A `pt-` Game Version still works with Playtest ID empty.
+- `GetGameVersion()` on `UFlockSubsystem` (C++ and Blueprint): the Game Version name the SDK initialized with.
+- `FProtokitePlaytestFormProblem::Kind` (Protokite Playtest, C++ and Blueprint) says what is wrong with an answer, `AnswerNeeded`, `RatingOutOfRange` or
+  `NotAnOption`, the same in every Text Language. `Message` is written for the player and changes with the language.
+- Error codes `ApiCallsLimitExceeded` and `AnalyticsEventsLimitExceeded`, for a studio that has used up its Flock plan for the
+  period, and `ExtrasPaused`, for one whose multiplayer relay is paused over an unpaid bill, each with its own fix. They read `Unknown` before.
+- Error code `GameCommandCurrencyServerOnly`, for a game that lets only the server change currency, with its fix. It read `Unknown` before.
+- `FlockMultiplayerSessionEndReasons::Kicked` (`kicked`) and the node **Flock Session End Reason Kicked**: the host removed the player from the session.
+- Error codes `MultiplayerKicked`, `MultiplayerSessionClosed`, `MultiplayerCannotKickHost` and `MultiplayerMaxPlayersBelowSeated`, each with its fix. They
+  read `Unknown` before.
+- Error codes `MultiplayerBackfillUnavailable`, `MultiplayerNoOpenSeats` and `MultiplayerBackfillNotFound`, for a refused search for replacement players, each with
+  its fix.
+- `FFlockErrorHints::NoWalletInThisVersion()` (C++ only): the fix shown for a player with no wallet.
+- `FFlockRepeatingCall::SetIntervalSeconds()` (C++ only) changes how often a repeating call is sent.
+- `FFlockError::IsAboutTheGamesKeyOrVersion()` (C++ only): true for any refusal about the build's API key or Game Version.
+- `FFlockError::IsAboutTheAddress()` (C++ only): true when no route answered, as with a wrong API URL.
+- `bConnectionDropped` on `FFlockError` and `FFlockHttpResponse` (C++ only): the connection was made and then lost, so the server may have handled the request. A transport of your own may set it; left false, a lost connection counts as never made, as before.
+- A session's start carries the SDK's version and what earlier launches left unsent on the device (how many events, log entries and session ends, and the
+  time of the oldest), for the dashboard's tracking health check.
+
+### Changed
+
+- **At most 1,000 of a player's saves wait offline**, achievement unlocks and single fields among them. Past that the oldest is dropped for each new one, with one
+  warning in the log. The queue grew without a limit, and each save wrote all of it to the device again. A longer queue left by an earlier version is cut to 1,000 at
+  the player's next save that waits. **What you need to do:** nothing, unless your game saves very often while offline: save less often, and save whole rows, as a later one then
+  carries what a dropped one held. An achievement unlock is not repeated by later saves.
+- **Changes to a party, a search or a session are heard within about two seconds**, where they waited for the next background read (up to 10 seconds
+  for a party, 20 for a session). While one is held, the SDK keeps one request open that the server answers when something changed. The
+  background reads go on as before, so a server without live updates changes nothing. A party is not read this way either with Party Refresh
+  Seconds at 0. **What you need to do:** nothing.
+- **Asking for the player's session when they have none is no longer a warning in the log.** It is an ordinary answer, now logged with debug logs on.
+- **A playtest build with an ordinary Game Version and no Playtest ID joins the game's newest playtest** (Protokite Playtest). It found no playtest
+  before. **What you need to do:** set Playtest ID in a build you send to players. Turn Enable Playtesting off in a build that must join none.
+  A game that starts the Flock SDK from code with a playtest's version ID, and a Game Version that is not that playtest's `pt-` name, must set
+  Playtest ID too, or it joins the newest.
+- When Play starts, an ordinary Game Version with no Playtest ID is said to join the newest playtest, as information. The warning about a Game Version now
+  shows only for a name almost like a playtest's, `PT-` for `pt-` (Protokite Playtest). **What you need to do:** nothing.
+- With Ask For Playtest Consent On Every Launch on, the player's answer is no longer written to the device, as no later launch reads it,
+  and an answer saved there before is deleted when a player answers (Protokite Playtest). **What you need to do:** nothing.
+- **The drift check (`-run=FlockEditor.FlockCodegen -mode=verify`) also reports output made by another version of the Flock SDK, for another
+  Codegen Target, or changed by hand or missing.** It compared the schema alone. **What you need to do:** after updating the SDK, run
+  Sync Schemas once and commit what it writes, or the check answers `2`.
+- **`FlockCurrencyId` also lists the currencies your `currency`-tagged template holds** under `game_currencies`, so `Add Funds` can grant
+  one no shop item is priced in. **What you need to do:** run Sync Schemas to get them. A new currency goes to the end of the list. A currency whose name makes the same
+  member as another's (`gem` beside `Gem`) takes `_2`, and which of the two has it can move when one is added: check the picks and the C++ code
+  that name either. The two were one entry before.
+- **A sync leaves a struct, enum or Blueprint of your own alone** when it has the name of one codegen writes, and warns. It was replaced
+  before. The first sync after a Flock SDK before 1.38.2 still replaces it, as that SDK marked none of its own assets. **What you need to
+  do:** nothing, unless the warning names an asset a Flock SDK before 1.38.2 generated: delete that one and sync again.
+- A read by template of the player's own data asks the server again when the player had no record of it, instead of answering empty until
+  the next sign-in. The wallet and reads by tag do the same. **What you need to do:** handle a failure there, which a server error now
+  gives (with no connection the answer is still empty), and keep the answer yourself if you read it every frame.
+- While the server answers with a temporary error, a read served from the device's saved copy asks the server again each time. That copy was
+  kept in memory for the rest of the launch. **What you need to do:** nothing.
+
+- **`flock_platform` and `flock_language` use the words every Flock SDK sends**: `windows`, `macos`, `linux`, `android` or `ios` (others in lower case), and a language tag such
+  as `en-US`. `flock_platform` was the engine's own name, such as `Windows` or `Mac`, and ignored the Session Platform setting, which it now follows. **What you need to do:** update
+  a dashboard filter that names the old values; events already recorded keep them.
+- **`first_launch` is not recorded for a game that already ran on the device** before this update without recording it. Those players were
+  counted as new installs. **What you need to do:** nothing.
+- **`StartSession`'s completion answers a timeout or a server error at once.** The same start was sent again a few times first. The session runs on, and
+  the SDK registers it later. **What you need to do:** nothing; do not call `StartSession` again on such a failure.
+- **`FFlockError::IsPermanentFailure()` is false for a 405, and for a 404 that says only `Not Found`** (C++ only), so with a wrong API URL Cancel All Scheduled stops
+  with that error and keeps its list. It gave up on each entry. **What you need to do:** nothing.
+- **A web checkout that was declined or expired now sets `bOutcomeUnknown`** beside its `StoreFailureReason`, as its page may still be paid.
+  **What you need to do:** if your game checks `bOutcomeUnknown` before `StoreFailureReason`, look at the reason first: `PaymentDeclined` and `Expired`
+  can be offered again at once.
+- **A web checkout no purchase call waits for is read once a minute**, and so is one waited for longer than an hour. Each was read every 3 seconds for as long as
+  it stayed open, which can be seven days. A checkout found at a sign-in is so reported within about a minute of its payment. **What you need to
+  do:** nothing.
+- **A "Not now" now deletes this player's recordings that were not sent yet** (Protokite Playtest). An answer that does not allow the
+  screen to be recorded deletes the recordings of the open session whose upload failed, and those still waiting for a session to
+  start. They were kept before, to be sent later. A recording of a session your game has ended stays: that player agreed
+  to it, and the next answer is the next player's.
+  **What you need to do:** nothing. On a machine several players share, call `EndPlaytestSession` before the next player is asked, so their
+  answer does not delete the last player's recording.
+- `OnRecordingUploadChanged` answers `Kept` when an upload of this player's recording fails after they said no, with `WhyNot` saying that
+  the recording is deleted. An upload stopped by the next player's no keeps the last player's file, and `WhyNot` says the answer no
+  longer allows it. **What you need to do:** nothing, unless your game tells the player the recording is kept to send later: show `WhyNot`.
+
+- **Signing out cancels a running search for a match** on the server, so nobody is matched with a player who left. It stayed there until its
+  queue's search time ran out. In a party's search it stops the search for every member, as quitting does.
+  **What you need to do:** nothing.
+- **A `FindMatch` you cancel fails with the server's reason when the cancel did not go through** and the search still runs. It completed as `Cancelled`, and a match
+  the search then found seated the player unseen. A party's search goes on for its members. **What you need to do:** if your game treats every failure after a cancel
+  as cancelled, check `Error.Type` for `Cancelled`; the error says how to go on. A search cancelled while it is still being made completes as `Cancelled` at once, as before.
+- **A player waiting for a host who becomes the host starts hosting** in Travel To Session, and `WaitForConnection` completes for them at once with `IsHost()` true (its
+  node fires On Timed Out). Both waited out their time before. **What you need to do:** nothing if your game uses Travel To Session. If it calls `WaitForConnection`
+  itself, host when `IsHost()` is true.
+- **A `CreateParty` or `JoinParty` you cancel no longer leaves the player in the party.** The party is left in the background, and the next one is sent after that.
+  That holds when the server's answer never came, too. **What you need to do:** nothing.
+- **A `HostSession` or `JoinSession` you cancel no longer leaves the player seated.** A session hosted that way is ended and a seat taken is left, in
+  the background, and the next call that takes a seat is sent after that. **What you need to do:** nothing.
+- **A player removed by the host has the session end as `kicked`.** **What you need to do:** give `kicked` its own text if your game shows why a session ended.
+
+### Fixed
+
+- **A generated `Save` wiped a field it could not read.** When a row's field was of another type than the template now says (text where the template says a
+  number), it read as another value, mostly `0`, false or empty, and saving any other change wrote that over the player's value. A field holding null became `0` or empty
+  the same way, after which a locked achievement could not be unlocked any more, and a decimal went back rounded. A field your game left as it was
+  read is sent back as the row holds it now. **What you need to do:** run Sync Schemas once, which writes the new `Save`. The server refuses the whole save while
+  a field's value does not fit the template: the save fails with `GameCommandTemplateValidationFailed`, naming the field, and the row stays as it was. A save made
+  offline has already answered success by then, so it is dropped with an error in the log, its other changes included. Set such a field to a value of its new type
+  and the save goes through; `UpdatePlayerData` clears it.
+- **A generated `Save` wiped a field whose shape the template does not say.** Such a field (an object with no fields declared, a list of lists) is an `FFlockJsonData`,
+  which `Get` left empty and `Save` sent back empty. `Get` fills it now, whatever it holds, and `Save` sends it back. **What you need to do:** nothing.
+- **Flock Data To Struct in a loop could give a row the last row's values.** Where a row lacks a field, the struct kept what the row before it had. It starts
+  empty for each row. **What you need to do:** nothing.
+- **An offline save that was refused, or dropped past the limit, no longer hides the other offline saves.** The cached rows were forgotten while others still waited, so a
+  read showed the server's older values. They are forgotten once no other save waits, once your game clears the queue, and when another player signs in.
+- **`FindMatch` answered `MatchmakingQueueNotFound` for a queue past the game's first 200.** Every page of the list is read now.
+- **Two changes to a session at once could leave the older one showing** in the game until the next heartbeat.
+- **Of two party updates made one right after the other, the server could keep the first.** Both were on their way at once and could arrive in either order.
+  A party's updates, and a session's, now go one at a time, in the order the game made them.
+- **Cancelling a call from C++ is safe when its completion replaces the handle it was cancelled with.** The completion could be freed while it still ran.
+- **Hosting or joining twice in a row could leave the game in the older session** while the server had the player in the newer one, when the older
+  call was answered last. The older call now answers the session the player is in.
+- **A removed player's session went on in their game**: each heartbeat was refused and the session never ended.
+- **A player dropped or removed from a session that has since ended** now hears `dropped` or `kicked`. They heard the session's own reason.
+- A reading of a session that lists no players no longer ends it for a player who is still seated.
+- **A party that was gone could come back** in the game when an older reading arrived after the call that found it gone, and creating a party could
+  replace a newer reading of it.
+- A session or party joined again while it was still being left could end in the game when the leave was answered last.
+- **A cancelled party call could block the next one** with `PartyAlreadyInParty`.
+- **Travel To Session said it hosts after the level had stopped listening** while its address was being published. It now answers `could_not_start`.
+- **A long session's relay stopped letting new players in** after many different players had come and gone. The place of one who left is given to the next.
+- **A failed direct path no longer drops packets for some seconds**: the player who gives it up tells the other, and both go back to the relay.
+- A wrong relay login at a relay that answers it as a bad request is reported as `relay_wrong_login`.
+- **Events and log entries could be recorded twice when the player left a phone game and closed it.** What was sent as the game went to the background stayed on the
+  device until the game's next frame, which never came, so the next launch sent it again. It now leaves the device as soon as the server has it.
+- **Unreal Engine 5.8 stopped the editor and Development builds when a game shut Flock down from the completion of one of its calls** (`Shutdown Sdk`), with "It's not supported to
+  call Flush during http request complete delegate". Flock no longer waits for its other requests there; they go on while the game runs.
+- **A lost answer to a session's start could record the session several times.** The start is not sent again at once, and later tries wait longer each time, so
+  far fewer extra sessions are recorded. The server still records one for each start that reaches it. With Analytics Heartbeat Interval at 0, a start that failed is sent again with a flush; it was not sent again while the session ran.
+- **A wrong API URL that answers 404 or 405 no longer empties the queues of analytics and player saves.** Session ends were dropped at once, and the rest at once or after
+  50 tries.
+- **One event in conflict with the server no longer costs its whole batch.** The batch is split to find it. Events of one session refused that way are sent once
+  more without the session, and events of other sessions keep theirs.
+- **Analytics go back to their normal pace after any flush that delivers with nothing failed or refused.** After an outage, a flush your game asked for, or one as the
+  game went to the background, left the next one waiting for up to 15 minutes.
+- An empty folder is no longer left behind when a launch cannot lock its analytics folder.
+- **A web checkout paid after a declined card was never reported.** The SDK stopped looking at the first decline or expiry, while the payment page still took another
+  card. The purchase call still fails at once; the checkout is now read for another hour, while the player stays signed in, and `OnPurchaseCompleted` reports it if it is paid.
+- A web checkout paid and refunded between two reads said that nothing had been delivered, and the wallet kept in memory still showed what the refund took. Both are right now.
+- `OnPurchaseCompleted` could reach the next player when the sign-in changed just as a checkout found at a sign-in was paid.
+- **A store purchase refunded in Flock raised `OnPurchaseCompleted` when the store handed it back**, and `Restore` listed its item under `Restored`. It is now finished
+  in the store and logged, with no event, and left out of `Restored`. The purchase call still completes, with `Status` `refunded`.
+- Fixes in the error texts: Google Play connected without a key file, the Google Play Android Developer API, a wrong package name or bundle id, an account token set by
+  the game's own store code, the three days Google Play keeps an unfinished purchase, a player with no wallet, a currency missing from Real Currencies, and where a player
+  who lost their seat in a session goes next.
+- **A sync could change which item or currency a Blueprint node had picked.** After a new shop item, currency or achievement, a picked entry of
+  `FlockShopItemId`, `FlockCurrencyId` or `FlockAchievementId` could become its neighbour, so a node bought or granted another one. An entry
+  now stays itself, renamed on the dashboard or not, and new ones go to the end of the list. **What you need to do:** open the nodes and variables where you picked one and
+  check it once: a sync by an earlier SDK may have moved it.
+- **A config, shop, leaderboard, asset or template read while offline stayed in memory after the connection came back**, so the game
+  went on seeing the old values until the next launch. Reads ask the server now once it answers again.
+- An answer still on its way when `ClearCache()` was called was kept, in memory and on disk, a player's notifications included. It
+  still answers its caller, and a read made after that answer asks the server.
+- A player's record made after the first read of their data was not found until the next sign-in.
+- **An optional list, dictionary or object field** (`list?`, `dict?`, `object?`) read as raw JSON text, and the Blueprint target generated it as a
+  data handle. It now reads and generates like the field without the `?`. **What you need to do:** change code that parsed such a field
+  from text. On the Blueprint target, run Sync Schemas, then reconnect the pins of a field that changed type.
+- **Queued saves and analytics events were thrown away** when the server refused the build's API key or Game Version for a reason
+  other than a missing or invalid key or another game's version, or when a 404 with no code came back, as from a proxy. A refusal of the key or
+  version now counts against nothing, and neither does an answer no route gave: a 404 with no code or only `Not Found`, or a 405.
+- A sign-in refused because the game has no signing key on the server is not sent again, and its fix says to ask Flock support. It pointed
+  at a dashboard page that does not exist.
+- The fix for a config id that belongs to no config of the game says so.
+- **A sync against a Game Version with no content deleted the generated code** and reported success. It is refused now, and what the last
+  sync generated is kept.
+- Clean Generated, and a switch of Codegen Target to C++, could leave generated assets behind after two syncs in one editor session. Both
+  now clear the editor's undo history when they delete.
+- A sync that finds nothing changed writes nothing. It saved every generated asset again.
+- A generated C++ struct takes a suffix when a `USTRUCT` or `UCLASS` of the project or the engine already has its name. The project stopped compiling.
+- **Two copies of a game on one machine could lose or swap the saved sign-in.** Renewing one player's sign-in replaced the one the other
+  copy had saved since for another player, and a refused renewal deleted it. Each now touches only its own player's. `Logout` and a new
+  sign-in work as before.
+- **A sign-in renewed with an answer for another player was used**, so the game went on as that player. An answer with no access token,
+  as from a proxy, signed the player out. Neither is used now: the player stays signed in, the log says why, and the next call that
+  needs it asks again.
+- **A server answer with nothing in it, as a proxy may send, counts as no answer.** An empty object used to pass for a real one on some calls: a
+  queued player data save was dropped as saved, `AddGameFunds` succeeded with an empty row, and an empty shop replaced the saved copy. Now
+  the save stays queued, `AddGameFunds` fails with `bOutcomeUnknown` set, and the saved shop is served. A call that is safe to send twice, a store
+  receipt among them, is sent again; it failed at once before.
+- When a handler of `OnNotificationReceived` ends the sign-in or shuts Flock down, the rest of the page is no longer announced to whoever comes
+  next. It comes at that player's next read once they are back.
+- **Analytics an earlier launch had queued was sent although the player had said no**, or before they answered in a build with Analytics
+  Require Explicit Consent on. Nothing queued is sent now without consent; what waits for a first answer is sent once the player agrees.
+- **A recording could still be uploaded after the player said no** (Protokite Playtest). When the first attempt failed, the second went out without
+  looking at the player's answer. The answer is now looked at before every link and every attempt. Recordings an earlier launch
+  left stop being sent once the answer is that nothing may be collected, once the question is put again in a build that asks, and once
+  the game closes. A file already on its way when the player answers may still arrive.
+- A recording stopped by a no was uploaded when the player said yes before its file was finished (Protokite Playtest). It is now deleted.
+- A no that could not be saved on the device was not followed in a build with Ask The Player For Playtest Consent off (Protokite Playtest).
+  Nothing is collected for the rest of that launch now.
+- **After a test video, or with Record Video In Play In Editor on, the playtest went on recording a player who said no** (Protokite Playtest,
+  Development builds). "Not now" stops the
+  playtest's recording again.
+- A test video no longer cuts the playtest's own recording at the test's length (Protokite Playtest, Development builds).
+- **An analytics answer that changed nothing at that moment was not saved.** A player who agreed while analytics was already collecting was
+  not collected from by a later build with Analytics Require Explicit Consent on, and one who said no again after
+  `EraseLocalAnalyticsData()` was collected from by the next launch.
+  **What you need to do:** call `SetAnalyticsConsent` only with the player's own answer, as every answer is now kept.
+- `EraseLocalAnalyticsData()` and `SetAnalyticsConsent(false)` missed analytics an earlier launch had left when the disk refused to move it, and the
+  next launch sent it. Both now delete what every ended launch of the game left (a first no in a build that asks included), and what earlier SDK versions kept for all games, and none of
+  it is reported. A copy of the game still running keeps its own.
+- **Two copies of a game starting together could both record into the last room of Recordings Disk Budget** and pass it together (Protokite Playtest). One now
+  waits, for up to five seconds, until the other has taken its room.
+- A recording cut off by a crash kept counting at the size it might have reached while it was uploaded, which could delete another
+  recording waiting to be sent (Protokite Playtest).
+- **Changing API URL, API Key or Game Version did not look up the Game Version ID again**, on the Project Settings page or in the Flock panel, so a build
+  could go on using the version before. It does now. **What you need to do:** if you changed one of the three, check **Game Version ID** once, or use
+  **Tools → Flock → Resolve Game Version**.
+- A test video of a few seconds took the whole of Recording Size Limit from the disk budget while it recorded (Protokite Playtest).
+- A mouse button set as Feedback Form Key or Session Timer Hide Key did nothing (Protokite Playtest).
+- The game ran on under the session-ended screen after a level change, with the player's input going to it (Protokite Playtest). The new level is
+  paused now, as the one before was. In a multiplayer match a client still cannot pause the server's game.
+- With Ask For Playtest Consent On Every Launch on, a disk that could not be written stopped the playtest (Protokite Playtest).
+
 ## [1.58.2] - 2026-12-29
 
 An older save can no longer overwrite a newer one, and an analytics request waiting to be sent again stops when the player

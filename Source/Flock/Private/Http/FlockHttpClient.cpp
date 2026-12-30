@@ -61,8 +61,17 @@ TSharedRef<FFlockHttpClient> FFlockHttpClient::CreateDefault(float TimeoutSecond
 	return MakeShared<FFlockHttpClient>(Adapter, Logger, TimeoutSeconds);
 }
 
-void FFlockHttpClient::NoteReachability(const FFlockHttpResponse& Response)
+bool FFlockHttpClient::IsForLiveUpdates(const FString& Url)
 {
+	return Url.Contains(FString::Printf(TEXT("/%s?"), FlockEndpoints::LiveUpdates), ESearchCase::CaseSensitive);
+}
+
+void FFlockHttpClient::NoteReachability(const FFlockHttpResponse& Response, const FString& Url)
+{
+	if (Response.Result == EFlockHttpResult::ConnectionError && IsForLiveUpdates(Url))
+	{
+		return;
+	}
 	switch (Response.Result)
 	{
 	case EFlockHttpResult::Success:
@@ -93,7 +102,7 @@ bool FFlockHttpClient::IsLikelyOffline() const
 }
 
 bool FFlockHttpClient::ClassifyResponse(const FFlockHttpResponse& Response, FFlockError& OutError, FString& OutSuccessBody,
-	bool bBodyRequired) const
+	bool bBodyRequired)
 {
 	switch (Response.Result)
 	{
@@ -105,6 +114,7 @@ bool FFlockHttpClient::ClassifyResponse(const FFlockHttpResponse& Response, FFlo
 		return false;
 	case EFlockHttpResult::ConnectionError:
 		OutError = FFlockError::Make(EFlockErrorType::Connection, TEXT("The request could not reach the server"));
+		OutError.bConnectionDropped = Response.bConnectionDropped;
 		OutError.Body = Response.Body;
 		return false;
 	case EFlockHttpResult::Success:
@@ -189,6 +199,14 @@ void FFlockHttpClient::LogResponse(const FString& Method, const FString& Url, co
 		Logger->LogDebug(FString::Printf(TEXT("<- %s %s [%s] cancelled after %.0f ms"), *Method, *Url, *Origin, ElapsedMs));
 		return;
 	}
+	// Live updates only bring reads forward that go at their own intervals anyway, and a server may not have them: no failure of it is
+	// one a game should hear of, and a warning every few seconds would hide those that are.
+	if (IsForLiveUpdates(Url))
+	{
+		Logger->LogDebug(FString::Printf(TEXT("<- %d %s %s [%s] brought no live updates after %.0f ms: %s"),
+			Response.StatusCode, *Method, *Url, *Origin, ElapsedMs, *Detail));
+		return;
+	}
 	// A timeout reached the network and heard nothing back in time, which is not the same as not reaching the server.
 	if (Response.Result == EFlockHttpResult::Timeout)
 	{
@@ -208,6 +226,13 @@ void FFlockHttpClient::LogResponse(const FString& Method, const FString& Url, co
 		&& Response.Body.Contains(TEXT("matchmaking.ticket_not_found"), ESearchCase::CaseSensitive))
 	{
 		Logger->LogDebug(FString::Printf(TEXT("<- 404 %s %s (%.0f ms) [%s]: the player has no search"), *Method, *Url, ElapsedMs, *Origin));
+		return;
+	}
+	// The same for "the player's session", which a party refresh asks as often.
+	if (Response.StatusCode == 404 && Url.EndsWith(FString(TEXT("/")) + FlockEndpoints::SessionCurrent, ESearchCase::CaseSensitive)
+		&& Response.Body.Contains(TEXT("multiplayer.session_not_found"), ESearchCase::CaseSensitive))
+	{
+		Logger->LogDebug(FString::Printf(TEXT("<- 404 %s %s (%.0f ms) [%s]: the player has no session"), *Method, *Url, ElapsedMs, *Origin));
 		return;
 	}
 	// A join token a connecting player showed the host and Flock did not vouch for is Flock's answer, which the host's check turns

@@ -395,7 +395,8 @@ private:
 			Fail(FlockRelayFailureReasons::Unreachable, FString::Printf(TEXT("The relay at %s did not answer within %.1f s."), *Login.GetWay(),
 				Timing.AnswerWaitSeconds));
 		}
-		else if (Code == 401 || Code == 441)
+		// Some relays answer a signed request whose login they do not take as a bad request.
+		else if (Code == 401 || Code == 441 || (Code == 400 && Requests.WasReservationAsked()))
 		{
 			Fail(FlockRelayFailureReasons::WrongLogin, FString::Printf(TEXT("The relay at %s refused the login Flock minted (%d %s)."), *Login.GetWay(),
 				Code, *Words));
@@ -614,6 +615,17 @@ FFlockRequestHandle FFlockRelayConnection::OpenTo(const FFlockRelayPeer& PeerAdd
 		OnOpen(TFlockRelayResult<bool>::Ok(true));
 		return FFlockRequestHandle();
 	}
+	const int32 Most = MostOpeningsForTesting > 0 ? MostOpeningsForTesting : MostOpenings;
+	const auto NoRoom = [Most, &PeerAddress]()
+	{
+		return TFlockRelayResult<bool>::Fail(FFlockRelayFailure::Of(FlockRelayFailureReasons::OpenRefused,
+			FString::Printf(TEXT("This relay address already lets in %d IPs, the most it does; %s is not let in."), Most, *PeerAddress.Ip())));
+	};
+	if (NoRoomFor.Contains(Ip))
+	{
+		OnOpen(NoRoom());
+		return FFlockRequestHandle();
+	}
 	if (Refused.Contains(Ip))
 	{
 		OnOpen(TFlockRelayResult<bool>::Fail(FFlockRelayFailure::Of(FlockRelayFailureReasons::OpenRefused,
@@ -622,13 +634,17 @@ FFlockRequestHandle FFlockRelayConnection::OpenTo(const FFlockRelayPeer& PeerAdd
 	}
 	if (!Asked.Contains(Ip))
 	{
-		const int32 Most = MostOpeningsForTesting > 0 ? MostOpeningsForTesting : MostOpenings;
-		if (Core->Packets.GetOpeningsCount() + Asked.Num() >= Most)
+		// One just answered is among the openings before the game hears of it here.
+		int32 OnTheirWay = 0;
+		for (const uint32 Other : Asked)
 		{
-			// Remembered as a refusal, so seats naming ever more addresses cannot make the relay renew openings without end.
-			Refused.Add(Ip);
-			OnOpen(TFlockRelayResult<bool>::Fail(FFlockRelayFailure::Of(FlockRelayFailureReasons::OpenRefused,
-				FString::Printf(TEXT("This relay address already lets in %d IPs, the most it does; %s is not let in."), Most, *PeerAddress.Ip()))));
+			OnTheirWay += Core->Packets.IsOpenedTo(Other) ? 0 : 1;
+		}
+		if (Core->Packets.GetOpeningsCount() + OnTheirWay >= Most && !LetAnOpeningGo())
+		{
+			// Remembered until the seated players change, so seats naming ever more addresses cannot make the relay renew openings without end.
+			NoRoomFor.Add(Ip);
+			OnOpen(NoRoom());
 			return FFlockRequestHandle();
 		}
 		Asked.Add(Ip);
@@ -678,7 +694,49 @@ bool FFlockRelayConnection::IsOpenTo(const FFlockRelayPeer& PeerAddress) const
 
 bool FFlockRelayConnection::RefusedToOpenTo(const FFlockRelayPeer& PeerAddress) const
 {
-	return Refused.Contains(PeerAddress.Address);
+	return Refused.Contains(PeerAddress.Address) || NoRoomFor.Contains(PeerAddress.Address);
+}
+
+void FFlockRelayConnection::SeatedPlayersAreAt(const TSet<uint32>& Ips)
+{
+	if (SeatedAt.IsSet() && SeatedAt->Num() == Ips.Num() && SeatedAt->Includes(Ips))
+	{
+		return;
+	}
+	SeatedAt = Ips;
+	NoRoomFor.Reset();
+}
+
+bool FFlockRelayConnection::LetAnOpeningGo()
+{
+	if (!SeatedAt.IsSet())
+	{
+		return false;
+	}
+	TOptional<uint32> LetGo;
+	for (const uint32 Ip : Core->Packets.GetOpenings())
+	{
+		if (Ip == GetAddress().Address || SeatedAt->Contains(Ip))
+		{
+			continue;
+		}
+		if (!Core->Packets.KeepsAChannelToIp(Ip))
+		{
+			LetGo = Ip;
+			break;
+		}
+		// Still sent to on a channel, so it goes only when no other can.
+		if (!LetGo.IsSet())
+		{
+			LetGo = Ip;
+		}
+	}
+	if (!LetGo.IsSet())
+	{
+		return false;
+	}
+	Core->Packets.RemoveOpening(LetGo.GetValue());
+	return true;
 }
 
 bool FFlockRelayConnection::Send(const FFlockRelayPeer& To, const uint8* Data, int32 Count)

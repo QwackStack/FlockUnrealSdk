@@ -254,6 +254,20 @@ struct FLOCK_API FFlockSessionStartRequest
 	UPROPERTY() FString DeviceType;
 	UPROPERTY() FString GameVersionId;
 	UPROPERTY() FString StartedAt;
+	UPROPERTY() FString SdkVersion;
+};
+
+/** What earlier launches left unsent on this device, as `pending` in the body of `POST analytics/sessions`. */
+USTRUCT()
+struct FLOCK_API FFlockSessionPending
+{
+	GENERATED_BODY()
+
+	UPROPERTY() int32 Events = 0;
+	UPROPERTY() int32 LogEvents = 0;
+	UPROPERTY() int32 SessionEnds = 0;
+	/** When the oldest of them was made. */
+	UPROPERTY() FString OldestAt;
 };
 
 /**

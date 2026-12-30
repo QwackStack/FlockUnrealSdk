@@ -2,10 +2,15 @@
 
 #include "Codegen/FlockStructBinder.h"
 
+#include "Flock.h"
 #include "Http/FlockJsonUtils.h"
+#include "JsonGlobals.h"
 #include "JsonObjectConverter.h"
+#include "Logging/LogScopedVerbosityOverride.h"
+#include "Models/FlockJsonData.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "UObject/StructOnScope.h"
 #include "UObject/UnrealType.h"
 
 namespace
@@ -33,6 +38,72 @@ namespace
 	{
 		const FStructProperty* AsStruct = CastField<FStructProperty>(Property);
 		return AsStruct ? AsStruct->Struct : nullptr;
+	}
+
+	/** A field under its own name, or under one that reads the same in Pascal case. */
+	TSharedPtr<FJsonValue> FindField(const TSharedRef<FJsonObject>& Object, const FString& Name)
+	{
+		if (Object->HasField(Name))
+		{
+			return Object->TryGetField(Name);
+		}
+		for (const FString& Key : FFlockJsonUtils::GetFieldNames(Object))
+		{
+			if (FFlockJsonUtils::SnakeToPascal(Key).Equals(FFlockJsonUtils::SnakeToPascal(Name), ESearchCase::IgnoreCase))
+			{
+				return Object->TryGetField(Key);
+			}
+		}
+		return nullptr;
+	}
+
+	/** Named's field Name, Named being what the server calls the same object. */
+	TSharedPtr<FJsonValue> NamedField(const TSharedPtr<FJsonValue>& Named, const FString& Name)
+	{
+		const TSharedPtr<FJsonObject> Object = FFlockJsonUtils::AsObjectOrNull(Named);
+		return Object.IsValid() ? FindField(Object.ToSharedRef(), Name) : nullptr;
+	}
+
+	int32 FillFromObject(const UStruct* Struct, void* StructMemory, const TSharedRef<FJsonObject>& Source, const TSharedPtr<FJsonValue>& Named);
+
+	/**
+	 * Fills one struct from one value; false when the value is not one it takes. A JSON handle, which codegen gives a field whose shape
+	 * the template does not say, takes any value as it is and under the server's own names, since it goes back as text.
+	 */
+	bool FillOne(const UScriptStruct* Struct, void* StructMemory, const TSharedPtr<FJsonValue>& Value, const TSharedPtr<FJsonValue>& Named)
+	{
+		if (Struct == FFlockJsonData::StaticStruct())
+		{
+			FFlockJsonData Handle;
+			const TSharedPtr<FJsonValue>& Kept = Named.IsValid() ? Named : Value;
+			Handle.Json = Kept.IsValid() && Kept->Type != EJson::Null ? FFlockCommandValue::FromJsonValue(Kept).ToJsonString() : FString();
+			*static_cast<FFlockJsonData*>(StructMemory) = Handle;
+			return true;
+		}
+		const TSharedPtr<FJsonObject> Object = FFlockJsonUtils::AsObjectOrNull(Value);
+		if (!Object.IsValid())
+		{
+			return false;
+		}
+		FillFromObject(Struct, StructMemory, Object.ToSharedRef(), Named);
+		return true;
+	}
+
+	/** One struct as the server takes it. A JSON handle goes back as the text it holds. */
+	FString OneToJson(const UScriptStruct* Struct, const void* StructMemory)
+	{
+		if (Struct == FFlockJsonData::StaticStruct())
+		{
+			const FString& Json = static_cast<const FFlockJsonData*>(StructMemory)->Json;
+			if (!Json.IsEmpty() && !FFlockJsonUtils::IsJson(Json))
+			{
+				UE_LOG(LogFlock, Warning, TEXT("[Flock SDK] An FFlockJsonData in the saved struct holds text that is not JSON, so {} is sent in its place. ")
+					TEXT("Set its Json to valid JSON before saving."));
+				return TEXT("{}");
+			}
+			return Json.IsEmpty() ? FString(TEXT("{}")) : Json;
+		}
+		return FFlockStructBinder::ToCommandData(Struct, StructMemory).ToJsonString();
 	}
 }
 
@@ -66,10 +137,17 @@ int32 FFlockStructBinder::FillStruct(const UStruct* Struct, void* StructMemory, 
 	{
 		return 0;
 	}
-	return FillStructFromObject(Struct, StructMemory, Source.ToSharedRef());
+	return FillFromObject(Struct, StructMemory, Source.ToSharedRef(), MakeShared<FJsonValueObject>(Data.WithTheServersNames()));
 }
 
 int32 FFlockStructBinder::FillStructFromObject(const UStruct* Struct, void* StructMemory, const TSharedRef<FJsonObject>& Source)
+{
+	return FillFromObject(Struct, StructMemory, Source, MakeShared<FJsonValueObject>(Source));
+}
+
+namespace
+{
+int32 FillFromObject(const UStruct* Struct, void* StructMemory, const TSharedRef<FJsonObject>& Source, const TSharedPtr<FJsonValue>& Named)
 {
 	if (!Struct || !StructMemory)
 	{
@@ -92,13 +170,13 @@ int32 FFlockStructBinder::FillStructFromObject(const UStruct* Struct, void* Stru
 		}
 	}
 
-	const FWireNameMap* WireNames = FindWireNames(Cast<UScriptStruct>(Struct));
+	const FFlockStructBinder::FWireNameMap* WireNames = FFlockStructBinder::FindWireNames(Cast<UScriptStruct>(Struct));
 
 	int32 Filled = 0;
 	for (TFieldIterator<FProperty> It(Struct); It; ++It)
 	{
 		FProperty* Property = *It;
-		const FString MemberName = GetMemberName(Struct, Property);
+		const FString MemberName = FFlockStructBinder::GetMemberName(Struct, Property);
 
 		// A generated C++ member is `GameCurrencies` where the wire says `game_currencies`, so the
 		// registered name is tried first — it is the authoritative one — then the member's own spellings.
@@ -123,12 +201,7 @@ int32 FFlockStructBinder::FillStructFromObject(const UStruct* Struct, void* Stru
 		void* MemberPtr = Property->ContainerPtrToValuePtr<void>(StructMemory);
 		if (const UScriptStruct* Nested = StructOf(Property))
 		{
-			const TSharedPtr<FJsonObject>* NestedObject;
-			if ((*Value)->TryGetObject(NestedObject) && NestedObject->IsValid())
-			{
-				FillStructFromObject(Nested, MemberPtr, NestedObject->ToSharedRef());
-				++Filled;
-			}
+			Filled += FillOne(Nested, MemberPtr, *Value, NamedField(Named, Wire ? *Wire : MemberName)) ? 1 : 0;
 			continue;
 		}
 
@@ -142,14 +215,13 @@ int32 FFlockStructBinder::FillStructFromObject(const UStruct* Struct, void* Stru
 			{
 				FScriptArrayHelper Array(AsArray, MemberPtr);
 				Array.EmptyValues();
+				const TSharedPtr<FJsonValue> NamedList = NamedField(Named, Wire ? *Wire : MemberName);
+				const TArray<TSharedPtr<FJsonValue>>* NamedItems = nullptr;
+				const bool bNamed = NamedList.IsValid() && NamedList->TryGetArray(NamedItems) && NamedItems->Num() == Items->Num();
 				for (const TSharedPtr<FJsonValue>& Item : *Items)
 				{
 					const int32 Index = Array.AddValue();
-					const TSharedPtr<FJsonObject> ItemObject = FFlockJsonUtils::AsObjectOrNull(Item);
-					if (ItemObject.IsValid())
-					{
-						FillStructFromObject(Element, Array.GetRawPtr(Index), ItemObject.ToSharedRef());
-					}
+					FillOne(Element, Array.GetRawPtr(Index), Item, bNamed ? (*NamedItems)[Index] : nullptr);
 				}
 				++Filled;
 				continue;
@@ -163,15 +235,12 @@ int32 FFlockStructBinder::FillStructFromObject(const UStruct* Struct, void* Stru
 			{
 				FScriptMapHelper Map(AsMap, MemberPtr);
 				Map.EmptyValues();
+				const TSharedPtr<FJsonValue> NamedEntries = NamedField(Named, Wire ? *Wire : MemberName);
 				for (const FString& Key : FFlockJsonUtils::GetFieldNames(*Entries))
 				{
 					const int32 Index = Map.AddDefaultValue_Invalid_NeedsRehash();
 					*reinterpret_cast<FString*>(Map.GetKeyPtr(Index)) = Key;
-					const TSharedPtr<FJsonObject> EntryObject = FFlockJsonUtils::AsObjectOrNull((*Entries)->TryGetField(Key));
-					if (EntryObject.IsValid())
-					{
-						FillStructFromObject(Element, Map.GetValuePtr(Index), EntryObject.ToSharedRef());
-					}
+					FillOne(Element, Map.GetValuePtr(Index), (*Entries)->TryGetField(Key), NamedField(NamedEntries, Key));
 				}
 				Map.Rehash();
 				++Filled;
@@ -186,6 +255,7 @@ int32 FFlockStructBinder::FillStructFromObject(const UStruct* Struct, void* Stru
 		}
 	}
 	return Filled;
+}
 }
 
 FFlockCommandData FFlockStructBinder::ToCommandData(const UStruct* Struct, const void* StructMemory)
@@ -221,8 +291,7 @@ FFlockCommandData FFlockStructBinder::ToCommandData(const UStruct* Struct, const
 		// write for a property the caller can see is set — the failure this whole mechanism exists for.
 		if (const UScriptStruct* Nested = StructOf(Property))
 		{
-			const FFlockCommandData NestedData = ToCommandData(Nested, MemberPtr);
-			Data.SetRawJson(OutName, NestedData.ToJsonString());
+			Data.SetRawJson(OutName, OneToJson(Nested, MemberPtr));
 			continue;
 		}
 
@@ -236,7 +305,7 @@ FFlockCommandData FFlockStructBinder::ToCommandData(const UStruct* Struct, const
 				TArray<FString> Items;
 				for (int32 Index = 0; Index < Array.Num(); ++Index)
 				{
-					Items.Add(ToCommandData(Element, Array.GetRawPtr(Index)).ToJsonString());
+					Items.Add(OneToJson(Element, Array.GetRawPtr(Index)));
 				}
 				Data.SetRawJson(OutName, TEXT("[") + FString::Join(Items, TEXT(",")) + TEXT("]"));
 				continue;
@@ -254,7 +323,7 @@ FFlockCommandData FFlockStructBinder::ToCommandData(const UStruct* Struct, const
 					if (Map.IsValidIndex(Index))
 					{
 						Entries.SetRawJson(*reinterpret_cast<const FString*>(Map.GetKeyPtr(Index)),
-							ToCommandData(Element, Map.GetValuePtr(Index)).ToJsonString());
+							OneToJson(Element, Map.GetValuePtr(Index)));
 					}
 				}
 				Data.SetRawJson(OutName, Entries.ToJsonString());
@@ -275,6 +344,119 @@ FFlockCommandData FFlockStructBinder::ToCommandData(const UStruct* Struct, const
 		Data.Set(OutName, FFlockCommandValue::FromJsonValue(Value));
 	}
 	return Data;
+}
+
+namespace
+{
+	/** Holds nothing a player could lose. */
+	bool IsEmptyValue(const FJsonValue& Value)
+	{
+		switch (Value.Type)
+		{
+		case EJson::Number: return Value.AsNumber() == 0.0;
+		case EJson::Boolean: return !Value.AsBool();
+		case EJson::String: return Value.AsString().IsEmpty();
+		case EJson::Array: return Value.AsArray().Num() == 0;
+		case EJson::Object: return Value.AsObject()->Values.Num() == 0;
+		default: return true;
+		}
+	}
+
+	/** The same value, letter for letter: the engine's own comparison ignores case. */
+	bool IsSameValue(const TSharedPtr<FJsonValue>& One, const TSharedPtr<FJsonValue>& Other)
+	{
+		return FFlockCommandValue::FromJsonValue(One).ToJsonString().Equals(FFlockCommandValue::FromJsonValue(Other).ToJsonString(), ESearchCase::CaseSensitive);
+	}
+
+	/** Whether Read, what a member made of Stored, says less than Stored does. "5" read as 5 loses nothing; "gold" read as 0 does. */
+	bool LostInReading(const FJsonValue& Stored, const FJsonValue& Read)
+	{
+		double Number = 0.0;
+		const bool bIsNumber = Stored.TryGetNumber(Number);
+		const FString Text = Stored.Type == EJson::String ? Stored.AsString() : FString();
+		switch (Read.Type)
+		{
+		case EJson::Number:
+			// A float member rounds what it holds, so a number goes back as the row has it. One held as text is wanted as a number: the
+			// member's own goes, unless even a float tells the two apart.
+			return !bIsNumber || (Stored.Type == EJson::Number ? Number != Read.AsNumber() : static_cast<float>(Number) != static_cast<float>(Read.AsNumber()));
+		case EJson::Boolean:
+			return Stored.Type == EJson::Boolean ? Stored.AsBool() != Read.AsBool() : (bIsNumber ? Number != 0.0 && Number != 1.0
+				: !Text.ToBool() && !Text.Equals(TEXT("false"), ESearchCase::IgnoreCase) && !Text.Equals(TEXT("no"), ESearchCase::IgnoreCase) && !Text.Equals(TEXT("off"), ESearchCase::IgnoreCase));
+		case EJson::String:
+			return Stored.Type == EJson::Array || Stored.Type == EJson::Object
+				|| (Stored.Type == EJson::String && !Text.Equals(Read.AsString(), ESearchCase::CaseSensitive));
+		default:
+			return true;
+		}
+	}
+
+	/** Value, or what the row holds in its place when the game left it as it was read and the reading lost something. */
+	TSharedPtr<FJsonValue> KeepWhatWasLost(const TSharedPtr<FJsonValue>& Value, const TSharedPtr<FJsonValue>& Read, const TSharedPtr<FJsonValue>& Stored)
+	{
+		if (!Value.IsValid() || !Read.IsValid() || !Stored.IsValid())
+		{
+			return Value;
+		}
+		// Null says "not set yet" (a locked achievement), which a 0 or an empty text in its place does not.
+		if (Stored->Type == EJson::Null)
+		{
+			return IsSameValue(Value, Read) ? Stored : Value;
+		}
+		// Of another type and empty: the member's own empty value says the same, and the server takes that one.
+		if (Stored->Type != Value->Type && IsEmptyValue(*Stored))
+		{
+			return Value;
+		}
+		// Field by field, so one changed field does not cost its neighbours. One the struct has no member for is left out, as the
+		// server refuses a field its template does not have.
+		if (Value->Type == EJson::Object && Read->Type == EJson::Object && Stored->Type == EJson::Object)
+		{
+			const TSharedRef<FJsonObject> Kept = MakeShared<FJsonObject>();
+			for (const FString& Name : FFlockJsonUtils::GetFieldNames(Value->AsObject()))
+			{
+				Kept->SetField(Name, KeepWhatWasLost(Value->AsObject()->TryGetField(Name), Read->AsObject()->TryGetField(Name),
+					FindField(Stored->AsObject().ToSharedRef(), Name)));
+			}
+			return MakeShared<FJsonValueObject>(Kept);
+		}
+		if (!IsSameValue(Value, Read))
+		{
+			return Value;
+		}
+		// A list left as it was, item by item for the same reason. A changed one says nothing of which item was which.
+		if (Value->Type == EJson::Array && Stored->Type == EJson::Array && Value->AsArray().Num() == Stored->AsArray().Num())
+		{
+			TArray<TSharedPtr<FJsonValue>> Kept;
+			for (int32 Index = 0; Index < Value->AsArray().Num(); ++Index)
+			{
+				Kept.Add(KeepWhatWasLost(Value->AsArray()[Index], Read->AsArray()[Index], Stored->AsArray()[Index]));
+			}
+			return MakeShared<FJsonValueArray>(Kept);
+		}
+		return LostInReading(*Stored, *Read) ? Stored : Value;
+	}
+}
+
+FFlockCommandData FFlockStructBinder::ToSaveData(const UStruct* Struct, const void* StructMemory, const FFlockStructuredData& Stored)
+{
+	FFlockCommandData Data = ToCommandData(Struct, StructMemory);
+	const TSharedPtr<FJsonObject> Row = Stored.WithTheServersNames();
+	if (!Struct || !Row.IsValid())
+	{
+		return Data;
+	}
+	// The row read once more into a fresh struct says what each member held before the game touched it.
+	// shortcut: a member the game set to exactly what it read as (0 where the row holds text) looks untouched, and a list the game changed goes as it is; remember what was read beside the struct when a game needs either.
+	FStructOnScope Fresh(Struct);
+	{
+		// The engine said of each value it could not take when the game read the row; it need not again at every save.
+		LOG_SCOPE_VERBOSITY_OVERRIDE(LogJson, ELogVerbosity::Fatal);
+		FillStruct(Struct, Fresh.GetStructMemory(), Stored);
+	}
+	const TSharedPtr<FJsonValue> Read = MakeShared<FJsonValueObject>(ToCommandData(Struct, Fresh.GetStructMemory()).ToJsonObject());
+	const TSharedPtr<FJsonValue> Kept = KeepWhatWasLost(MakeShared<FJsonValueObject>(Data.ToJsonObject()), Read, MakeShared<FJsonValueObject>(Row));
+	return FFlockCommandData::FromJsonString(FFlockCommandValue::FromJsonValue(Kept).ToJsonString());
 }
 
 FString FFlockStructBinder::GetMemberName(const UStruct* Struct, const FProperty* Property)

@@ -123,12 +123,13 @@ Sdk->GetCommandProvider()->FlushPendingWrites([](TFlockResult<int32> Delivered) 
 - **Data writes queue offline.** An update or achievement unlock made with no connectivity is saved to
   disk, applied optimistically to the cached row, and replayed in order when the connection returns —
   automatically on sign-in, on returning to the foreground, and on reconnect. The queue belongs to the
-  player who made the writes and survives quitting the game.
+  player who made the writes and survives quitting the game. It holds at most 1,000 writes, achievement
+  unlocks included; past that the oldest is dropped for each new one, with one warning in the log.
 - **A queued write answers success before the server has seen it.** Its callback gets a provisional row: the cached row
   with your change on it, or an empty row when the row was not cached. The server checks it only at replay, so a refusal
   such as `game_command.template_validation_failed` (a whole row missing a field) never reaches the callback: the write is
-  dropped, its provisional value undone, and the refusal logged as an error. Send whole rows with every field the
-  template declares, and read the row again after a replay when it matters.
+  dropped and the refusal logged as an error. Its provisional value goes once no other write waits; read the row again then. Send whole rows with every field the
+  template declares.
 - **Money does not.** Change a wallet only through purchases, consumes and `AddGameFunds`, never with a row write, which
   would be queued offline and replayed. `AddGameFunds` fails with a Connection error when the server is unreachable rather
   than queueing (`bOutcomeUnknown` false: nothing was sent, so it may be offered again once online), and is never re-sent
@@ -139,15 +140,16 @@ Sdk->GetCommandProvider()->FlushPendingWrites([](TFlockResult<int32> Delivered) 
   not which number came back. A permanent 4xx from the server is an answer, so that write is dropped and
   its optimistic value rolled back rather than blocking everything behind it. Everything else keeps the
   whole queue for the next attempt: a temporary failure, an expired session (401 clears when you sign back
-  in), a Game Version ID of another game than the API key's (`GameVersionGameVersionNotFound`: it says nothing
-  about the write, which is sent once the build has the right version), a response the SDK cannot parse — a
+  in), a refusal about the API key or the Game Version (any `game.` or `game_version.` code: it says nothing
+  about the write, which is sent once the build has the right ones), a response the SDK cannot parse — a
   captive-portal login page answering a write with an HTML `200` means the server never saw it, and throwing
   the change away on that would lose work the player did — and
-  a **403 with no error code in it**, which is a proxy or network gateway rather than the backend refusing
-  the write.
+  a **403 or 404 with no error code in it, a 405, or a 404 saying only `Not Found`**, which is a proxy, a network gateway or a wrong
+  API URL rather than the backend refusing the write.
 - **A write that never becomes deliverable is dropped after 50 replay attempts.** This is a backstop, not a
-  retry budget: an attempt the server never answered, or refused for the API key or the game version, is not
-  counted, so being offline never costs the player's writes. One it answered with a server error is. A flush
+  retry budget: an attempt the server never answered, or refused for the API key or the game version, or that reached no
+  route (a wrong API URL), is not counted, so being offline never costs the player's writes. One it answered with a server error is, and so is one refused
+  because the studio's Flock plan has no API calls left for the period (`ApiCallsLimitExceeded`). A flush
   happens on sign-in, on returning to the foreground, on reconnect, and with every save made while others
   wait, so a game that saves often reaches 50 sooner. It exists so that no
   failure the SDK cannot classify is able to hold the queue — and every write behind it — indefinitely. The

@@ -9,6 +9,8 @@
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "Http/FlockJsonUtils.h"
+#include "UObject/Package.h"
+#include "UObject/UObjectIterator.h"
 
 namespace
 {
@@ -338,10 +340,30 @@ FString FFlockCppTypeEmitter::MakeStructName(const FString& EntityName, const TC
 	return TEXT("F") + PascalCase(EntityName) + Suffix;
 }
 
-FFlockCppTypeEmitter::FStructNames FFlockCppTypeEmitter::MakeStructNames(const FFlockSchemaSnapshot& Snapshot)
+FFlockCppTypeEmitter::FStructNames FFlockCppTypeEmitter::MakeStructNames(const FFlockSchemaSnapshot& Snapshot, const FString& ModuleName)
 {
 	FStructNames Names;
-	TSet<FString> Used;
+	TSet<FString>& Used = Names.Taken;
+	// What codegen itself made is replaced by this sync or, after Generated Code Path was changed, left behind by it.
+	TSet<FName> GeneratedPackages = { FName(*(TEXT("/Script/") + ModuleName)) };
+	TArray<FString> BuildFiles;
+	IFileManager::Get().FindFilesRecursive(BuildFiles, *FPaths::GameSourceDir(), TEXT("*.Build.cs"), /*Files*/ true, /*Directories*/ false);
+	for (const FString& BuildFile : BuildFiles)
+	{
+		if (FFlockGeneratedFiles::IsGenerated(BuildFile))
+		{
+			GeneratedPackages.Add(FName(*(TEXT("/Script/") + FPaths::GetCleanFilename(BuildFile).LeftChop(FCString::Strlen(TEXT(".Build.cs"))))));
+		}
+	}
+	for (const UStruct* Type : TObjectRange<UStruct>())
+	{
+		// A function is a UStruct too, and no type.
+		const UPackage* Package = Type->GetOutermost();
+		if (!Type->IsA<UFunction>() && Package->HasAnyPackageFlags(PKG_CompiledIn) && !GeneratedPackages.Contains(Package->GetFName()))
+		{
+			Used.Add(TEXT("F") + Type->GetName());
+		}
+	}
 	for (const FFlockPlayerTemplateSchema& Template : Snapshot.PlayerTemplates)
 	{
 		Names.Templates.Add(ReserveName(MakeStructName(Template.Name, FFlockStructEmitter::TemplateSuffix), Used));
@@ -421,10 +443,8 @@ FFlockCppTypeEmitter::FEmitResult FFlockCppTypeEmitter::Emit(const FFlockSchemaS
 	FWireNamesByStruct WireNames;
 
 	// Every entity's name is reserved first, so a nested struct never takes a name an entity needs.
-	const FStructNames Names = MakeStructNames(Snapshot);
-	TSet<FString> UsedStructNames;
-	UsedStructNames.Append(Names.Templates);
-	UsedStructNames.Append(Names.Configs);
+	const FStructNames Names = MakeStructNames(Snapshot, ModuleName);
+	TSet<FString> UsedStructNames = Names.Taken;
 
 	auto EmitEntity = [&](const FString& EntityName, const FString& StructName, const FString& SchemaJson,
 		const TCHAR* Kind)

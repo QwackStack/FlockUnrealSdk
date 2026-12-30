@@ -9,6 +9,7 @@
 #include "Engine/World.h"
 #include "FlockEvents.h"
 #include "ProtokitePlaytestLocalSettings.h"
+#include "ProtokitePlaytestKeyWatcher.h"
 #include "ProtokitePlaytestLog.h"
 #include "ProtokitePlaytestLogger.h"
 #include "ProtokitePlaytestSettings.h"
@@ -22,7 +23,6 @@
 #include "SProtokitePlaytestConsentWidget.h"
 #include "ProtokitePlaytestFormLogos.h"
 #include "SProtokitePlaytestFormWidget.h"
-#include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
@@ -121,6 +121,7 @@ void UProtokitePlaytestSubsystem::Deinitialize()
 	CloseFeedbackForm();
 	StopWaitingForAViewportToAskIn();
 	CloseConsentQuestion();
+	FCoreUObjectDelegates::PostLoadMapWithWorld.Remove(LevelLoadedAfterTheEndHandle);
 	if (SessionEndedScreen.IsValid())
 	{
 		HidePanelOverTheGame(SessionEndedScreen.ToSharedRef());
@@ -142,7 +143,7 @@ void UProtokitePlaytestSubsystem::Deinitialize()
 	ForgetPlaytestConfig();
 
 	// Whatever the last status was, no playtest work may run on a subsystem that has shut down.
-	ApplyStatus(EProtokitePlaytestStatus::Stopped, FString(), FString());
+	ApplyStatus(EProtokitePlaytestStatus::Stopped, FString());
 	UpdatePerformanceTimeline();
 
 	// The file is finished before the subsystem goes, so what was recorded is kept.
@@ -153,6 +154,7 @@ void UProtokitePlaytestSubsystem::Deinitialize()
 	VideoRecordingRun.Reset();
 	FinishedRecordingRuns.Reset();
 	RecordingRunsWaitingForASession.Reset();
+	RecordingRunsBeingUploaded.Reset();
 
 	// Nothing this subsystem started outlives it, going through earlier launches' recordings included. It holds up shutting
 	// down only when the game quits while that is still going.
@@ -218,12 +220,28 @@ FString UProtokitePlaytestSubsystem::GetConsentFilePath() const
 
 bool UProtokitePlaytestSubsystem::SetPlaytestConsent(EProtokitePlaytestConsentChoice Choice)
 {
+	// Whether or not the answer can be saved.
+	if (ProtokitePlaytestConsent::IsAnswered(Choice) && !ProtokitePlaytestConsent::AllowsVideoRecording(Choice))
+	{
+		TakeBackThisPlayersRecordings();
+	}
+
+	// An answer asked for on every launch is this player's, for this launch: no later launch would read it.
+	const bool bForThisLaunchOnly = IsConsentAskedOnEveryLaunch();
 	const FProtokitePlaytestConsentFile File(GetConsentFilePath());
-	if (!File.Save(Choice))
+	if (bForThisLaunchOnly)
+	{
+		// One saved before is no longer the last answer given here, so a later build that reads it must not find it.
+		IFileManager::Get().Delete(*File.GetPath(), /*RequireExists*/ false, /*EvenReadOnly*/ true, /*Quiet*/ true);
+	}
+	else if (!File.Save(Choice))
 	{
 		UE_LOG(LogProtokitePlaytest, Warning, TEXT("The player's answer about what this playtest may collect could not be saved to %s, so they are asked again next launch. Nothing is collected until it can be saved."),
 			*File.GetPath());
-		SavedConsentChoice = EProtokitePlaytestConsentChoice::NotAnswered;
+		// A build that does not ask collects everything from a player who has not answered, so a refusal is held as Nothing there.
+		const bool bRefusedSomething = ProtokitePlaytestConsent::IsAnswered(Choice) && Choice != EProtokitePlaytestConsentChoice::VideoAndPlayData;
+		SavedConsentChoice = bRefusedSomething && !DoesThisBuildAskForPlaytestConsent()
+			? EProtokitePlaytestConsentChoice::Nothing : EProtokitePlaytestConsentChoice::NotAnswered;
 		RefreshStatus();
 		return false;
 	}
@@ -231,7 +249,9 @@ bool UProtokitePlaytestSubsystem::SetPlaytestConsent(EProtokitePlaytestConsentCh
 	SavedConsentChoice = Choice;
 	// The question has been answered however it was put, so nothing is waiting for it any more.
 	bAskedToChangeConsent = false;
-	UE_LOG(LogProtokitePlaytest, Log, TEXT("%s The answer is kept in %s."), *ProtokitePlaytestConsent::Describe(Choice), *File.GetPath());
+	UE_LOG(LogProtokitePlaytest, Log, TEXT("%s %s"), *ProtokitePlaytestConsent::Describe(Choice), bForThisLaunchOnly
+		? TEXT("The answer holds until the game is closed, as Ask For Playtest Consent On Every Launch is on.")
+		: *FString::Printf(TEXT("The answer is kept in %s."), *File.GetPath()));
 
 	// Applies it at once: the status is decided again, which starts or stops the recording, the performance windows and
 	// the launch's session.
@@ -476,8 +496,7 @@ void UProtokitePlaytestSubsystem::RefreshStatus()
 		StartPlaytestConfigFetch();
 	}
 
-	ApplyStatus(DecideCurrentStatus(), GetDefault<UProtokitePlaytestSettings>()->ProtokiteApiUrl,
-		Flock.IsValid() ? Flock->GetGameVersionId() : FString());
+	ApplyStatus(DecideCurrentStatus(), GetDefault<UProtokitePlaytestSettings>()->ProtokiteApiUrl);
 
 	// After the status is applied, because all four read it. The question comes first: while it is unanswered the other
 	// three have nothing to start, and the moment it is answered they are the ones that act on it.
@@ -497,6 +516,9 @@ EProtokitePlaytestStatus UProtokitePlaytestSubsystem::DecideCurrentStatus() cons
 	Inputs.ProtokiteApiUrl = Settings->ProtokiteApiUrl;
 	Inputs.bFlockInitialized = Flock.IsValid() && Flock->IsInitialized();
 	Inputs.ConfigState = ConfigState;
+	// A Playtest ID changed once this launch has asked for its playtest is for the next launch.
+	Inputs.bPlaytestIdNotResolved = ConfigState == EProtokitePlaytestConfigState::NotFetched && Settings->ChoosesAPlaytest()
+		&& GetPlaytestVersionToAskFor().IsEmpty();
 	Inputs.bPlaytestNoLongerCollecting = bPlaytestNoLongerCollecting;
 	Inputs.PlayerConsent = GetPlaytestConsent();
 	return DecidePlaytestStatus(Inputs);
@@ -521,19 +543,36 @@ TSharedRef<FProtokiteClient> UProtokitePlaytestSubsystem::GetOrCreateProtokiteCl
 	return ProtokiteClient.ToSharedRef();
 }
 
+FString UProtokitePlaytestSubsystem::GetPlaytestVersionToAskFor() const
+{
+	const UProtokitePlaytestSettings* Settings = GetDefault<UProtokitePlaytestSettings>();
+	if (!Settings->ChoosesAPlaytest() && Flock.IsValid() && UProtokitePlaytestSettings::IsAPlaytestVersionName(Flock->GetGameVersion()))
+	{
+		return Flock->GetGameVersionId();
+	}
+	// The one joined earlier in this launch stays the one when the game initializes the Flock SDK again: by then another may be
+	// the newest, and the launch's session and forms belong to the first.
+	const bool bJoinedOneBefore = !JoinedPlaytestVersionId.IsEmpty() && Flock.IsValid()
+		&& Flock->GetRequestHeaders().FindRef(TEXT("X-Flock-API-Key")).Equals(JoinedPlaytestApiKey, ESearchCase::CaseSensitive);
+	// A Playtest ID that was not found never gets here: the status stops at it before anything is fetched.
+	return bJoinedOneBefore ? JoinedPlaytestVersionId : Settings->GetPlaytestVersionId();
+}
+
 void UProtokitePlaytestSubsystem::StartPlaytestConfigFetch()
 {
 	const TSharedRef<FProtokiteClient> Client = GetOrCreateProtokiteClient();
 
-	// Exactly the key and version the Flock SDK initialized with, so the playtest found is this build's.
-	const TMap<FString, FString> RequestHeaders = Flock->GetRequestHeaders();
-	const FString SentGameVersionId = RequestHeaders.FindRef(TEXT("X-Game-Version-ID"));
+	// The key the Flock SDK initialized with, and the version of the playtest this build joins.
+	const UProtokitePlaytestSettings* Settings = GetDefault<UProtokitePlaytestSettings>();
+	const FString ApiKey = Flock->GetRequestHeaders().FindRef(TEXT("X-Flock-API-Key"));
+	const FString SentGameVersionId = GetPlaytestVersionToAskFor();
+	PlaytestGameVersionId = SentGameVersionId;
 
 	ConfigState = EProtokitePlaytestConfigState::Fetching;
 	const int32 TimesForgottenWhenSent = TimesConfigForgotten;
 	const TWeakObjectPtr<UProtokitePlaytestSubsystem> WeakThis(this);
-	ConfigFetchRequest = Client->FetchPlaytestConfig(GetDefault<UProtokitePlaytestSettings>()->ProtokiteApiUrl,
-		RequestHeaders, [WeakThis, TimesForgottenWhenSent, SentGameVersionId](TFlockResult<FProtokitePlaytestConfig> Result)
+	ConfigFetchRequest = Client->FetchPlaytestConfig(Settings->ProtokiteApiUrl,
+		FProtokiteClient::HeadersNamingTheVersion(Flock->GetRequestHeaders(), SentGameVersionId), [WeakThis, TimesForgottenWhenSent, SentGameVersionId, ApiKey](TFlockResult<FProtokitePlaytestConfig> Result)
 		{
 			UProtokitePlaytestSubsystem* Self = WeakThis.Get();
 			// Stale: the Flock SDK shut down, or this subsystem finished, while the request was out.
@@ -548,6 +587,14 @@ void UProtokitePlaytestSubsystem::StartPlaytestConfigFetch()
 			if (bLoaded)
 			{
 				Self->ConfigFailureMessage.Empty();
+				Self->PlaytestGameVersionId = SentGameVersionId.IsEmpty() ? Result.Value.FlockGameVersionId : SentGameVersionId;
+				Self->JoinedPlaytestVersionId = Self->PlaytestGameVersionId;
+				Self->JoinedPlaytestApiKey = ApiKey;
+				if (SentGameVersionId.IsEmpty())
+				{
+					UE_LOG(LogProtokitePlaytest, Log, TEXT("Playtest ID is empty, so this launch joined the game's newest playtest, %s. To stay on one playtest, paste its ID into Playtest ID in Project Settings > Plugins > Protokite Playtest Settings."),
+						*Result.Value.TestId);
+				}
 				const FString QuestionsItCannotTellApart = FProtokitePlaytestFormAnswers::DescribeQuestionsItCannotTellApart(Self->PlaytestConfig.Form);
 				if (!QuestionsItCannotTellApart.IsEmpty())
 				{
@@ -573,6 +620,7 @@ void UProtokitePlaytestSubsystem::ForgetPlaytestConfig()
 	++TimesConfigForgotten;
 	ConfigState = EProtokitePlaytestConfigState::NotFetched;
 	PlaytestConfig = FProtokitePlaytestConfig();
+	PlaytestGameVersionId.Empty();
 	ConfigFailureMessage.Empty();
 
 	// Its retries would otherwise keep sending an ended initialization's key to Protokite. Stopped after the count
@@ -645,7 +693,7 @@ void UProtokitePlaytestSubsystem::StartPlaytestSessionWhenAllowed()
 
 	// Kept for the end, which goes to the same place with the same headers even after the Flock SDK has shut down.
 	PlaytestSessionApiUrl = GetDefault<UProtokitePlaytestSettings>()->ProtokiteApiUrl;
-	PlaytestSessionHeaders = Flock->GetRequestHeaders();
+	PlaytestSessionHeaders = FProtokiteClient::HeadersNamingTheVersion(Flock->GetRequestHeaders(), PlaytestGameVersionId);
 	SessionState = EProtokitePlaytestSessionState::Starting;
 
 	const TSharedRef<FProtokiteClient> Client = GetOrCreateProtokiteClient();
@@ -815,8 +863,7 @@ FProtokitePlaytestIdentity UProtokitePlaytestSubsystem::ResolvePlaytestIdentity(
 	return Identity;
 }
 
-void UProtokitePlaytestSubsystem::ApplyStatus(EProtokitePlaytestStatus NewStatus, const FString& ProtokiteApiUrl,
-	const FString& GameVersionId)
+void UProtokitePlaytestSubsystem::ApplyStatus(EProtokitePlaytestStatus NewStatus, const FString& ProtokiteApiUrl)
 {
 	if (bStatusDecided && NewStatus == Status)
 	{
@@ -842,6 +889,9 @@ void UProtokitePlaytestSubsystem::ApplyStatus(EProtokitePlaytestStatus NewStatus
 	case EProtokitePlaytestStatus::PlaytestNoLongerCollecting:
 		UE_LOG(LogProtokitePlaytest, Warning, TEXT("%s"), *Description);
 		break;
+	case EProtokitePlaytestStatus::PlaytestIdNotResolved:
+		UE_LOG(LogProtokitePlaytest, Warning, TEXT("%s Playtest ID is '%s'."), *Description, *GetDefault<UProtokitePlaytestSettings>()->PlaytestId);
+		break;
 	case EProtokitePlaytestStatus::ProtokiteApiUrlUnusable:
 		// Quoted, so a leading or trailing space is visible in the log.
 		UE_LOG(LogProtokitePlaytest, Warning, TEXT("%s Current value: '%s'."), *Description, *ProtokiteApiUrl);
@@ -856,7 +906,8 @@ void UProtokitePlaytestSubsystem::ApplyStatus(EProtokitePlaytestStatus NewStatus
 		UE_LOG(LogProtokitePlaytest, Log, TEXT("%s"), *Description);
 		break;
 	case EProtokitePlaytestStatus::PlaytestNotLinked:
-		UE_LOG(LogProtokitePlaytest, Warning, TEXT("%s Game Version ID: %s."), *Description, *GameVersionId);
+		UE_LOG(LogProtokitePlaytest, Warning, TEXT("%s It was asked for %s."), *Description,
+			PlaytestGameVersionId.IsEmpty() ? TEXT("the game's newest playtest") : *FString::Printf(TEXT("the playtest of Game Version ID %s"), *PlaytestGameVersionId));
 		break;
 	case EProtokitePlaytestStatus::ProtokiteRefusedApiKey:
 	case EProtokitePlaytestStatus::PlaytestConfigUnavailable:
@@ -879,7 +930,7 @@ void UProtokitePlaytestSubsystem::ApplyStatus(EProtokitePlaytestStatus NewStatus
 		// nothing when their answer leaves it out, and that is the first thing to look at when it does not.
 		UE_LOG(LogProtokitePlaytest, Log, TEXT("%s Playtest: %s. Features on: %s. Player consent: %s%s. Protokite API URL: %s. Game Version ID: %s."),
 			*Description, *PlaytestConfig.TestId, *FeatureList, *ProtokitePlaytestConsent::ToWire(GetPlaytestConsent()),
-			DoesThisBuildAskForPlaytestConsent() ? TEXT("") : TEXT(" (the player was not asked)"), *ProtokiteApiUrl, *GameVersionId);
+			DoesThisBuildAskForPlaytestConsent() ? TEXT("") : TEXT(" (the player was not asked)"), *ProtokiteApiUrl, *PlaytestGameVersionId);
 		break;
 	}
 	}
@@ -1123,7 +1174,7 @@ bool UProtokitePlaytestSubsystem::StartVideoRecording()
 	}
 	if (IsWaitingToStartVideoRecording())
 	{
-		UE_LOG(LogProtokitePlaytest, Log, TEXT("The video recording starts once this game instance has a viewport to record."));
+		UE_LOG(LogProtokitePlaytest, Log, TEXT("The video recording starts once this game instance has a viewport to record and no other copy of the game is making room for its own."));
 		return true;
 	}
 	// The attempt logged why it did not start: no room in Recordings Disk Budget, or the recording could not be opened.
@@ -1200,7 +1251,7 @@ bool UProtokitePlaytestSubsystem::StartTestVideoRecording(double Seconds)
 	}
 	if (IsWaitingToStartVideoRecording())
 	{
-		UE_LOG(LogProtokitePlaytest, Log, TEXT("The test video starts once this game instance has a viewport to record."));
+		UE_LOG(LogProtokitePlaytest, Log, TEXT("The test video starts once this game instance has a viewport to record and no other copy of the game is making room for its own."));
 		return true;
 	}
 	return false;
@@ -1215,14 +1266,16 @@ void UProtokitePlaytestSubsystem::WaitUntilVideoWrittenForTesting()
 	}
 }
 
-bool UProtokitePlaytestSubsystem::IsVideoRecordingWanted() const
+bool UProtokitePlaytestSubsystem::IsVideoRecordingInProgressStillWanted() const
 {
 	// A subsystem that has shut down records nothing, whatever asked for it.
 	if (Status == EProtokitePlaytestStatus::Stopped)
 	{
 		return false;
 	}
-	return IsPlaytestFeatureEnabled(ProtokitePlaytestFeatures::VideoRecording) || bTestVideoRequested || IsRecordVideoInPlayInEditorOn();
+	return VideoRecordingRun.IsValid() && VideoRecordingRun->GetKind() == EProtokitePlaytestRecordingKind::Playtest
+		? IsPlaytestFeatureEnabled(ProtokitePlaytestFeatures::VideoRecording)
+		: bTestVideoRequested || IsRecordVideoInPlayInEditorOn();
 }
 
 bool UProtokitePlaytestSubsystem::IsRecordVideoInPlayInEditorOn() const
@@ -1265,7 +1318,7 @@ void UProtokitePlaytestSubsystem::UpdateVideoRecording()
 	if (VideoRecording.IsValid())
 	{
 		// A recording that has already stopped ignores this.
-		if (!IsVideoRecordingWanted())
+		if (!IsVideoRecordingInProgressStillWanted())
 		{
 			VideoRecording->StopCapturing(EProtokitePlaytestVideoStopReason::PlaytestStopped);
 		}
@@ -1279,10 +1332,34 @@ void UProtokitePlaytestSubsystem::UpdateVideoRecording()
 
 void UProtokitePlaytestSubsystem::StartVideoRecordingWhenPossible()
 {
+	const bool bForThePlaytest = IsPlaytestFeatureEnabled(ProtokitePlaytestFeatures::VideoRecording);
 	FProtokitePlaytestVideoSettings Settings = FProtokitePlaytestVideoSettings::FromProjectSettings(*GetDefault<UProtokitePlaytestSettings>());
-	if (bTestVideoRequested)
+	const int64 SizeLimitBytes = Settings.MaxBytes;
+	if (bTestVideoRequested && !bForThePlaytest)
 	{
 		Settings.MaxSeconds = FMath::Min(Settings.MaxSeconds, TestVideoSeconds);
+		// What it may grow to is counted as taken by every other copy of the game, so no more than it needs. The first picture
+		// of a detailed screen is far bigger than the bitrate allows for, which only a video this short notices.
+		constexpr int64 FirstPictureBytes = 2 * 1024 * 1024;
+		Settings.MaxBytes = FMath::Min(SizeLimitBytes, Settings.BytesToMakeRoomFor() + FirstPictureBytes);
+	}
+
+	const FString RecordingsFolder = GetVideoRecordingsFolder();
+
+	// Held until this recording's run exists, and asked for again next frame while another copy of the game has it. That
+	// takes a moment, so a copy that hangs holds this recording up no longer than this.
+	constexpr double LongestWaitForAnotherCopySeconds = 5.0;
+	const TUniquePtr<IFileHandle> MakingRoom = FProtokitePlaytestRecordingsFolder::HoldWhileMakingRoom(RecordingsFolder);
+	// With no lock there is no other copy: the folder cannot be written, which starting the recording below says.
+	if (!MakingRoom.IsValid()
+		&& IFileManager::Get().FileExists(*FPaths::Combine(RecordingsFolder, FProtokitePlaytestRecordingsFolder::MakingRoomLockFileName)))
+	{
+		const double Now = GetSessionClockSeconds();
+		WaitingToMakeRoomSince = WaitingToMakeRoomSince.Get(Now);
+		if (Now - WaitingToMakeRoomSince.GetValue() < LongestWaitForAnotherCopySeconds)
+		{
+			return;
+		}
 	}
 
 	FString WhyNot;
@@ -1301,10 +1378,8 @@ void UProtokitePlaytestSubsystem::StartVideoRecordingWhenPossible()
 		return;
 	}
 
-	const bool bForThePlaytest = IsPlaytestFeatureEnabled(ProtokitePlaytestFeatures::VideoRecording);
 	const FString WhyRecording = bForThePlaytest ? TEXT("for the playtest")
 		: bTestVideoRequested ? TEXT("as a test video") : TEXT("because Record Video In Play In Editor is on");
-	const FString RecordingsFolder = GetVideoRecordingsFolder();
 
 	// One attempt each time a recording is asked for, whether or not it starts; a test video gets one a launch.
 	if (bForThePlaytest)
@@ -1339,7 +1414,7 @@ void UProtokitePlaytestSubsystem::StartVideoRecordingWhenPossible()
 
 	// The recording may grow as far as the budget has left, up to its size limit, and its folder says how far, so a launch
 	// making room meanwhile counts it at that size.
-	const int64 SizeLimitBytes = Settings.MaxBytes;
+	const bool bBudgetCutsItShorter = Room.BytesLeftInBudget < Settings.MaxBytes;
 	Settings.MaxBytes = FMath::Min(Settings.MaxBytes, Room.BytesLeftInBudget);
 	FString StartError;
 	VideoRecordingRun = FProtokitePlaytestRecordingRun::Create(RecordingsFolder, NewKind, Settings.MaxBytes, StartError);
@@ -1355,7 +1430,7 @@ void UProtokitePlaytestSubsystem::StartVideoRecordingWhenPossible()
 	}
 
 	const FIntPoint FrameSize = Source->GetFrameSize();
-	const FString CutShorter = Settings.MaxBytes < SizeLimitBytes
+	const FString CutShorter = bBudgetCutsItShorter
 		? FString::Printf(TEXT(" (Recording Size Limit (MB) is %lld MB, but Recordings Disk Budget (MB) has only this much left)"), SizeLimitBytes / (1024 * 1024))
 		: FString();
 	UE_LOG(LogProtokitePlaytest, Log, TEXT("Recording video %s to %s, at %dx%d and %d frames a second. It stops after %.0f seconds of play, before the file passes %.1f MB%s, or when the game stops it."),
@@ -1455,6 +1530,11 @@ void UProtokitePlaytestSubsystem::UpdateVideoPump()
 {
 	// Ticks while a recording captures or its file is being written, and while one waits for the game viewport.
 	const bool bShouldTick = VideoRecording.IsValid() || IsWaitingToStartVideoRecording();
+	if (!IsWaitingToStartVideoRecording())
+	{
+		// The next recording asked for waits its own time for another copy of the game.
+		WaitingToMakeRoomSince.Reset();
+	}
 	if (bShouldTick == VideoPump.IsRunning())
 	{
 		return;
@@ -1548,6 +1628,12 @@ void UProtokitePlaytestSubsystem::ApplyFinishedVideoRecording()
 	const TSharedRef<FProtokitePlaytestRecordingRun> Run = VideoRecordingRun.ToSharedRef();
 	FinishedRecordingRuns.Add(Run);
 	VideoRecordingRun.Reset();
+	if (bRecordingInProgressTakenBack)
+	{
+		bRecordingInProgressTakenBack = false;
+		DeleteRecordingTakenBack(Run);
+		return;
+	}
 	UploadThisLaunchsRecording(Run);
 }
 
@@ -1567,6 +1653,55 @@ TSharedRef<FProtokitePlaytestRecordingUploads> UProtokitePlaytestSubsystem::GetO
 	return RecordingUploads.ToSharedRef();
 }
 
+void UProtokitePlaytestSubsystem::TakeBackThisPlayersRecordings()
+{
+	if (VideoRecordingRun.IsValid() && VideoRecordingRun->GetKind() == EProtokitePlaytestRecordingKind::Playtest)
+	{
+		// Its file is still being written, so it is deleted once finished, whatever the player has answered by then.
+		bRecordingInProgressTakenBack = true;
+		VideoRecordingRun->ForgetSession();
+	}
+	for (const TSharedRef<FProtokitePlaytestRecordingRun>& Run : TArray<TSharedRef<FProtokitePlaytestRecordingRun>>(FinishedRecordingRuns))
+	{
+		const bool bWaitingForASession = RecordingRunsWaitingForASession.Remove(Run) > 0;
+		if (!bWaitingForASession && !(IsPlaytestSessionOpen()
+			&& Run->LoadSession().ProtokiteSessionId.Equals(PlaytestSessionId, ESearchCase::CaseSensitive)))
+		{
+			continue;
+		}
+		if (RecordingRunsBeingUploaded.Remove(Run) > 0)
+		{
+			// Its file is being read, so it is deleted once that attempt answers. Its session goes now: a game that closes first
+			// leaves nothing a later launch would send.
+			Run->ForgetSession();
+			continue;
+		}
+		DeleteRecordingTakenBack(Run);
+	}
+}
+
+void UProtokitePlaytestSubsystem::DeleteRecordingTakenBack(const TSharedRef<FProtokitePlaytestRecordingRun>& Run)
+{
+	// First, so a file that cannot be deleted now is deleted by a later launch rather than sent by it.
+	const bool bNeverSent = Run->ForgetSession();
+	TArray<FString> FilesLeft;
+	const bool bDeleted = Run->DeleteEverything(FilesLeft);
+	if (FinishedVideoRecordingPath == Run->GetVideoFilePath())
+	{
+		FinishedVideoRecordingPath.Empty();
+	}
+	if (bDeleted)
+	{
+		UE_LOG(LogProtokitePlaytest, Log, TEXT("The player asked for the screen not to be recorded, so what had been recorded this launch was deleted instead of uploaded."));
+	}
+	else
+	{
+		UE_LOG(LogProtokitePlaytest, Warning, TEXT("The player asked for the screen not to be recorded, and what had been recorded this launch could not all be deleted: %s. %s"),
+			*FString::Join(FilesLeft, TEXT(", ")), bNeverSent ? TEXT("It is not uploaded.")
+				: TEXT("A later launch would upload it: close whatever has these files open and delete them."));
+	}
+}
+
 void UProtokitePlaytestSubsystem::UploadThisLaunchsRecording(const TSharedRef<FProtokitePlaytestRecordingRun>& Run)
 {
 	// Every way out of here says why, in the log and, where an upload was waited for, on OnRecordingUploadChanged. They were
@@ -1578,18 +1713,7 @@ void UProtokitePlaytestSubsystem::UploadThisLaunchsRecording(const TSharedRef<FP
 	// raised (owner, 2026-11-19): no upload began, and the answer is the player's or the game's own doing.
 	if (!ProtokitePlaytestConsent::AllowsVideoRecording(GetPlaytestConsent()))
 	{
-		TArray<FString> FilesLeft;
-		const bool bDeleted = Run->DeleteEverything(FilesLeft);
-		FinishedVideoRecordingPath.Empty();
-		if (bDeleted)
-		{
-			UE_LOG(LogProtokitePlaytest, Log, TEXT("The player asked for the screen not to be recorded, so what had been recorded this launch was deleted instead of uploaded."));
-		}
-		else
-		{
-			UE_LOG(LogProtokitePlaytest, Warning, TEXT("The player asked for the screen not to be recorded, and what had been recorded this launch could not all be deleted: %s. It is not uploaded."),
-				*FString::Join(FilesLeft, TEXT(", ")));
-		}
+		DeleteRecordingTakenBack(Run);
 		return;
 	}
 
@@ -1638,14 +1762,23 @@ void UProtokitePlaytestSubsystem::UploadThisLaunchsRecording(const TSharedRef<FP
 		++UploadsToTheSessionUnanswered;
 	}
 	UE_LOG(LogProtokitePlaytest, Log, TEXT("Uploading this launch's recording to Protokite session %s."), *Session.ProtokiteSessionId);
+	// Before the game hears of it: a handler may set the player's no.
+	RecordingRunsBeingUploaded.Add(Run);
 	RaiseUploadChanged(EProtokitePlaytestUploadState::Started, Session.ProtokiteSessionId, false);
 	const TWeakObjectPtr<UProtokitePlaytestSubsystem> WeakThis(this);
 	GetOrCreateRecordingUploads()->UploadOne(Run, Session, Flock->GetRequestHeaders(),
-		[WeakThis, bToTheOpenSession, SessionId = Session.ProtokiteSessionId](FProtokitePlaytestRecordingUploadOutcome Outcome)
+		[WeakThis, bToTheOpenSession, Run, SessionId = Session.ProtokiteSessionId](FProtokitePlaytestRecordingUploadOutcome Outcome)
 		{
+			UProtokitePlaytestSubsystem* Self = WeakThis.Get();
+			const bool bTakenBack = Self != nullptr && !Self->bDeinitializing && Self->RecordingRunsBeingUploaded.Remove(Run) == 0;
 			if (Outcome.bUploaded)
 			{
 				UE_LOG(LogProtokitePlaytest, Log, TEXT("The recording was uploaded and is no longer kept on disk."));
+			}
+			else if (bTakenBack)
+			{
+				Self->DeleteRecordingTakenBack(Run);
+				Outcome.Error = TEXT("The player asked for the screen not to be recorded, so the recording is deleted instead of uploaded.");
 			}
 			else
 			{
@@ -1653,7 +1786,6 @@ void UProtokitePlaytestSubsystem::UploadThisLaunchsRecording(const TSharedRef<FP
 					*Outcome.Error);
 			}
 			// Nothing is raised into a game that is closing; its end has already gone.
-			UProtokitePlaytestSubsystem* Self = WeakThis.Get();
 			if (Self == nullptr || Self->bDeinitializing)
 			{
 				return;
@@ -1665,6 +1797,12 @@ void UProtokitePlaytestSubsystem::UploadThisLaunchsRecording(const TSharedRef<FP
 			// The end goes first, so a handler that starts the next session on this answer is not refused as still ending.
 			Self->SendTheEndOnceUploadsAnswer();
 			Self->RaiseUploadAnswered(SessionId, false, Outcome);
+		},
+		[WeakThis, Run]()
+		{
+			const UProtokitePlaytestSubsystem* Self = WeakThis.Get();
+			return Self != nullptr && Self->RecordingRunsBeingUploaded.Contains(Run)
+				&& ProtokitePlaytestConsent::AllowsVideoRecording(Self->GetPlaytestConsent());
 		});
 }
 
@@ -1752,6 +1890,12 @@ void UProtokitePlaytestSubsystem::StartUploadingWhatEarlierLaunchesLeft()
 					{
 						SelfNow->RaiseUploadAnswered(SessionId, true, Outcome);
 					}
+				},
+				[WeakThis]()
+				{
+					const UProtokitePlaytestSubsystem* SelfNow = WeakThis.Get();
+					return SelfNow != nullptr && !SelfNow->bDeinitializing && ProtokitePlaytestConsent::IsAnswered(SelfNow->GetPlaytestConsent())
+						&& SelfNow->GetPlaytestConsent() != EProtokitePlaytestConsentChoice::Nothing;
 				});
 			return false;
 		}), 0.5f);
@@ -1767,49 +1911,6 @@ void UProtokitePlaytestSubsystem::FinishVideoRecordingNow(EProtokitePlaytestVide
 	}
 	UpdateVideoPump();
 }
-
-/**
- * Watches for the key that opens the feedback form, above the game's own input.
- *
- * A Slate input processor rather than a binding on a player controller: a playtest build should not need the game to
- * add an input action, and a game that swaps controllers or runs without one would lose the binding. It only ever
- * answers the one key it was given, so the game's own input is untouched.
- */
-class FProtokitePlaytestFormKeyWatcher : public IInputProcessor
-{
-public:
-	FProtokitePlaytestFormKeyWatcher(const TWeakObjectPtr<UProtokitePlaytestSubsystem>& InPlaytest, const FKey& InKey)
-		: Playtest(InPlaytest)
-		, Key(InKey)
-	{
-	}
-
-	virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override {}
-
-	virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
-	{
-		if (Event.GetKey() != Key || Event.IsRepeat())
-		{
-			return false;
-		}
-		UProtokitePlaytestSubsystem* Subsystem = Playtest.Get();
-		if (Subsystem == nullptr)
-		{
-			return false;
-		}
-		// The same key closes it again, so a player who opened it by accident is not stuck in it.
-		if (Subsystem->IsFeedbackFormOpen())
-		{
-			Subsystem->CloseFeedbackForm();
-			return true;
-		}
-		return Subsystem->OpenFeedbackForm();
-	}
-
-private:
-	TWeakObjectPtr<UProtokitePlaytestSubsystem> Playtest;
-	FKey Key;
-};
 
 bool UProtokitePlaytestSubsystem::CanOpenFeedbackForm() const
 {
@@ -1938,7 +2039,8 @@ bool UProtokitePlaytestSubsystem::SendFilledInForm(const FProtokitePlaytestFormA
 	FProtokitePlaytestFormSubmission Submission;
 	Submission.PlaytestSessionId = PlaytestSessionId;
 	Submission.ProtokiteApiUrl = GetDefault<UProtokitePlaytestSettings>()->ProtokiteApiUrl;
-	Submission.FlockGameVersionId = PlaytestConfig.FlockGameVersionId;
+	// Protokite takes a form only with the version of the playtest its session belongs to.
+	Submission.FlockGameVersionId = PlaytestSessionId.IsEmpty() ? PlaytestGameVersionId : PlaytestSessionHeaders.FindRef(TEXT("X-Game-Version-ID"));
 
 	// The same identity the session was started with, or one resolved now for a form filled in before any session.
 	Submission.Identity = PlaytestIdentity;
@@ -1992,7 +2094,8 @@ bool UProtokitePlaytestSubsystem::SendFilledInForm(const FProtokitePlaytestFormA
 
 	UE_LOG(LogProtokitePlaytest, Log, TEXT("Sending the feedback form."));
 	const FString SpoolFolder = Spool.GetDefaultFolder();
-	GetOrCreateProtokiteClient()->SubmitFeedbackForm(Flock->GetRequestHeaders(), Submission,
+	GetOrCreateProtokiteClient()->SubmitFeedbackForm(
+		FProtokiteClient::HeadersNamingTheVersion(Flock->GetRequestHeaders(), Submission.FlockGameVersionId), Submission,
 		[KeptAt, Claim, SpoolFolderCopy = FormSpoolFolderForTesting.Get(SpoolFolder)]
 		(TFlockResult<FProtokitePlaytestFormSubmitResult> Result)
 		{
@@ -2082,11 +2185,7 @@ void UProtokitePlaytestSubsystem::SendKeptForm(TSharedRef<TArray<TPair<FString, 
 
 	// This launch's own key, with the Game Version ID the form's own session ran under -- the same swap a kept recording needs,
 	// and for the same reason: Protokite finds the playtest from that version.
-	TMap<FString, FString> Headers = LaunchHeaders;
-	if (!Kept.Value.FlockGameVersionId.IsEmpty())
-	{
-		Headers.Add(TEXT("X-Game-Version-ID"), Kept.Value.FlockGameVersionId);
-	}
+	const TMap<FString, FString> Headers = FProtokiteClient::HeadersNamingTheVersion(LaunchHeaders, Kept.Value.FlockGameVersionId);
 
 	const TWeakObjectPtr<UProtokitePlaytestSubsystem> WeakThis(this);
 	const FString Path = Kept.Key;
@@ -2250,7 +2349,12 @@ void UProtokitePlaytestSubsystem::ShowPanelOverTheGame(const TSharedRef<SWidget>
 
 	// High enough to sit over the game's own HUD widgets.
 	Viewport->AddViewportWidgetContent(Panel, /*ZOrder*/ 1000);
+	SendInputToThePanel(Panel);
+}
 
+void UProtokitePlaytestSubsystem::SendInputToThePanel(const TSharedRef<SWidget>& Panel)
+{
+	const UGameInstance* GameInstance = GetGameInstance();
 	if (APlayerController* Controller = GameInstance->GetFirstLocalPlayerController())
 	{
 		// Remembered rather than assumed: a game that already showed a cursor must still have one afterwards.
@@ -2295,7 +2399,22 @@ void UProtokitePlaytestSubsystem::UpdateFeedbackFormKeyWatcher()
 	}
 	if (bWanted)
 	{
-		FormKeyWatcher = MakeShared<FProtokitePlaytestFormKeyWatcher>(TWeakObjectPtr<UProtokitePlaytestSubsystem>(this), Settings->FeedbackFormKey);
+		const TWeakObjectPtr<UProtokitePlaytestSubsystem> WeakThis(this);
+		FormKeyWatcher = MakeShared<FProtokitePlaytestKeyWatcher>(Settings->FeedbackFormKey, [WeakThis]()
+		{
+			UProtokitePlaytestSubsystem* Self = WeakThis.Get();
+			if (Self == nullptr)
+			{
+				return false;
+			}
+			// The same key closes it again, so a player who opened it by accident is not stuck in it.
+			if (Self->IsFeedbackFormOpen())
+			{
+				Self->CloseFeedbackForm();
+				return true;
+			}
+			return Self->OpenFeedbackForm();
+		});
 		FSlateApplication::Get().RegisterInputPreProcessor(FormKeyWatcher);
 	}
 	else
@@ -2418,7 +2537,20 @@ void UProtokitePlaytestSubsystem::EndTheSessionForItsLength()
 	ShowPanelOverTheGame(Screen);
 	// Paused whatever Pause The Game While The Form Is Open says, and never unpaused: the screen stays until the game is closed.
 	UGameplayStatics::SetGamePaused(this, true);
+	LevelLoadedAfterTheEndHandle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddUObject(this, &UProtokitePlaytestSubsystem::HandleLevelLoadedAfterTheEnd);
 	UE_LOG(LogProtokitePlaytest, Log, TEXT("Session Length ended this launch's session. The session-ended screen stays over the game until the game is closed."));
+}
+
+void UProtokitePlaytestSubsystem::HandleLevelLoadedAfterTheEnd(UWorld* World)
+{
+	// Every game instance in the process hears of every level, as in the editor with two players.
+	if (World == nullptr || World->GetGameInstance() != GetGameInstance() || !SessionEndedScreen.IsValid())
+	{
+		return;
+	}
+	// The screen outlives a level change; the pause and the input it was given went with the level before.
+	SendInputToThePanel(SessionEndedScreen.ToSharedRef());
+	UGameplayStatics::SetGamePaused(World, true);
 }
 
 double UProtokitePlaytestSubsystem::GetSessionClockSeconds() const
@@ -2430,35 +2562,6 @@ FString UProtokitePlaytestSubsystem::GetSessionTimerTextForTesting() const
 {
 	return IsSessionTimerWanted() && !bSessionTimerHiddenByThePlayer ? GetSessionTimerText() : FString();
 }
-
-/**
- * Watches for Session Timer Hide Key above the game's input, as the form's key is watched, but lets the key go on to the
- * game: the timer takes no input of its own.
- */
-class FProtokitePlaytestSessionTimerKeyWatcher : public IInputProcessor
-{
-public:
-	FProtokitePlaytestSessionTimerKeyWatcher(const FKey& InKey, TFunction<void()> InOnPressed)
-		: Key(InKey)
-		, OnPressed(MoveTemp(InOnPressed))
-	{
-	}
-
-	virtual void Tick(const float, FSlateApplication&, TSharedRef<ICursor>) override {}
-
-	virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
-	{
-		if (Event.GetKey() == Key && !Event.IsRepeat())
-		{
-			OnPressed();
-		}
-		return false;
-	}
-
-private:
-	FKey Key;
-	TFunction<void()> OnPressed;
-};
 
 void UProtokitePlaytestSubsystem::UpdateSessionTimerOnScreen()
 {
@@ -2491,7 +2594,7 @@ void UProtokitePlaytestSubsystem::UpdateSessionTimerOnScreen()
 		Viewport->AddViewportWidgetContent(SessionTimerOnScreen.ToSharedRef(), /*ZOrder*/ 999);
 		if (Settings->SessionTimerHideKey.IsValid())
 		{
-			SessionTimerHideKeyWatcher = MakeShared<FProtokitePlaytestSessionTimerKeyWatcher>(Settings->SessionTimerHideKey, [WeakThis]()
+			SessionTimerHideKeyWatcher = MakeShared<FProtokitePlaytestKeyWatcher>(Settings->SessionTimerHideKey, [WeakThis]()
 			{
 				// Left to the form while it is open: the key may be a letter the player is typing there.
 				UProtokitePlaytestSubsystem* Self = WeakThis.Get();
@@ -2499,6 +2602,8 @@ void UProtokitePlaytestSubsystem::UpdateSessionTimerOnScreen()
 				{
 					Self->ToggleSessionTimer();
 				}
+				// The press goes on to the game: the timer takes no input of its own.
+				return false;
 			});
 			FSlateApplication::Get().RegisterInputPreProcessor(SessionTimerHideKeyWatcher);
 		}
@@ -2577,7 +2682,7 @@ namespace
 		TEXT("ProtokitePlaytest.AnswerConsent"),
 		TEXT("Answers the playtest's consent question as a player would, for a run with nobody at the keyboard: "
 			"ProtokitePlaytest.AnswerConsent video_and_play_data | video_only | play_data_only | nothing | not_answered. "
-			"The answer is kept for later launches, and not_answered forgets it so the question is put again. A build "
+			"The answer is kept for later launches (unless Ask For Playtest Consent On Every Launch is on), and not_answered forgets it so the question is put again. A build "
 			"that should never ask turns off Ask The Player For Playtest Consent instead."),
 		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World, FOutputDevice& Output)
 		{

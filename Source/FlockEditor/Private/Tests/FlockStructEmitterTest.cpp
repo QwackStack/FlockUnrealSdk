@@ -303,4 +303,33 @@ bool FFlockStructEmitterNamingTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// ── An optional object, list or dictionary is typed like the same field without the mark ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockStructEmitterOptionalContainersTest, "Flock.Editor.StructEmitter.OptionalContainersAreTyped",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockStructEmitterOptionalContainersTest::RunTest(const FString& Parameters)
+{
+	const FString Schema =
+		TEXT("[{\"type\":\"object?\",\"field_name\":\"stats\",\"schema\":[{\"type\":\"int?\",\"field_name\":\"power\"}]},")
+		TEXT("{\"type\":\"list?\",\"field_name\":\"drops\",\"schema\":[{\"type\":\"string?\",\"field_name\":\"\"}]},")
+		TEXT("{\"type\":\"dict?\",\"field_name\":\"prices\",\"schema\":[{\"type\":\"int\",\"field_name\":\"\"}]}]");
+	TArray<FString> Plain;
+	TArray<FString> Warnings;
+	const UUserDefinedStruct* Without = Build(Schema.Replace(TEXT("?"), TEXT("")), Plain, TEXT("PlainContainers"));
+	const UUserDefinedStruct* Struct = Build(Schema, Warnings, TEXT("OptionalContainers"));
+	if (!TestNotNull(TEXT("struct built"), Struct) || !TestNotNull(TEXT("and the one without marks"), Without))
+	{
+		return false;
+	}
+	TestEqual(TEXT("the plain schema gives no warning"), Plain.Num(), 0);
+	TestEqual(FString::Printf(TEXT("nor the optional one (%s)"), *FString::Join(Warnings, TEXT(" | "))), Warnings.Num(), 0);
+	const FStructProperty* Stats = CastField<FStructProperty>(FindMember(Struct, TEXT("stats")));
+	TestTrue(TEXT("an object is a struct of its fields"), Stats && FindMember(Stats->Struct, TEXT("power")) != nullptr);
+	const FArrayProperty* Drops = CastField<FArrayProperty>(FindMember(Struct, TEXT("drops")));
+	TestTrue(TEXT("a list is an array of its values"), Drops && CastField<FStrProperty>(Drops->Inner) != nullptr);
+	const FMapProperty* Prices = CastField<FMapProperty>(FindMember(Struct, TEXT("prices")));
+	TestTrue(TEXT("a dictionary is a map of its values"), Prices && CastField<FIntProperty>(Prices->ValueProp) != nullptr);
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS

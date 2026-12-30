@@ -48,6 +48,8 @@ private:
 		bool bSent = false;
 		double RenewAt = 0.0;
 		double GoodUntil = 0.0;
+		/** A channel's, from the last time it was asked for, answered or not: the relay may keep it this long. */
+		double MayBeBoundUntil = 0.0;
 	};
 	using FRenewalRef = TSharedRef<FRenewal, ESPMode::ThreadSafe>;
 

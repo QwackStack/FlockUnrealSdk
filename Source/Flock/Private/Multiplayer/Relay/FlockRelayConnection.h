@@ -56,6 +56,8 @@ struct FFlockRelayTiming
 	/** How long the relay keeps an opening and a channel without a renewal, as the standard sets them. */
 	double OpeningLastsSeconds = 300.0;
 	double ChannelLastsSeconds = 600.0;
+	/** The standard keeps a lapsed channel's number and peer apart from new ones this much longer. */
+	double ForgetChannelsAfterSeconds = 300.0;
 	/** How long a closed connection waits for the release's answer, to send it again when the relay's nonce went stale. */
 	double ReleaseAnswerWaitSeconds = 1.0;
 	FFlockNameLookup::FLookUp NameLookUpForTesting;
@@ -136,17 +138,20 @@ public:
 	/**
 	 * Lets packets in from, and out to, every relay address sharing Address's IP, renewed until closed: the host's address for
 	 * everyone, and each seated player's for the host, since a relay may give each address an IP of its own. A call for an IP
-	 * being asked waits for that request; one the relay refused is refused again without asking; past MostOpenings IPs, refused
-	 * without asking. Cancelling the handle answers this call alone Cancelled; the request goes on, and what it opens is kept.
+	 * being asked waits for that request; one the relay refused is refused again without asking. At MostOpenings IPs, the oldest
+	 * at which no player is seated (SeatedPlayersAreAt) is let go; with none to let go, refused without asking. Cancelling the
+	 * handle answers this call alone Cancelled; the request goes on, and what it opens is kept.
 	 */
 	FFlockRequestHandle OpenTo(const FFlockRelayPeer& Address, TFunction<void(TFlockRelayResult<bool>)> OnOpen);
 
 	/** True while the relay lets packets in from Address's IP. */
 	bool IsOpenTo(const FFlockRelayPeer& Address) const;
 
-	/** True once the relay refused to open to Address's IP; it is not asked again. */
+	/** True once the relay refused to open to Address's IP, which is not asked again, or while there is no room for it. */
 	bool RefusedToOpenTo(const FFlockRelayPeer& Address) const;
 
+	/** The IPs the seated players' relay addresses are at now; another opening may be let go to make room, and an IP there was no room for is asked again once they change. */
+	void SeatedPlayersAreAt(const TSet<uint32>& Ips);
 
 	/** Sends one packet to To through the relay; false when the relay is not open, the packet is empty or over MostBytesInAPacket, or To's IP was never opened. Any thread. */
 	bool Send(const FFlockRelayPeer& To, const uint8* Data, int32 Count);
@@ -157,7 +162,7 @@ public:
 	/** Packets to and from Peer ride on a relay channel (4 bytes each rather than 36), renewed until closed. Asked for the host by a player, and by the host for each player it let in. Any thread. */
 	void KeepChannelTo(const FFlockRelayPeer& Peer);
 
-	/** Stops renewing the channel to Peer, so the relay lets it lapse (a channel cannot be unbound); KeepChannelTo renews it again on the same number. Any thread. */
+	/** Stops renewing the channel to Peer, so the relay lets it lapse (a channel cannot be unbound); KeepChannelTo renews it again, on the same number until it has lapsed. Any thread. */
 	void LetChannelGo(const FFlockRelayPeer& Peer);
 
 	/** Hands every packet that arrives to Receiver on the relay's thread, which it must not hold; false when another receiver has them. Any thread. */
@@ -211,6 +216,8 @@ private:
 	void AnswerOpened(TFlockRelayResult<TSharedPtr<FFlockRelayConnection>> Result);
 	void AnswerOpeningWaiters(uint32 Ip, const TFlockRelayResult<bool>& Result);
 	void AnswerEveryWaiter(const TFlockRelayResult<bool>& Result);
+	/** Stops renewing the oldest opening no seated player needs; false when there is none, or who is seated is not known. */
+	bool LetAnOpeningGo();
 
 	TSharedRef<FFlockRelayCore, ESPMode::ThreadSafe> Core;
 	TSharedRef<IFlockLogger> Logger;
@@ -218,5 +225,8 @@ private:
 	/** Openings asked and not yet answered, so a second caller waits for the first; and IPs the relay refused, not asked again. */
 	TSet<uint32> Asked;
 	TSet<uint32> Refused;
+	/** IPs refused because MostOpenings were open; and where the seated players are, once told. */
+	TSet<uint32> NoRoomFor;
+	TOptional<TSet<uint32>> SeatedAt;
 	TArray<FOpeningWaiterRef> Waiters;
 };

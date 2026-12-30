@@ -17,7 +17,7 @@
  * |---|---|---|
  * | 0 | up to date (verify), or generated cleanly (sync) | continue |
  * | 1 | could not run — bad settings, unreachable backend, timeout | fail the job, but as infrastructure |
- * | 2 | drift — the backend's schema no longer matches what is committed | fail the job, and re-sync |
+ * | 2 | drift — what is committed no longer matches the schema, the SDK version or Codegen Target, or was changed by hand | fail the job, and re-sync |
  *
  * Collapsing 1 and 2 into "non-zero" is the failure worth avoiding: an unreachable backend would then read
  * as "your generated code is stale" and send someone to regenerate perfectly good output.

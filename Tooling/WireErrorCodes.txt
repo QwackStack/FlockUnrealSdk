@@ -35,7 +35,7 @@
 # and store_credentials_rejected on 2026-10-26 (Libraries/Backend/payment-route-probes/runs_payment_hardening.txt);
 # receipt_belongs_to_another_player on a phone (2026-11-05); checkout_failed with Stripe's test mode (2026-10-31); read
 # only: receipt_pending and idempotency_key_reused. The same spec has
-# codes this file leaves for their own tickets: multiplayer.* kick, close and backfill and live_updates.disabled (each
+# codes this file leaves for their own tickets: multiplayer.* backfill and live_updates.disabled (each
 # waiting for the calls that will receive it), and tracking_plan.* (dashboard). matchmaking.search_input_required joined
 # on 2026-11-05: FindMatch sends neither a region nor a skill, so a queue given region or skill rules refuses every search
 # it makes (read in backend fix/tap-checkout e601aa97, packages/matchmaking/services/create_matchmaking_ticket.py).
@@ -55,6 +55,7 @@ game.game_not_found
 game.missing_studio_id
 game_command.achievement_not_found
 game_command.currency_not_found
+game_command.currency_server_only
 game_command.invalid_amount
 game_command.not_a_wallet
 game_command.not_an_achievement_record
@@ -83,11 +84,18 @@ matchmaking.search_input_required
 matchmaking.ticket_not_cancelable
 matchmaking.ticket_not_found
 matchmaking.version_mismatch
+multiplayer.backfill_not_found
+multiplayer.backfill_unavailable
+multiplayer.cannot_kick_host
 multiplayer.invalid_join_code
 multiplayer.invalid_join_token
+multiplayer.kicked
+multiplayer.max_players_below_seated
 multiplayer.mint_rate_limited
+multiplayer.no_open_seats
 multiplayer.not_a_participant
 multiplayer.not_host
+multiplayer.session_closed
 multiplayer.session_full
 multiplayer.session_not_found
 multiplayer.target_not_a_participant
@@ -195,8 +203,14 @@ shop_item.shop_not_found
 #                          that does not exist, as when API URL ends in /v1, or a record a route did not find), request.method_not_allowed and
 #                          request.validation_failed (a member missing from the body) measured live 2026-10-15;
 #                          the rest read in the backend's handler.
+# EXTRAS_PAUSED            - 402 when relay credentials are asked for while the studio has an unpaid bill. Sent in capitals, same source.
+# API_CALLS_LIMIT_EXCEEDED, ANALYTICS_EVENTS_LIMIT_EXCEEDED - 429 once the studio's plan is used up for the period. Sent in
+#                          capitals. Read in the backend's code (packages/quota) on 2026-12-29.
 leaderboard.not_found
 analytics.currency_not_found
+API_CALLS_LIMIT_EXCEEDED
+ANALYTICS_EVENTS_LIMIT_EXCEEDED
+EXTRAS_PAUSED
 multiplayer.join_code_unavailable
 multiplayer.already_in_session
 multiplayer.seat_mint_limit

@@ -6,6 +6,7 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Http/FlockError.h"
+#include "Http/FlockRetryHandler.h"
 #include "Http/FlockErrorHints.h"
 #include "Http/FlockErrorLibrary.h"
 
@@ -121,8 +122,8 @@ bool FFlockErrorFailedSendActionTest::RunTest(const FString& Parameters)
 	// Refused before the server reads the entry.
 	TestTrue(TEXT("another game's version: kept, no attempt spent"),
 		ActionFor(EFlockErrorType::Network, 404, TEXT("game_version.game_version_not_found")) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
-	TestTrue(TEXT("a 404 game code: discarded"),
-		ActionFor(EFlockErrorType::Network, 404, TEXT("game.game_not_found")) == EFlockFailedSendAction::Discard);
+	TestTrue(TEXT("a 404 about what was sent: discarded"),
+		ActionFor(EFlockErrorType::Network, 404, TEXT("player_data.not_found")) == EFlockFailedSendAction::Discard);
 	return true;
 }
 
@@ -150,6 +151,67 @@ bool FFlockErrorHintStampedTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("no code -> a fix for the kind"),
 		FFlockError::Make(EFlockErrorType::Timeout, TEXT("The server did not answer in time")).Hint.IsEmpty());
 
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockErrorSetupRefusalKeptTest, "Flock.Http.Error.ARefusalAboutTheSetup_NeverDiscardsAQueuedWrite",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockErrorSetupRefusalKeptTest::RunTest(const FString& Parameters)
+{
+	const auto ActionFor = [](int32 Status, const TCHAR* Code)
+	{
+		return DecideFailedSendAction(FFlockError::Make(EFlockErrorType::Network, TEXT("Refused"), Status, FString(), Code));
+	};
+	// About the build's key or version, whatever the status: refused before the server reads what was sent.
+	for (const TCHAR* Code : { TEXT("game.game_not_found"), TEXT("game_version.game_version_not_found"), TEXT("game_version.not_active") })
+	{
+		TestTrue(FString::Printf(TEXT("%s: kept, no attempt spent"), Code), ActionFor(404, Code) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
+	}
+	// Something that is not a Flock server (a proxy, a wrong address), or a server without the route: nothing read what was sent.
+	TestTrue(TEXT("a 404 with no code: kept, no attempt spent"), ActionFor(404, TEXT("")) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
+	TestTrue(TEXT("a 405: kept, no attempt spent"), ActionFor(405, TEXT("")) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
+	const auto NotFound = [](const TCHAR* Reason)
+	{
+		FFlockError Error = FFlockError::Make(EFlockErrorType::Network, TEXT("Refused"), 404, FString(), TEXT("request.not_found"));
+		Error.ServerMessage = Reason;
+		return DecideFailedSendAction(Error);
+	};
+	TestTrue(TEXT("no route answered: kept, no attempt spent"), NotFound(TEXT("Not Found")) == EFlockFailedSendAction::RetryWithoutCountingAttempt);
+	TestTrue(TEXT("the same code naming what was not found: discarded"), NotFound(TEXT("Player data not found")) == EFlockFailedSendAction::Discard);
+	// Counter-cases: Flock's own answers about what was sent.
+	TestTrue(TEXT("a 404 with a code: discarded"), ActionFor(404, TEXT("player_data.not_found")) == EFlockFailedSendAction::Discard);
+	TestTrue(TEXT("a game command's code is about the command: discarded"),
+		ActionFor(404, TEXT("game_command.player_template_not_found")) == EFlockFailedSendAction::Discard);
+	TestTrue(TEXT("a config's code: discarded"), ActionFor(404, TEXT("game_config.config_not_found")) == EFlockFailedSendAction::Discard);
+	TestTrue(TEXT("a 422 with no code: discarded"), ActionFor(422, TEXT("")) == EFlockFailedSendAction::Discard);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockErrorSetupAdviceTest, "Flock.Http.Error.SetupFailuresSayWhoFixesThem",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockErrorSetupAdviceTest::RunTest(const FString& Parameters)
+{
+	const auto FixFor = [](int32 Status, const TCHAR* Code) { return FFlockError::Make(EFlockErrorType::Network, TEXT("Refused"), Status, FString(), Code).Hint; };
+
+	// No dashboard page makes a signing key.
+	const FString Key = FixFor(500, TEXT("player.game_jwk_not_configured"));
+	TestTrue(FString::Printf(TEXT("a missing signing key is Flock support's to add (%s)"), *Key), Key.Contains(TEXT("Flock support")));
+	TestFalse(TEXT("and the call is not sent again"),
+		FFlockRetryHandler::ShouldRetry(FFlockError::Make(EFlockErrorType::Network, TEXT("x"), 500, FString(), TEXT("player.game_jwk_not_configured")), true));
+	TestTrue(TEXT("another 500 still is"), FFlockRetryHandler::ShouldRetry(FFlockError::Make(EFlockErrorType::Network, TEXT("x"), 500), true));
+
+	for (const TCHAR* Code : { TEXT("API_CALLS_LIMIT_EXCEEDED"), TEXT("ANALYTICS_EVENTS_LIMIT_EXCEEDED") })
+	{
+		const FString Plan = FixFor(429, Code);
+		TestTrue(FString::Printf(TEXT("%s names the plan (%s)"), Code, *Plan), Plan.Contains(TEXT("Flock plan")));
+		TestTrue(FString::Printf(TEXT("%s is still sent again"), Code),
+			FFlockRetryHandler::ShouldRetry(FFlockError::Make(EFlockErrorType::Network, TEXT("x"), 429, FString(), Code), true));
+	}
+
+	const FString Config = FixFor(404, TEXT("game_patch.game_config_not_found"));
+	TestTrue(FString::Printf(TEXT("an unknown config id is what the fix is about (%s)"), *Config), Config.Contains(TEXT("No config of this game has that id")));
 	return true;
 }
 

@@ -508,4 +508,43 @@ bool FFlockAnalyticsLaunchesEveryGamesTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+/**
+ * What an earlier launch could not hand over (a disk that refused to move an entry) stays in that launch's folder. Deleting
+ * what ended launches left takes it, in this game's folder and in the one earlier builds shared, and leaves a launch still
+ * running and another game's alone.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsLaunchesDeleteWhatEndedLaunchesLeftTest, "Flock.Analytics.Launches.DeletingWhatEndedLaunchesLeftLeavesRunningOnesAlone",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsLaunchesDeleteWhatEndedLaunchesLeftTest::RunTest(const FString& Parameters)
+{
+	const FAnalyticsLaunchesTestRoot Root;
+	const FString Ours = FFlockAnalyticsLaunches::LaunchesFolderOf(Root.Path, LaunchesTestGame);
+	const FString Theirs = FFlockAnalyticsLaunches::LaunchesFolderOf(Root.Path, LaunchesOtherGame);
+	const FString Shared = FFlockAnalyticsLaunches::EveryGamesLaunchesFolder(Root.Path);
+	const TSharedRef<FFlockAnalyticsLaunches> ThisLaunch = FFlockAnalyticsLaunches::Start(Root.Path, LaunchesTestGame);
+	const TSharedPtr<FFlockLaunchFolder> StillRunning = FFlockLaunchFolder::Create(Ours);
+	for (const FString& Folder : { Ours, Theirs, Shared })
+	{
+		const TSharedPtr<FFlockLaunchFolder> Ended = FFlockLaunchFolder::Create(Folder);
+		if (!TestTrue(TEXT("Precondition: a launch ended there"), Ended.IsValid() && StillRunning.IsValid()))
+		{
+			return false;
+		}
+		QueueAnalyticsLaunchesTestEntry(Ended->GetPath(), TEXT("left"));
+	}
+	QueueAnalyticsLaunchesTestEntry(Root.Path, TEXT("a build before 1.16.0"));
+	QueueAnalyticsLaunchesTestEntry(StillRunning->GetPath(), TEXT("running"));
+	QueueAnalyticsLaunchesTestEntry(ThisLaunch->GetFolder(), TEXT("this launch"));
+
+	ThisLaunch->DeleteWhatEndedLaunchesLeft();
+	TestEqual(TEXT("This launch and the running one stay"), FFlockLaunchFolder::FindFolders(Ours).Num(), 2);
+	TestEqual(TEXT("With what the running one queued"), QueuedAnalyticsLaunchesTestPayloads(StillRunning->GetPath()).Num(), 1);
+	TestEqual(TEXT("And what this one did"), QueuedAnalyticsLaunchesTestPayloads(ThisLaunch->GetFolder()).Num(), 1);
+	TestEqual(TEXT("Nothing is left where earlier builds kept every game's"), FFlockLaunchFolder::FindFolders(Shared).Num(), 0);
+	TestEqual(TEXT("Nor straight in the analytics folder"), QueuedAnalyticsLaunchesTestPayloads(Root.Path).Num(), 0);
+	TestEqual(TEXT("Another game's stays"), FFlockLaunchFolder::FindFolders(Theirs).Num(), 1);
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS

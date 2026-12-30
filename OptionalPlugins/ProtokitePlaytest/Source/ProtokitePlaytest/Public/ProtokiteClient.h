@@ -19,6 +19,12 @@ class PROTOKITEPLAYTEST_API FProtokiteClient : public FFlockProviderBase
 public:
 	using FFlockProviderBase::FFlockProviderBase;
 
+	/**
+	 * The Flock SDK's request headers naming a playtest's version, which is how Protokite finds the playtest. An empty
+	 * GameVersionId names none, and Protokite then answers with the game's newest playtest.
+	 */
+	static TMap<FString, FString> HeadersNamingTheVersion(const TMap<FString, FString>& FlockHeaders, const FString& GameVersionId);
+
 	/** The playtest-config address for a Protokite API base URL, with or without trailing slashes. */
 	static FString MakePlaytestConfigUrl(const FString& ProtokiteApiUrl);
 
@@ -86,11 +92,13 @@ public:
 	 * recording from the moment it issues a link, and only the PUT that follows says the bytes arrived.
 	 *
 	 * Retried like a read. Issuing a link creates nothing a second request would duplicate -- unlike a session start --
-	 * and the caller asks for a fresh link for every attempt anyway. Outcomes are not logged here.
+	 * and the caller asks for a fresh link for every attempt anyway. Outcomes are not logged here. MayBeSent, when given, is
+	 * asked before every request, one sent again included; false answers Cancelled with nothing sent.
 	 */
 	FFlockRequestHandle RequestRecordingUploadLink(const FString& ProtokiteApiUrl, const TMap<FString, FString>& RequestHeaders,
 		const FString& PlaytestSessionId, const FString& ContentType,
-		TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> OnComplete);
+		TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> OnComplete,
+		TFunction<bool()> MayBeSent = nullptr);
 
 private:
 	/** Joins a route onto the base URL. Only trailing slashes are removed, because a URL with whitespace is refused before this. */

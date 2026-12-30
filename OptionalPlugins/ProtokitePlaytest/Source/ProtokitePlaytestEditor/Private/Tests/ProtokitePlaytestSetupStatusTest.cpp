@@ -52,10 +52,10 @@ bool FProtokitePlaytestSetupQuietTest::RunTest(const FString& Parameters)
 }
 
 /**
- * The Game Version must be a playtest's, named pt- and the test's id, letter for letter as Protokite names it. A release
- * version finds no playtest, and it is the trap a studio walks into by pasting the ID from Protokite's test page.
+ * With no Playtest ID a build joins the game's newest playtest, which is worth knowing and not wrong. A Game Version meant as
+ * a playtest's name, and not one letter for letter, joins another playtest than the one meant.
  */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSetupVersionTest, "Protokite.Playtest.Editor.Setup.NamesAVersionThatIsNotAPlaytests",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSetupVersionTest, "Protokite.Playtest.Editor.Setup.SaysWhichPlaytestABuildJoins",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FProtokitePlaytestSetupVersionTest::RunTest(const FString& Parameters)
@@ -63,25 +63,70 @@ bool FProtokitePlaytestSetupVersionTest::RunTest(const FString& Parameters)
 	FProtokitePlaytestSetupInput Release = PlaytestReadyInput();
 	Release.FlockGameVersion = TEXT("1.0.0");
 	const TArray<FProtokitePlaytestSetupFinding> Findings = FProtokitePlaytestSetupStatus::Evaluate(Release);
-	const FProtokitePlaytestSetupFinding* Finding = FindSetupFinding(Findings, TEXT("Playtest.NotAPlaytestVersion"));
-	if (TestNotNull(TEXT("A release version is named"), Finding))
+	const FProtokitePlaytestSetupFinding* Finding = FindSetupFinding(Findings, TEXT("Playtest.JoinsTheNewestPlaytest"));
+	if (TestNotNull(TEXT("A game's own version joins the newest playtest"), Finding))
 	{
-		TestEqual(TEXT("As a warning"), static_cast<int32>(Finding->Severity), static_cast<int32>(EProtokitePlaytestSetupSeverity::Warning));
-		TestTrue(TEXT("Saying which version"), Finding->Detail.ToString().Contains(TEXT("'1.0.0'"), ESearchCase::CaseSensitive));
-		TestTrue(TEXT("And what a playtest's is called"), Finding->Detail.ToString().Contains(TEXT("pt-<test id>"), ESearchCase::CaseSensitive));
-		TestEqual(TEXT("Fixed on the Flock SDK's page"), static_cast<int32>(Finding->Fix), static_cast<int32>(EProtokitePlaytestSetupFix::OpenFlockSettings));
+		TestEqual(TEXT("As information"), static_cast<int32>(Finding->Severity), static_cast<int32>(EProtokitePlaytestSetupSeverity::Info));
+		TestEqual(TEXT("Changed on the playtest's page"), static_cast<int32>(Finding->Fix), static_cast<int32>(EProtokitePlaytestSetupFix::OpenPlaytestSettings));
 	}
 	TestEqual(TEXT("And nothing else"), Findings.Num(), 1);
 
-	FProtokitePlaytestSetupInput Capitals = PlaytestReadyInput();
-	Capitals.FlockGameVersion = TEXT("PT-01KX0PLAYTEST00000000000000");
-	TestNotNull(TEXT("Protokite names it in small letters, so capitals are not a playtest's"),
-		FindSetupFinding(FProtokitePlaytestSetupStatus::Evaluate(Capitals), TEXT("Playtest.NotAPlaytestVersion")));
+	for (const TCHAR* Name : { TEXT("PT-01KX0PLAYTEST00000000000000"), TEXT(" pt-01KX0PLAYTEST00000000000000"), TEXT("pt-") })
+	{
+		FProtokitePlaytestSetupInput AlmostAPlaytests = PlaytestReadyInput();
+		AlmostAPlaytests.FlockGameVersion = Name;
+		const TArray<FProtokitePlaytestSetupFinding> AlmostFindings = FProtokitePlaytestSetupStatus::Evaluate(AlmostAPlaytests);
+		const FProtokitePlaytestSetupFinding* Almost = FindSetupFinding(AlmostFindings, TEXT("Playtest.NotAPlaytestVersion"));
+		if (TestNotNull(FString::Printf(TEXT("'%s' is not a playtest's name"), Name), Almost))
+		{
+			TestEqual(TEXT("As a warning"), static_cast<int32>(Almost->Severity), static_cast<int32>(EProtokitePlaytestSetupSeverity::Warning));
+			TestTrue(TEXT("Saying which version"), Almost->Detail.ToString().Contains(FString::Printf(TEXT("'%s'"), Name), ESearchCase::CaseSensitive));
+		}
+	}
 
 	FProtokitePlaytestSetupInput Empty = PlaytestReadyInput();
 	Empty.FlockGameVersion.Empty();
-	TestNull(TEXT("No version at all is the Flock SDK's own finding, not repeated here"),
-		FindSetupFinding(FProtokitePlaytestSetupStatus::Evaluate(Empty), TEXT("Playtest.NotAPlaytestVersion")));
+	TestEqual(TEXT("No version at all is the Flock SDK's own finding, not repeated here"), FProtokitePlaytestSetupStatus::Evaluate(Empty).Num(), 0);
+	return true;
+}
+
+/** Playtest ID decides on its own, and one that found no playtest is named before anyone builds with it. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestSetupPlaytestIdTest, "Protokite.Playtest.Editor.Setup.NamesAPlaytestIdThatFoundNoPlaytest",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestSetupPlaytestIdTest::RunTest(const FString& Parameters)
+{
+	FProtokitePlaytestSetupInput Chosen = PlaytestReadyInput();
+	Chosen.FlockGameVersion = TEXT("1.0.0");
+	Chosen.PlaytestId = TEXT("01KX000000000000000000007E");
+	Chosen.PlaytestVersionId = TEXT("01KX00000000000000000000AB");
+	TestEqual(TEXT("Resolved: nothing to say, whatever Game Version is"), FProtokitePlaytestSetupStatus::Evaluate(Chosen).Num(), 0);
+
+	FProtokitePlaytestSetupInput NotFound = Chosen;
+	NotFound.PlaytestVersionId.Empty();
+	NotFound.bPlaytestIdResolvedWithTheseFlockSettings = false;
+	const TArray<FProtokitePlaytestSetupFinding> Findings = FProtokitePlaytestSetupStatus::Evaluate(NotFound);
+	if (TestEqual(TEXT("Not found: one thing to say"), Findings.Num(), 1))
+	{
+		TestEqual(TEXT("That it is not resolved"), Findings[0].Id, FName(TEXT("Playtest.PlaytestIdNotResolved")));
+		TestEqual(TEXT("Which stops playtesting"), static_cast<int32>(Findings[0].Severity), static_cast<int32>(EProtokitePlaytestSetupSeverity::StopsPlaytesting));
+		TestTrue(TEXT("Naming it"), Findings[0].Detail.ToString().Contains(TEXT("'01KX000000000000000000007E'"), ESearchCase::CaseSensitive));
+	}
+	NotFound.bPlaytestingEnabled = false;
+	TestTrue(TEXT("Packaging says it with playtesting off too"), FProtokitePlaytestSetupStatus::FindWhatIsWrongWithPlaytestId(NotFound).IsSet());
+
+	FProtokitePlaytestSetupInput OtherGame = Chosen;
+	OtherGame.bPlaytestIdResolvedWithTheseFlockSettings = false;
+	const TArray<FProtokitePlaytestSetupFinding> OtherGameFindings = FProtokitePlaytestSetupStatus::Evaluate(OtherGame);
+	if (TestEqual(TEXT("Resolved with another key: one thing to say"), OtherGameFindings.Num(), 1))
+	{
+		TestEqual(TEXT("That it may be another game's"), OtherGameFindings[0].Id, FName(TEXT("Playtest.PlaytestIdResolvedForAnotherGame")));
+		TestEqual(TEXT("As a warning"), static_cast<int32>(OtherGameFindings[0].Severity), static_cast<int32>(EProtokitePlaytestSetupSeverity::Warning));
+	}
+
+	FProtokitePlaytestSetupInput Empty = PlaytestReadyInput();
+	Empty.PlaytestId = TEXT("  ");
+	TestFalse(TEXT("Counter-case: no Playtest ID is nothing wrong"), FProtokitePlaytestSetupStatus::FindWhatIsWrongWithPlaytestId(Empty).IsSet());
 	return true;
 }
 
@@ -140,7 +185,7 @@ bool FProtokitePlaytestSetupFlockSettingsTest::RunTest(const FString& Parameters
 	FProtokitePlaytestSetupInput Waits = PlaytestReadyInput();
 	Waits.bFlockAnalyticsAutoStartSession = false;
 	Waits.bFlockAnalyticsRequireExplicitConsent = true;
-	Waits.FlockGameVersion = TEXT("1.0.0");
+	Waits.FlockGameVersion = TEXT("PT-01KX0PLAYTEST00000000000000");
 	const TArray<FProtokitePlaytestSetupFinding> WaitFindings = FProtokitePlaytestSetupStatus::Evaluate(Waits);
 	const FProtokitePlaytestSetupFinding* StartSession = FindSetupFinding(WaitFindings, TEXT("Playtest.WaitsForStartSession"));
 	const FProtokitePlaytestSetupFinding* Consent = FindSetupFinding(WaitFindings, TEXT("Playtest.WaitsForFlockAnalyticsConsent"));
@@ -209,6 +254,10 @@ bool FProtokitePlaytestSetupReadsProjectSettingsTest::RunTest(const FString& Par
 	const bool bSavedPlaytesting = Playtest->bPlaytestingEnabled;
 	const FString SavedUrl = Playtest->ProtokiteApiUrl;
 	const FString SavedVersion = Flock->GameVersion;
+	const FString SavedPlaytestId = Playtest->PlaytestId;
+	const FString SavedResolvedFrom = Playtest->ResolvedFromPlaytestId;
+	const FString SavedPlaytestVersionId = Playtest->ResolvedPlaytestVersionId;
+	const FString SavedResolvedWith = Playtest->ResolvedWithFlockSettings;
 	const bool bSavedAnalytics = Flock->bAnalyticsEnabled;
 	const bool bSavedAutoStart = Flock->bAnalyticsAutoStartSession;
 	const bool bSavedConsent = Flock->bAnalyticsRequireExplicitConsent;
@@ -217,6 +266,10 @@ bool FProtokitePlaytestSetupReadsProjectSettingsTest::RunTest(const FString& Par
 		Playtest->bPlaytestingEnabled = bSavedPlaytesting;
 		Playtest->ProtokiteApiUrl = SavedUrl;
 		Flock->GameVersion = SavedVersion;
+		Playtest->PlaytestId = SavedPlaytestId;
+		Playtest->ResolvedFromPlaytestId = SavedResolvedFrom;
+		Playtest->ResolvedPlaytestVersionId = SavedPlaytestVersionId;
+		Playtest->ResolvedWithFlockSettings = SavedResolvedWith;
 		Flock->bAnalyticsEnabled = bSavedAnalytics;
 		Flock->bAnalyticsAutoStartSession = bSavedAutoStart;
 		Flock->bAnalyticsRequireExplicitConsent = bSavedConsent;
@@ -225,6 +278,10 @@ bool FProtokitePlaytestSetupReadsProjectSettingsTest::RunTest(const FString& Par
 	Playtest->bPlaytestingEnabled = true;
 	Playtest->ProtokiteApiUrl = TEXT("http://localhost:8020");
 	Flock->GameVersion = TEXT("2.4.0");
+	Playtest->PlaytestId = TEXT("01KX000000000000000000007E");
+	Playtest->ResolvedFromPlaytestId = Playtest->PlaytestId;
+	Playtest->ResolvedPlaytestVersionId = TEXT("01KX00000000000000000000AB");
+	Playtest->ResolvedWithFlockSettings = TEXT("another game's");
 
 	// Read twice, so every pair of the three Flock switches differs in one reading or the other: a field read from
 	// its neighbour cannot pass both.
@@ -235,6 +292,9 @@ bool FProtokitePlaytestSetupReadsProjectSettingsTest::RunTest(const FString& Par
 	TestTrue(TEXT("Enable Playtesting"), First.bPlaytestingEnabled);
 	TestEqual(TEXT("Protokite API URL"), First.ProtokiteApiUrl, FString(TEXT("http://localhost:8020")));
 	TestEqual(TEXT("The Flock SDK's Game Version"), First.FlockGameVersion, FString(TEXT("2.4.0")));
+	TestEqual(TEXT("Playtest ID"), First.PlaytestId, FString(TEXT("01KX000000000000000000007E")));
+	TestEqual(TEXT("What it was resolved to"), First.PlaytestVersionId, FString(TEXT("01KX00000000000000000000AB")));
+	TestFalse(TEXT("With other Flock settings than these"), First.bPlaytestIdResolvedWithTheseFlockSettings);
 	TestFalse(TEXT("First reading: Analytics Enabled"), First.bFlockAnalyticsEnabled);
 	TestTrue(TEXT("First reading: Analytics Auto Start Session"), First.bFlockAnalyticsAutoStartSession);
 	TestFalse(TEXT("First reading: Analytics Require Explicit Consent"), First.bFlockAnalyticsRequireExplicitConsent);

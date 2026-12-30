@@ -175,6 +175,47 @@ namespace
 	}
 }
 
+/**
+ * A run a crash ended keeps the room it reserved for its video to grow into until its video is finished. Being held again,
+ * as an upload holds it, must then count it at its size, or it costs another recording waiting to be uploaded.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestRecordingsCrashedRunCountsAtItsSizeTest,
+	"Protokite.Playtest.Recordings.ACrashedRunCountsAtItsSizeOnceFinished",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestRecordingsCrashedRunCountsAtItsSizeTest::RunTest(const FString& Parameters)
+{
+	constexpr int64 Reserved = 1536ll * 1024 * 1024;
+	FRecordingsTestFolder Test;
+	const TArray<uint8> CutOff = MakeRecordingsTestVideoBytes(/*Frames*/ 5, /*FrameBytes*/ 200, /*bWrittenToTheEnd*/ 0);
+	const FProtokitePlaytestRecordingSession Session = MakeRecordingsTestSession(TEXT("01KX0RECORDINGSESSION00001"));
+	FString Folder;
+	{
+		FString Error;
+		const TSharedPtr<FProtokitePlaytestRecordingRun> Crashed = FProtokitePlaytestRecordingRun::Create(Test.Recordings,
+			EProtokitePlaytestRecordingKind::Playtest, Reserved, Error);
+		if (!TestTrue(TEXT("Precondition: the run is made"), Crashed.IsValid()))
+		{
+			return true;
+		}
+		TestTrue(TEXT("Precondition: its unfinished video is saved"), SaveRecordingsTestFile(Crashed->GetUnfinishedVideoFilePath(), CutOff));
+		TestTrue(TEXT("Precondition: its session is saved"), Crashed->SaveSession(Session, Error));
+		Folder = Crashed->GetFolder();
+	}
+
+	const auto BytesCountedWhileHeld = [&Test, &Folder]()
+	{
+		const TSharedPtr<FProtokitePlaytestRecordingRun> Held = FProtokitePlaytestRecordingRun::ClaimEnded(Folder);
+		return FProtokitePlaytestRecordingsFolder::MakeRoom(Test.Recordings, /*BudgetBytes*/ 2 * Reserved, /*BytesWanted*/ 0,
+			EProtokitePlaytestRecordingKind::Playtest).BytesUsed;
+	};
+	TestTrue(TEXT("Counter-case: before it is finished it may still grow, so its reservation counts"), BytesCountedWhileHeld() >= Reserved);
+	TestEqual(TEXT("Precondition: its video is finished"), FProtokitePlaytestRecordingsFolder::FinishWhatEndedRunsLeft(Test.Recordings).InterruptedRecordingsFinished, 1);
+	const int64 Counted = BytesCountedWhileHeld();
+	TestTrue(FString::Printf(TEXT("Finished, it counts at its size (%lld bytes)"), Counted), Counted > 0 && Counted < 1024 * 1024);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestRecordingsRunHasAFolderOfItsOwnTest,
 	"Protokite.Playtest.Recordings.ARunHasAFolderOfItsOwn",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)

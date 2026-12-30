@@ -32,6 +32,8 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockMatchmakingResultPin, const F
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockJoinTokenPin, const FFlockMultiplayerSessionJoinToken&, JoinToken, const FFlockError&, Error);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockVerifiedPlayerPin, const FString&, PlayerId, const FFlockError&, Error);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockDirectAddressPin, const FFlockDirectAddress&, DirectAddress, const FFlockError&, Error);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockMultiplayerSessionListPin, const FFlockMultiplayerSessionListPage&, Page, const FFlockError&, Error);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockMatchmakingQueuesPin, const TArray<FFlockMatchmakingQueue>&, Queues, const FFlockError&, Error);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockTravelToSessionPin, const FFlockTravelToSessionResult&, Result, const FFlockError&, Error);
 
 /** Which party call a UFlockPartyAction makes. */
@@ -57,6 +59,15 @@ enum class EFlockSessionCall : uint8
 	MakeHost,
 	PublishConnection,
 	PublishDirectConnection,
+	HostWithSettings,
+	QuickJoin,
+	JoinById,
+	HostForParty,
+	Update,
+	Kick,
+	NewJoinCode,
+	FindReplacementPlayers,
+	StopFindingReplacementPlayers,
 };
 
 /** The party calls that answer the party: make one, join one, and what its players do with it. */
@@ -243,6 +254,61 @@ public:
 		DisplayName = "Flock Publish Direct Connection"), Category = "Flock|Multiplayer")
 	static UFlockSessionAction* PublishDirectConnection(UObject* WorldContextObject, UFlockMultiplayerSession* Session, int32 Port);
 
+	/**
+	 * Hosts a session with these settings. Make Flock Multiplayer Session Settings shows a pin for each setting given; one not shown
+	 * takes the server's default: private, open to new players, the game's own player count, the host's Game Version only.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Host Session With Settings", AutoCreateRefTerm = "Settings"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* HostSessionWithSettings(UObject* WorldContextObject, const FFlockMultiplayerSessionSettings& Settings);
+
+	/**
+	 * Seats the player in the fullest public session with a free seat whose Mode and Map are those given, or hosts a public one with
+	 * these settings when none fits; the session's Is Host says which.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Quick Join Session", AutoCreateRefTerm = "Settings"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* QuickJoinSession(UObject* WorldContextObject, const FFlockMultiplayerSessionSettings& Settings);
+
+	/** Takes a seat in the public session with this id, from Flock Browse Sessions. */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Join Session By Id"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* JoinSessionById(UObject* WorldContextObject, const FString& SessionId);
+
+	/** Hosts a session for the party, the leader its host and every member seated; the members' games hear of it by the party's On Session Hosted. Leader only. */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Party Host Session", AutoCreateRefTerm = "Settings"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* PartyHostSession(UObject* WorldContextObject, UFlockParty* Party, const FFlockMultiplayerSessionSettings& Settings);
+
+	/** Changes the settings given (those whose pin Make Flock Multiplayer Session Settings shows) and leaves the others as they are. Host only. */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Update Session", AutoCreateRefTerm = "Settings"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* UpdateSession(UObject* WorldContextObject, UFlockMultiplayerSession* Session, const FFlockMultiplayerSessionSettings& Settings);
+
+	/** Removes a seated player, who is disconnected and cannot join this session again. Host only. */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Kick From Session"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* KickFromSession(UObject* WorldContextObject, UFlockMultiplayerSession* Session, const FString& PlayerId);
+
+	/** Gives the session a new join code (the session's Get Join Code); the old one stops working. Host only. */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock New Session Join Code"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* NewSessionJoinCode(UObject* WorldContextObject, UFlockMultiplayerSession* Session);
+
+	/**
+	 * Has matchmaking fill the free seats of a session a match made with players searching in the same queue. The session's Get
+	 * Replacement Search says how it goes, and On Replacement Search Changed when it moves. Time Limit Seconds is 15 to 3600, or 0 for
+	 * the queue's own search time. Host only.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Find Replacement Players"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* FindReplacementPlayers(UObject* WorldContextObject, UFlockMultiplayerSession* Session, int32 TimeLimitSeconds = 0);
+
+	/** Stops the search for replacement players; those it seated stay, and one that is over already counts as stopped. Host only. */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Stop Finding Replacement Players"), Category = "Flock|Multiplayer")
+	static UFlockSessionAction* StopFindingReplacementPlayers(UObject* WorldContextObject, UFlockMultiplayerSession* Session);
+
 	virtual void Activate() override;
 
 	/** Activate with a provider the test built, in place of the one this node finds from its world context. */
@@ -258,10 +324,14 @@ private:
 	UPROPERTY()
 	TObjectPtr<UFlockMultiplayerSession> Session;
 
+	/** The party Party Host Session hosts for. */
+	UPROPERTY()
+	TObjectPtr<UFlockParty> Party;
+
 	EFlockSessionCall Call = EFlockSessionCall::Host;
 	FString JoinCode;
 	FString SessionId;
-	/** The player the host hands hosting to. */
+	/** The player the host hands hosting to, or removes. */
 	FString OtherPlayerId;
 	/** 0 leaves it unset: the game's own count. */
 	int32 MaxPlayers = 0;
@@ -271,6 +341,82 @@ private:
 	FString Mode;
 	FFlockCommandData Values;
 	int32 Port = 0;
+	int32 TimeLimitSeconds = 0;
+	FFlockMultiplayerSessionSettings Settings;
+
+	/** The calls that need Flock itself, not a session or a party the game holds. */
+	bool FindsFlock() const;
+};
+
+/** The public sessions a player can join. */
+UCLASS()
+class FLOCK_API UFlockBrowseSessionsAction : public UBlueprintAsyncActionBase
+{
+	GENERATED_BODY()
+
+public:
+	/** The page read; its Items are empty when no session can be joined. */
+	UPROPERTY(BlueprintAssignable)
+	FFlockMultiplayerSessionListPin OnSuccess;
+
+	UPROPERTY(BlueprintAssignable)
+	FFlockMultiplayerSessionListPin OnFailure;
+
+	/**
+	 * The public sessions the player can join now, newest first. Mode and Map keep to sessions with exactly those, letter case
+	 * included; empty means any. Page is counted from 1, and Limit is 1 to 50. Join one with Flock Join Session By Id.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Browse Sessions"), Category = "Flock|Multiplayer")
+	static UFlockBrowseSessionsAction* BrowseSessions(UObject* WorldContextObject, const FString& Mode, const FString& Map, int32 Page = 1, int32 Limit = 20);
+
+	virtual void Activate() override;
+
+	/** Activate with a provider the test built, in place of the one this node finds from its world context. */
+	void ActivateWithProviderForTesting(FFlockMultiplayerProvider* Provider);
+
+private:
+	void Start(FFlockMultiplayerProvider* Provider);
+	void Complete(const TFlockResult<FFlockMultiplayerSessionListPage>& Result);
+
+	/** Weak: a node can wait minutes, and must not keep a level's object (and so its world) alive past a level change. */
+	TWeakObjectPtr<UObject> WorldContextObject;
+
+	FString Mode;
+	FString Map;
+	int32 Page = 1;
+	int32 Limit = 20;
+};
+
+/** The game's matchmaking queues. */
+UCLASS()
+class FLOCK_API UFlockGetMatchmakingQueuesAction : public UBlueprintAsyncActionBase
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(BlueprintAssignable)
+	FFlockMatchmakingQueuesPin OnSuccess;
+
+	UPROPERTY(BlueprintAssignable)
+	FFlockMatchmakingQueuesPin OnFailure;
+
+	/** The game's matchmaking queues as set up in the Flock dashboard, oldest first; Flock Find Match takes a queue's Name. */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Get Matchmaking Queues"), Category = "Flock|Multiplayer")
+	static UFlockGetMatchmakingQueuesAction* GetMatchmakingQueues(UObject* WorldContextObject);
+
+	virtual void Activate() override;
+
+	/** Activate with a provider the test built, in place of the one this node finds from its world context. */
+	void ActivateWithProviderForTesting(FFlockMultiplayerProvider* Provider);
+
+private:
+	void Start(FFlockMultiplayerProvider* Provider);
+	void Complete(const TFlockResult<TArray<FFlockMatchmakingQueue>>& Result);
+
+	/** Weak: a node can wait minutes, and must not keep a level's object (and so its world) alive past a level change. */
+	TWeakObjectPtr<UObject> WorldContextObject;
 };
 
 /** The session the player is seated in, found without its id. */
@@ -332,8 +478,8 @@ public:
 
 	/**
 	 * Searches for a match alone in the queue named exactly Queue Name (letter case included). A search the server ends without
-	 * a match (nobody found within 5 minutes, or another game of this player stopping it) fires On No Match. Cancel stops the
-	 * search on the server; a match that landed meanwhile gives its seat up.
+	 * a match (nobody found within the queue's search time, 5 minutes by default, or another game of this player stopping
+	 * it) fires On No Match. Cancel stops the search on the server; a match that landed meanwhile gives its seat up.
 	 */
 	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
 		DisplayName = "Flock Find Match", AutoCreateRefTerm = "Options"), Category = "Flock|Multiplayer")
@@ -488,7 +634,7 @@ public:
 	UPROPERTY(BlueprintAssignable)
 	FFlockMultiplayerSessionPin OnSessionEnded;
 
-	/** Timeout Seconds ran out with nothing published. */
+	/** Timeout Seconds ran out with nothing published, or hosting moved to this player (the session's Is Host), who then publishes. */
 	UPROPERTY(BlueprintAssignable)
 	FFlockMultiplayerSessionPin OnTimedOut;
 
@@ -497,7 +643,8 @@ public:
 
 	/**
 	 * Waits for the host to publish how to reach it, reading the session every 2 s meanwhile. A host change clears the address
-	 * without ending the wait. Answers at once when the host has already published. Travel To Session waits itself.
+	 * without ending the wait, unless hosting moved to this player: On Timed Out fires at once then, with Is Host true. Answers
+	 * at once when the host has already published. Travel To Session waits itself.
 	 */
 	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
 		DisplayName = "Flock Wait For Connection"), Category = "Flock|Multiplayer")

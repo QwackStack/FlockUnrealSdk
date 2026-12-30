@@ -73,7 +73,7 @@ FString FProtokiteClient::FixFor(const FFlockError& Error)
 	case 403:
 		return TEXT("Protokite holds this playtest session for another game, so this build may not change it. Check API Key under Project Settings > Plugins > Flock SDK Settings is the key of the game the playtest belongs to; the next launch starts a session of its own.");
 	case 404:
-		return TEXT("Protokite has nothing for this request; the reason above says what. No playtest linked to this Flock SDK version: link the playtest in the Protokite dashboard to the Game Version this build runs (Game Version under Project Settings > Plugins > Flock SDK Settings), or build with the version the playtest names. No published feedback form: publish the playtest's form in the Protokite dashboard. Playtest session not found: the session this was for is gone, and the next launch starts another.");
+		return TEXT("Protokite has nothing for this request; the reason above says what. No playtest linked to this Flock SDK version: paste the playtest's ID into Playtest ID under Project Settings > Plugins > Protokite Playtest Settings, or create a playtest in the Protokite dashboard. No published feedback form: publish the playtest's form in the Protokite dashboard. Playtest session not found: the session this was for is gone, and the next launch starts another.");
 	case 422:
 		return TEXT("Protokite refused a value the plugin sent; the reason above names it. A form answer it names does not fit the form as published now: the next launch fetches the form again. A missing steam_id or device_id means this device gave the player no id to send.");
 	default:
@@ -89,6 +89,20 @@ FString FProtokiteClient::JoinProtokiteUrl(const FString& ProtokiteApiUrl, const
 		Base.LeftChopInline(1);
 	}
 	return Base + Route;
+}
+
+TMap<FString, FString> FProtokiteClient::HeadersNamingTheVersion(const TMap<FString, FString>& FlockHeaders, const FString& GameVersionId)
+{
+	TMap<FString, FString> Headers = FlockHeaders;
+	if (GameVersionId.IsEmpty())
+	{
+		Headers.Remove(TEXT("X-Game-Version-ID"));
+	}
+	else
+	{
+		Headers.Add(TEXT("X-Game-Version-ID"), GameVersionId);
+	}
+	return Headers;
 }
 
 FString FProtokiteClient::MakePlaytestConfigUrl(const FString& ProtokiteApiUrl)
@@ -153,7 +167,7 @@ FString FProtokiteClient::MakeRecordingUploadUrl(const FString& ProtokiteApiUrl,
 
 FFlockRequestHandle FProtokiteClient::RequestRecordingUploadLink(const FString& ProtokiteApiUrl,
 	const TMap<FString, FString>& RequestHeaders, const FString& PlaytestSessionId, const FString& ContentType,
-	TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> OnComplete)
+	TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> OnComplete, TFunction<bool()> MayBeSent)
 {
 	const TSharedRef<FFlockHttpClient> HttpClient = Client;
 	const FString Url = MakeRecordingUploadUrl(ProtokiteApiUrl, PlaytestSessionId);
@@ -164,8 +178,15 @@ FFlockRequestHandle FProtokiteClient::RequestRecordingUploadLink(const FString& 
 	const FString Body = FString::Printf(TEXT("{\"content_type\":\"%s\"}"), *ContentType);
 
 	return Execute<FProtokitePlaytestRecordingUploadLink>(
-		[HttpClient, Url, RequestHeaders, Body](TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> Done)
+		[HttpClient, Url, RequestHeaders, Body, MayBeSent = MoveTemp(MayBeSent)](TFunction<void(TFlockResult<FProtokitePlaytestRecordingUploadLink>)> Done)
 		{
+			// Asked before every attempt: the player may have said no while this one waited to be sent again.
+			if (MayBeSent && !MayBeSent())
+			{
+				Done(TFlockResult<FProtokitePlaytestRecordingUploadLink>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Cancelled,
+					TEXT("No upload link was asked for: the player's answer no longer allows the recording to be sent"), TEXT("Nothing needs fixing."))));
+				return FFlockRequestHandle();
+			}
 			// Enveloped: the route answers GenericResponse_PlaytestRecordingUploadResponse_, so the link is under
 			// result. Read at the root it would parse into an empty link against a real server while every
 			// enveloped-looking fixture passed.

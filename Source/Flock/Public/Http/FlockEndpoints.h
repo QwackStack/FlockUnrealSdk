@@ -147,6 +147,7 @@ namespace FlockEndpoints
 	inline constexpr const TCHAR* NotificationUnreadCount = TEXT("notification/unread_count");
 	inline constexpr const TCHAR* NotificationSummary = TEXT("notification/summary");
 	inline constexpr const TCHAR* NotificationReadAll = TEXT("notification/read_all");
+	inline constexpr const TCHAR* NotificationPreferences = TEXT("notification/preferences");
 	inline FString NotificationRead(const FString& NotificationId) { return FString::Printf(TEXT("notification/%s/read"), *NotificationId); }
 	inline constexpr const TCHAR* NotificationSchedule = TEXT("notification/schedule");
 	inline FString NotificationScheduleById(const FString& ScheduledId) { return FString::Printf(TEXT("notification/schedule/%s"), *ScheduledId); }
@@ -187,8 +188,13 @@ namespace FlockEndpoints
 	inline constexpr const TCHAR* CommandUnlockAchievement = TEXT("game_command/unlock_achievement");
 	inline constexpr const TCHAR* CommandAddGameFunds = TEXT("game_command/add_game_funds");
 
-	// Matchmaking — the queue list needs only the API key; queues are found by name from it, since no by-name route exists.
+	// Matchmaking — the queue list needs only the API key; queues are found by name from it, so one read serves every name.
+	/** Held by the server until something changes for the signed-in player, or the wait asked for is over. */
+	inline constexpr const TCHAR* LiveUpdates = TEXT("live/updates");
+
 	inline constexpr const TCHAR* MatchmakingQueues = TEXT("matchmaking/queues");
+	/** The same list in the same order (oldest first) by page, for a game with more queues than one read returns. */
+	inline constexpr const TCHAR* MatchmakingQueuesPage = TEXT("matchmaking/queues/page");
 	// Matchmaking searches — every route acts as the signed-in player; a search is read and cancelled by its own player only.
 	inline constexpr const TCHAR* MatchmakingTicket = TEXT("matchmaking/ticket");
 	inline constexpr const TCHAR* MatchmakingTicketCurrent = TEXT("matchmaking/ticket/current");
@@ -207,8 +213,13 @@ namespace FlockEndpoints
 	inline constexpr const TCHAR* Sessions = TEXT("multiplayer/sessions");
 	inline constexpr const TCHAR* SessionJoin = TEXT("multiplayer/sessions/join");
 	inline constexpr const TCHAR* SessionCurrent = TEXT("multiplayer/sessions/current");
+	inline constexpr const TCHAR* SessionQuickJoin = TEXT("multiplayer/sessions/quick-join");
 	inline FString SessionById(const FString& SessionId) { return FString::Printf(TEXT("multiplayer/sessions/%s"), *Encode(SessionId)); }
 	inline FString SessionHeartbeat(const FString& SessionId) { return SessionById(SessionId) + TEXT("/heartbeat"); }
+	inline FString SessionJoinById(const FString& SessionId) { return SessionById(SessionId) + TEXT("/join"); }
+	inline FString SessionKick(const FString& SessionId) { return SessionById(SessionId) + TEXT("/kick"); }
+	inline FString SessionNewJoinCode(const FString& SessionId) { return SessionById(SessionId) + TEXT("/join-code"); }
+	inline FString SessionReplacementSearch(const FString& SessionId) { return SessionById(SessionId) + TEXT("/backfill"); }
 	inline FString SessionLeave(const FString& SessionId) { return SessionById(SessionId) + TEXT("/leave"); }
 	inline FString SessionEnd(const FString& SessionId) { return SessionById(SessionId) + TEXT("/end"); }
 	inline FString SessionHost(const FString& SessionId) { return SessionById(SessionId) + TEXT("/host"); }

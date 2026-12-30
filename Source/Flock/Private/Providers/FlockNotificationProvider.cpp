@@ -5,6 +5,7 @@
 #include "Http/FlockEndpoints.h"
 #include "Http/FlockJsonUtils.h"
 #include "Http/FlockSnapshotStore.h"
+#include "Multiplayer/FlockCallsInOrder.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
@@ -231,10 +232,9 @@ FFlockNotificationWatermark FFlockNotificationProvider::LoadWatermark() const
 	return Mark;
 }
 
-void FFlockNotificationProvider::SaveWatermark(const FFlockNotificationWatermark& Mark) const
+void FFlockNotificationProvider::SaveWatermark(const FFlockNotificationWatermark& Mark, const FString& Scope) const
 {
 	const TSharedPtr<FFlockSnapshotStore> Store = GetSnapshotStore();
-	const FString Scope = PlayerStateScope();
 	if (!Store.IsValid() || Scope.IsEmpty())
 	{
 		// Cache disabled, or nobody signed in: the events still fire this run, they just cannot survive a
@@ -294,7 +294,8 @@ void FFlockNotificationProvider::RaiseNewNotifications(const TArray<FFlockNotifi
 	}
 
 	// Persisted *before* anything is raised, so a handler that throws or re-enters cannot make the same
-	// notification fire twice.
+	// notification fire twice. The scope names the signed-in player, whom a handler may sign out, so it is read here.
+	const FString Scope = PlayerStateScope();
 	if (bFirstEver || Newest > Cutoff)
 	{
 		Mark.Seeded = true;
@@ -302,13 +303,20 @@ void FFlockNotificationProvider::RaiseNewNotifications(const TArray<FFlockNotifi
 		{
 			Mark.NewestCreatedAt = Newest.ToIso8601();
 		}
-		SaveWatermark(Mark);
+		SaveWatermark(Mark, Scope);
 	}
 
 	// The page arrives newest-first, so walk it backwards and hand the game its mail in creation order.
 	for (int32 Index = Fresh.Num() - 1; Index >= 0; --Index)
 	{
 		Hub->InvokeNotificationReceived(Fresh[Index]);
+		if (Index > 0 && Session->GetSignInNumber() != ForSignIn)
+		{
+			// The handler ended the sign-in: the rest is this player's own and comes when they are back.
+			Mark.NewestCreatedAt = Fresh[Index].CreatedAt;
+			SaveWatermark(Mark, Scope);
+			return;
+		}
 	}
 }
 
@@ -549,6 +557,77 @@ void FFlockNotificationProvider::MarkAllRead(TFunction<void(TFlockResult<FFlockM
 		TEXT("Mark all notifications read"));
 }
 
+void FFlockNotificationProvider::GetPreferences(TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnComplete)
+{
+	if (!RequireSignedIn<FFlockNotificationPreferences>(OnComplete))
+	{
+		return;
+	}
+	const TSharedRef<FFlockHttpClient> ClientRef = Client;
+	const TSharedRef<FFlockAuthSession> SessionRef = Session;
+	const FString Url = MakeUrl(FlockEndpoints::NotificationPreferences);
+	Execute<FFlockNotificationPreferences>(ForTheCurrentSignInOnly<FFlockNotificationPreferences>(
+		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnAttempt)
+		{
+			return ClientRef->Get<FFlockNotificationPreferences>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
+		}),
+		MoveTemp(OnComplete), TEXT("Fetch notification preferences"));
+}
+
+void FFlockNotificationProvider::UpdatePreferences(TOptional<bool> PushEnabled, TOptional<bool> EmailEnabled,
+	TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnComplete)
+{
+	if (!RequireSignedIn<FFlockNotificationPreferences>(OnComplete))
+	{
+		return;
+	}
+	const TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+	if (PushEnabled.IsSet())
+	{
+		Body->SetBoolField(TEXT("push_enabled"), PushEnabled.GetValue());
+	}
+	if (EmailEnabled.IsSet())
+	{
+		Body->SetBoolField(TEXT("email_enabled"), EmailEnabled.GetValue());
+	}
+	if (Body->Values.Num() == 0)
+	{
+		if (OnComplete)
+		{
+			OnComplete(TFlockResult<FFlockNotificationPreferences>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Validation,
+				TEXT("Nothing to update: neither push nor email was given"), TEXT("Give the one the player changed, or both."))));
+		}
+		return;
+	}
+
+	const TSharedRef<FFlockHttpClient> ClientRef = Client;
+	const TSharedRef<FFlockAuthSession> SessionRef = Session;
+	const FString Url = MakeUrl(FlockEndpoints::NotificationPreferences);
+	const FString Json = SerializeObject(Body);
+	const FFlockRetryHandler::FOperation<FFlockNotificationPreferences> Send = ForTheCurrentSignInOnly<FFlockNotificationPreferences>(
+		[ClientRef, SessionRef, Url, Json](TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnAttempt)
+		{
+			return ClientRef->PutJson<FFlockNotificationPreferences>(Url, SessionRef->GetAuthHeaders(), Json, MoveTemp(OnAttempt));
+		});
+
+	if (!PreferenceChanges.IsValid() || PreferenceChangesSignIn != Session->GetSignInNumber())
+	{
+		PreferenceChanges = MakeShared<FFlockCallsInOrder>();
+		PreferenceChangesSignIn = Session->GetSignInNumber();
+	}
+	const TWeakPtr<FFlockNotificationProvider> WeakSelf = AsShared();
+	PreferenceChanges->Add<FFlockNotificationPreferences>([WeakSelf, Send](TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnAnswer)
+	{
+		const TSharedPtr<FFlockNotificationProvider> Self = WeakSelf.Pin();
+		if (!Self.IsValid())
+		{
+			OnAnswer(TFlockResult<FFlockNotificationPreferences>::Fail(FFlockError::Make(EFlockErrorType::Cancelled, TEXT("Flock was shut down"))));
+			return FFlockRequestHandle();
+		}
+		return Self->Execute<FFlockNotificationPreferences>(Send, MoveTemp(OnAnswer), TEXT("Update notification preferences"));
+	}, MoveTemp(OnComplete));
+}
+
 // Template catalog
 
 void FFlockNotificationProvider::GetTemplates(TFunction<void(TFlockResult<TArray<FFlockNotificationTemplate>>)> OnComplete)
@@ -589,6 +668,7 @@ void FFlockNotificationProvider::GetTemplateByName(const FString& TemplateName, 
 	// A locale-specific fetch is not the same record, so only the default-locale lookup is memoized.
 	if (Locale.IsEmpty())
 	{
+		ForgetAnswersReadOffline();
 		if (const FFlockNotificationTemplate* Memoized = TemplatesByName.Find(TemplateName))
 		{
 			if (OnComplete)
@@ -611,18 +691,13 @@ void FFlockNotificationProvider::GetTemplateByName(const FString& TemplateName, 
 			return ClientRef->Get<FFlockNotificationTemplate>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch notification template"),
-		[WeakSelf, TemplateName, Locale, OnComplete](TFlockResult<FFlockNotificationTemplate> Result)
+		MoveTemp(OnComplete),
+		[WeakSelf, TemplateName, Locale](const FFlockNotificationTemplate& Read)
 		{
-			if (const TSharedPtr<FFlockNotificationProvider> Self = WeakSelf.Pin())
+			const TSharedPtr<FFlockNotificationProvider> Self = WeakSelf.Pin();
+			if (Self.IsValid() && Locale.IsEmpty() && !Read.Id.IsEmpty())
 			{
-				if (Result.bSuccess && Locale.IsEmpty() && !Result.Value.Id.IsEmpty())
-				{
-					Self->TemplatesByName.Add(TemplateName, Result.Value);
-				}
-			}
-			if (OnComplete)
-			{
-				OnComplete(Result);
+				Self->TemplatesByName.Add(TemplateName, Read);
 			}
 		});
 }
@@ -630,12 +705,6 @@ void FFlockNotificationProvider::GetTemplateByName(const FString& TemplateName, 
 void FFlockNotificationProvider::WithTemplateId(const FString& TemplateName, TFunction<void(const FString&)> Continue,
 	TFunction<void(const FFlockError&)> OnFailure)
 {
-	if (const FFlockNotificationTemplate* Memoized = TemplatesByName.Find(TemplateName))
-	{
-		Continue(Memoized->Id);
-		return;
-	}
-
 	GetTemplateByName(TemplateName, FString(),
 		[Continue, OnFailure, TemplateName](TFlockResult<FFlockNotificationTemplate> Result)
 		{
@@ -927,7 +996,7 @@ void FFlockNotificationProvider::ResolveCancellableScheduleIds(TFunction<void(TF
 		}
 
 		// A refused API key or another game's version refuses every cancel too, so it is handed back.
-		if (Result.Error.IsAboutTheGamesApiKey() || Result.Error.ErrorCode == EFlockErrorCode::GameVersionGameVersionNotFound)
+		if (Result.Error.IsAboutTheGamesKeyOrVersion())
 		{
 			Continue(TFlockResult<TArray<FString>>::Fail(Result.Error));
 			return;
@@ -1033,7 +1102,7 @@ void FFlockNotificationProvider::CancelAllStep(int32 SignInNumber, const FString
 		}
 		else
 		{
-			// Transient, a 401 (the sign-in or the API key) or another game's version: stop here and surface it. The remaining entries stay tracked, so a later call
+			// Transient, a wrong API URL, a 401 (the sign-in or the API key) or another game's version: stop here and surface it. The remaining entries stay tracked, so a later call
 			// picks up where this one left off instead of losing them.
 			if (OnComplete)
 			{
@@ -1179,5 +1248,5 @@ void FFlockNotificationProvider::ClearCache()
 	// player's not-yet-migrated state still lives in that flat directory, and a filename filter is
 	// untrustworthy because Sanitize caps the readable prefix at 64 chars. They are inert — nothing writes
 	// there any more — and PruneOtherVersions culls the whole tree on a game-version change.
-	Store->DeleteScope(Scope);
+	DeleteSnapshotScope(Scope);
 }

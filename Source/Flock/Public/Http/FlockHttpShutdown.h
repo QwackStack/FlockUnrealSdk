@@ -14,8 +14,8 @@
  * unbound.
  *
  * Called while the SDK is still alive, so those completions actually run and say what became of the request. The wait
- * is bounded by the engine: it gives requests two seconds, cancels whatever is still going, and stops waiting at four,
- * so it cannot hang a game's exit, and a request that does not make it is cancelled exactly as it would have been a
+ * is bounded: requests get two seconds, whatever is still going is cancelled, and a request sent by an answer heard in those two
+ * seconds gets the same once more (six seconds at the very most), so it cannot hang a game's exit, and a request that does not make it is cancelled exactly as it would have been a
  * moment later.
  *
  * This matters more than a lost request usually would for a session end with no second chance: one that was not saved

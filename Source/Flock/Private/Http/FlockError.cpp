@@ -96,6 +96,18 @@ bool FFlockError::IsAboutTheGamesApiKey() const
 	return StatusCode == 401 && Code.StartsWith(TEXT("game."), ESearchCase::CaseSensitive);
 }
 
+bool FFlockError::IsAboutTheGamesKeyOrVersion() const
+{
+	return Code.StartsWith(TEXT("game."), ESearchCase::CaseSensitive) || Code.StartsWith(TEXT("game_version."), ESearchCase::CaseSensitive);
+}
+
+bool FFlockError::IsAboutTheAddress() const
+{
+	// The server gives request.not_found to its own "X not found" answers too; only the bare words are the router's.
+	return StatusCode == 405 || (StatusCode == 404 && (Code.IsEmpty()
+		|| (ErrorCode == EFlockErrorCode::RequestNotFound && ServerMessage.Equals(TEXT("Not Found"), ESearchCase::CaseSensitive))));
+}
+
 bool FFlockError::IsPermanentStatus(int32 InStatusCode)
 {
 	if (InStatusCode == 408 || InStatusCode == 429)
@@ -138,6 +150,12 @@ bool FFlockError::IsPermanentFailure(const FFlockError& Error)
 		return false;
 	}
 
+	// Refused before the server reads what was sent, or answered by no route, so it says nothing about that.
+	if (Error.IsAboutTheGamesKeyOrVersion() || Error.IsAboutTheAddress())
+	{
+		return false;
+	}
+
 	// 401 clears on the next sign-in. A 403 is only this backend's answer when it carries a coded body —
 	// a bare one is a proxy or WAF between us and the server, and dropping the write on that loses data to
 	// an intermediary that never consulted the backend at all.
@@ -146,6 +164,5 @@ bool FFlockError::IsPermanentFailure(const FFlockError& Error)
 		return Error.StatusCode == 403 && !Error.Code.IsEmpty();
 	}
 
-	// Another game's version than the API key's: refused before the server reads what was sent, so it says nothing about that.
-	return Error.ErrorCode != EFlockErrorCode::GameVersionGameVersionNotFound && IsPermanentStatus(Error.StatusCode);
+	return IsPermanentStatus(Error.StatusCode);
 }

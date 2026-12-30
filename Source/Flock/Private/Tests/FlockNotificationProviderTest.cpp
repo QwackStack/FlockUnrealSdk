@@ -457,6 +457,82 @@ bool FFlockNotificationAuthGateTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// The player's channels: read as the server has them, changed one or both, the unset one left out of the body.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockNotificationPreferencesTest, "Flock.Notification.Provider.ReadsAndChangesThePreferences",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockNotificationPreferencesTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	int32 Gated = 0;
+	auto CountGated = [&Gated](TFlockResult<FFlockNotificationPreferences> R) { Gated += !R.bSuccess && R.Error.Type == EFlockErrorType::Auth ? 1 : 0; };
+	F.Provider->GetPreferences(CountGated);
+	F.Provider->UpdatePreferences(true, TOptional<bool>(), CountGated);
+	TestEqual(TEXT("both need a signed-in player"), Gated, 2);
+	TestEqual(TEXT("and send nothing without one"), F.Fake->Requests.Num(), 0);
+
+	F.SignIn();
+	F.Fake->On(TEXT("notification/preferences"), FFlockFakeTransport::Ok(Env(TEXT("{\"push_enabled\":false,\"email_enabled\":true}"))));
+	TFlockResult<FFlockNotificationPreferences> Answer;
+	auto Keep = [&Answer](TFlockResult<FFlockNotificationPreferences> R) { Answer = R; };
+	F.Provider->GetPreferences(Keep);
+	TestTrue(TEXT("read as the server has them"), Answer.bSuccess && !Answer.Value.PushEnabled && Answer.Value.EmailEnabled);
+	TestEqualSensitive(TEXT("a GET"), F.Fake->LastRequest().Method, FString(TEXT("GET")));
+
+	F.Provider->UpdatePreferences(false, TOptional<bool>(), Keep);
+	TestEqualSensitive(TEXT("a PUT"), F.Fake->LastRequest().Method, FString(TEXT("PUT")));
+	TestEqualSensitive(TEXT("push alone"), F.Fake->LastRequest().JsonBody, FString(TEXT("{\"push_enabled\":false}")));
+	TestTrue(TEXT("answers with both"), Answer.bSuccess && !Answer.Value.PushEnabled && Answer.Value.EmailEnabled);
+	F.Provider->UpdatePreferences(TOptional<bool>(), true, Keep);
+	TestEqualSensitive(TEXT("email alone"), F.Fake->LastRequest().JsonBody, FString(TEXT("{\"email_enabled\":true}")));
+
+	const int32 Before = F.Fake->Requests.Num();
+	F.Provider->UpdatePreferences(TOptional<bool>(), TOptional<bool>(), Keep);
+	TestTrue(TEXT("nothing given is refused with a fix"), !Answer.bSuccess && Answer.Error.Type == EFlockErrorType::Validation && !Answer.Error.Hint.IsEmpty());
+	TestEqual(TEXT("and not sent"), F.Fake->Requests.Num(), Before);
+	Cleanup(F.Dir);
+	return true;
+}
+
+// Two quick changes: the second waits for the first, so the server keeps the last; another player's never waits for them.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockNotificationPreferencesOrderTest, "Flock.Notification.Provider.PreferenceChangesGoOneAtATime",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockNotificationPreferencesOrderTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn();
+	F.Fake->On(TEXT("notification/preferences"), FFlockFakeTransport::Ok(Env(TEXT("{\"push_enabled\":true,\"email_enabled\":true}"))));
+	F.Fake->bDeferred = true;
+	int32 Succeeded = 0;
+	int32 Failed = 0;
+	auto Count = [&](TFlockResult<FFlockNotificationPreferences> R) { ++(R.bSuccess ? Succeeded : Failed); };
+	F.Provider->UpdatePreferences(false, TOptional<bool>(), Count);
+	F.Provider->UpdatePreferences(true, TOptional<bool>(), Count);
+	TestEqual(TEXT("the second waits"), F.Fake->CountTo(TEXT("notification/preferences")), 1);
+	F.Fake->DeliverNext();
+	TestEqual(TEXT("then goes"), F.Fake->CountTo(TEXT("notification/preferences")), 2);
+	TestTrue(TEXT("last made, last sent"), F.Fake->LastRequest().JsonBody.Contains(TEXT("true")));
+	F.Fake->DeliverNext();
+	TestEqual(TEXT("both answered"), Succeeded, 2);
+
+	F.Provider->UpdatePreferences(false, TOptional<bool>(), Count);
+	F.Provider->UpdatePreferences(true, TOptional<bool>(), Count);
+	F.Session->ClearTokens();
+	F.SignIn(TEXT("player-b"));
+	const int32 Before = F.Fake->CountTo(TEXT("notification/preferences"));
+	F.Provider->UpdatePreferences(TOptional<bool>(), false, Count);
+	TestEqual(TEXT("another player's goes at once"), F.Fake->CountTo(TEXT("notification/preferences")), Before + 1);
+	while (F.Fake->DeliverNext())
+	{
+	}
+	TestEqual(TEXT("the first player's waiting one is never sent"), F.Fake->CountTo(TEXT("notification/preferences")), Before + 1);
+	TestEqual(TEXT("and is answered as a failure"), Failed, 1);
+	TestEqual(TEXT("the one already on its way was made, and the other player's too"), Succeeded, 4);
+	Cleanup(F.Dir);
+	return true;
+}
+
 // NF-04: the count route is enveloped and its one-field object is unwrapped to a plain int.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockNotificationUnreadCountTest, "Flock.Notification.Provider.UnwrapsUnreadCount",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -1107,6 +1183,47 @@ bool FFlockNotificationClearCacheKeepsTemplatesTest::RunTest(const FString& Para
 	return true;
 }
 
+// An inbox still on its way when the cache is cleared is not left on the device, and a template read offline is asked for again.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockNotificationClearInFlightTest, "Flock.Notification.Provider.AnswersAcrossAClearOrReadOfflineAreNotKept",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockNotificationClearInFlightTest::RunTest(const FString& Parameters)
+{
+	FString Dir;
+	{
+		FFixture F;
+		Dir = F.Dir;
+		F.SignIn();
+		F.Fake->bDeferred = true;
+		bool bHeard = false;
+		F.Provider->GetNotifications([&](TFlockResult<FFlockNotificationPage> Result) { bHeard = Result.bSuccess; });
+		F.Provider->ClearCache();
+		F.Fake->FlushPending();
+		TestTrue(TEXT("the caller still hears it"), bHeard);
+		F.Fake->bDeferred = false;
+		F.Provider->GetTemplateByName(TEXT("welcome"), FString(), [](TFlockResult<FFlockNotificationTemplate>) {});
+	}
+	FFixture F2(Dir);
+	F2.SignIn();
+	bool bReachable = false;
+	F2.GoOffline();
+	F2.Provider->SetReachabilityProbe([&bReachable]() { return bReachable; });
+	F2.Provider->GetNotifications([&](TFlockResult<FFlockNotificationPage> Result)
+	{
+		TestFalse(TEXT("the cleared inbox was not saved again"), Result.bSuccess);
+	});
+	bool bOffline = false;
+	F2.Provider->GetTemplateByName(TEXT("welcome"), FString(), [&](TFlockResult<FFlockNotificationTemplate> Result) { bOffline = Result.bSuccess; });
+	TestTrue(TEXT("the template is served offline"), bOffline);
+	const int32 Before = F2.Fake->CountTo(TEXT("by-name"));
+	bReachable = true;
+	F2.RouteAll();
+	F2.Provider->GetTemplateByName(TEXT("welcome"), FString(), [](TFlockResult<FFlockNotificationTemplate>) {});
+	TestTrue(TEXT("and asked for again once connected"), F2.Fake->CountTo(TEXT("by-name")) > Before);
+	Cleanup(Dir);
+	return true;
+}
+
 // NF-20: the platform mapping. This is the one piece of sub-feature C that can be covered at all in an
 // automation run — the real call site reads the running platform, which is Windows here forever. Pure and
 // string-in for exactly that reason.
@@ -1334,6 +1451,40 @@ bool FFlockNotificationRaisesNewOldestFirstTest::RunTest(const FString& Paramete
 	F.Provider->GetNotifications([](TFlockResult<FFlockNotificationPage>) {});
 	TestEqual(TEXT("re-reading the same page announces nothing again"), F.Listener->ReceivedNotifications.Num(), 2);
 
+	Cleanup(F.Dir);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockNotificationPageStopsTest, "Flock.Notification.Events.APageStopsWhenAHandlerEndsTheSignIn",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockNotificationPageStopsTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn();
+	F.Fake->On(TEXT("notification?"), FFlockFakeTransport::Ok(InboxOf({ RowAt(TEXT("n-1"), TEXT("2026-08-12T00:00:00Z")) })));
+	F.Provider->GetNotifications([](TFlockResult<FFlockNotificationPage>) {});
+	F.Fake->On(TEXT("notification?"), FFlockFakeTransport::Ok(InboxOf({
+		RowAt(TEXT("n-4"), TEXT("2026-08-15T00:00:00Z")),
+		RowAt(TEXT("n-3"), TEXT("2026-08-14T00:00:00Z")),
+		RowAt(TEXT("n-2"), TEXT("2026-08-13T00:00:00Z")),
+		RowAt(TEXT("n-1"), TEXT("2026-08-12T00:00:00Z")) })));
+	F.Listener->WhenNotified = [&F]() { F.Session->EndSignInForShutdown(); };
+	F.Provider->GetNotifications([](TFlockResult<FFlockNotificationPage>) {});
+	TestEqual(TEXT("the page stops at the first"), F.Listener->ReceivedNotifications.Num(), 1);
+
+	// The next start, as the same player: the rest, each once.
+	FFixture Next(F.Dir);
+	Next.SignIn();
+	Next.Fake->On(TEXT("notification?"), FFlockFakeTransport::Ok(InboxOf({
+		RowAt(TEXT("n-4"), TEXT("2026-08-15T00:00:00Z")),
+		RowAt(TEXT("n-3"), TEXT("2026-08-14T00:00:00Z")),
+		RowAt(TEXT("n-2"), TEXT("2026-08-13T00:00:00Z")) })));
+	Next.Provider->GetNotifications([](TFlockResult<FFlockNotificationPage>) {});
+	if (TestEqual(TEXT("the rest comes at the next start"), Next.Listener->ReceivedNotifications.Num(), 2))
+	{
+		TestEqual(TEXT("in order"), FlockTestAt(Next.Listener->ReceivedNotifications, 0).Id, FString(TEXT("n-3")));
+	}
 	Cleanup(F.Dir);
 	return true;
 }
@@ -1577,7 +1728,7 @@ bool FFlockNotificationCancelAllTest::RunTest(const FString& Parameters)
 
 	// The server reports both as pending — that list, not the local one, is what gets cancelled now.
 	F.RouteScheduleList({ TEXT("sch-1"), TEXT("sch-2") });
-	F.RouteCancel(TEXT("sch-2"), FFlockFakeTransport::Status(404, TEXT("{\"detail\":\"gone\"}")));
+	F.RouteCancel(TEXT("sch-2"), FFlockFakeTransport::Coded(404, TEXT("request.not_found")));
 	F.RouteCancel(TEXT("sch-1"), FFlockFakeTransport::Ok(ScheduledBody(/*bCanceled*/ true)));
 
 	bool bDone = false;

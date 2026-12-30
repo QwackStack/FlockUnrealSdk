@@ -40,8 +40,9 @@ struct FLOCK_API FFlockCallOrigin
 };
 
 /**
- * The server's error code the call dispatched now asks for on purpose: empty for every call but the store setup check's made-up
- * receipt, whose refusal (`payment_provider.receipt_invalid`) is the answer that proves the server checks purchases. A refusal
+ * The server's error code the call dispatched now asks for on purpose: empty for every call but two. The store setup check's
+ * made-up receipt is refused (`payment_provider.receipt_invalid`) by a server that checks purchases, and a playtest looked up by its
+ * version's ID has no such name (`game_version.game_version_by_name_not_found`). A refusal
  * with this code is logged at debug, by the HTTP client and the provider alike; any other answer is logged as always. Read at
  * dispatch, as the origin is, and set only through FFlockExpectedAnswerScope. Game-thread only.
  */

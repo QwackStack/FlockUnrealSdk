@@ -215,6 +215,12 @@ bool FProtokitePlaytestRecordingRun::SaveSession(const FProtokitePlaytestRecordi
 	return true;
 }
 
+bool FProtokitePlaytestRecordingRun::ForgetSession() const
+{
+	return IFileManager::Get().Delete(*FPaths::Combine(Folder, FProtokitePlaytestRecordingsFolder::SessionFileName),
+		/*RequireExists*/ false, /*EvenReadOnly*/ true, /*Quiet*/ true);
+}
+
 namespace
 {
 	TFunction<void()> BeforeNextRunFolderRemoval;
@@ -386,6 +392,8 @@ FProtokitePlaytestWhatEndedRunsLeft FProtokitePlaytestRecordingsFolder::FinishWh
 			Run->DeleteEverything(Result.FilesLeftForTheNextLaunch);
 			continue;
 		}
+		// It grows no more, so holding it, as its upload does, no longer counts it at the size it might have reached.
+		Run->ReleaseReservation();
 		if (bSessionUnreadable)
 		{
 			UE_LOG(LogProtokitePlaytest, Warning, TEXT("%s keeps a playtest recording whose session file cannot be read, so it cannot be uploaded. It is kept, and deleted only when the recordings need the room."),
@@ -425,6 +433,13 @@ TArray<FProtokitePlaytestRecordingWaitingToUpload> FProtokitePlaytestRecordingsF
 		Waiting.Add(MoveTemp(Recording));
 	}
 	return Waiting;
+}
+
+TUniquePtr<IFileHandle> FProtokitePlaytestRecordingsFolder::HoldWhileMakingRoom(const FString& RecordingsFolder)
+{
+	IFileManager::Get().MakeDirectory(*RecordingsFolder, /*Tree*/ true);
+	return TUniquePtr<IFileHandle>(FPlatformFileManager::Get().GetPlatformFile().OpenWrite(
+		*FPaths::Combine(RecordingsFolder, MakingRoomLockFileName), /*bAppend*/ true, /*bAllowRead*/ false));
 }
 
 FProtokitePlaytestRecordingsRoom FProtokitePlaytestRecordingsFolder::MakeRoom(const FString& RecordingsFolder, int64 BudgetBytes, int64 BytesWanted,

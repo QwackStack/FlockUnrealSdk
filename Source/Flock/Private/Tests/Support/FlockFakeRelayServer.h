@@ -69,6 +69,8 @@ public:
 	double ChannelLifetimeSeconds = 600.0;
 	/** An error code to answer every signed reservation with (486 full, 442 and so on), or 0. */
 	std::atomic<int32> RefuseReservationsWith{ 0 };
+	/** An error code to answer every unsigned request with instead of the challenge, or 0. */
+	std::atomic<int32> RefuseUnsignedWith{ 0 };
 	/** Openings to these IPs are refused with 403. */
 	TSet<FString> RefusedOpenings;
 	/** Openings are refused with an error that names no code. */
@@ -929,6 +931,11 @@ private:
 				--*Drops;
 				return;
 			}
+		}
+		if (!bSigned && RefuseUnsignedWith != 0)
+		{
+			SendTo(Error(Type, Transaction, RefuseUnsignedWith, TEXT("Refused"), false, TArray<uint8>()), Client);
+			return;
 		}
 		if (!bSigned)
 		{

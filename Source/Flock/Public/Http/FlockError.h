@@ -30,7 +30,7 @@ enum class EFlockErrorType : uint8
 	Connection,
 	/** The game cancelled the call, or the SDK stopped it (for example the sign-in ended or Flock shut down); Message says why. Never retried. */
 	Cancelled,
-	/** A store (Google Play, the App Store) did not take the payment; StoreFailureReason says why. Nothing was charged. */
+	/** A store (Google Play, the App Store) did not take the payment; StoreFailureReason says why. Nothing was charged; a web checkout's page may still be paid (bOutcomeUnknown). */
 	Store,
 };
 
@@ -104,6 +104,9 @@ struct FLOCK_API FFlockError
 	UPROPERTY(BlueprintReadOnly, Category = "Flock")
 	bool bOutcomeUnknown = false;
 
+	/** C++ only, with Type Connection: the connection was made and then lost, so the server may have handled the request. */
+	bool bConnectionDropped = false;
+
 	/**
 	 * On an error of type Store, why the store did not take the payment: one of FlockStoreFailureReasons (Cancelled when the
 	 * player closed the store's dialog). Empty on every other error.
@@ -147,6 +150,18 @@ struct FLOCK_API FFlockError
 	 */
 	bool IsAboutTheGamesApiKey() const;
 
+	/**
+	 * True for a refusal about the build's API key or Game Version (a `game.` or `game_version.` code, whatever the status). The
+	 * server checks both before it reads the request, so it says nothing about what was sent.
+	 */
+	bool IsAboutTheGamesKeyOrVersion() const;
+
+	/**
+	 * True when no route answered: a 405, or a 404 that carries no code or the server's bare "Not Found". A wrong API URL, a proxy
+	 * or a server without the route, so it says nothing about what was sent.
+	 */
+	bool IsAboutTheAddress() const;
+
 	/** Permanent 4xx is an authoritative server answer; 408/429 are 4xx but transient by spec. */
 	static bool IsPermanentStatus(int32 InStatusCode);
 
@@ -169,8 +184,9 @@ struct FLOCK_API FFlockError
 	 *    applied the write, so it stays queued and an attempt cap bounds the stall.
 	 *  - **Only a backend-coded 403 is authoritative.** A 401 clears on the next sign-in; a bare 403 is a proxy
 	 *    or WAF, not this backend refusing the write.
-	 *  - **A game version of another game than the API key's is not permanent.** The server refuses it before it
-	 *    reads the write, which goes through once the build has the right version.
+	 *  - **A refusal about the API key or the Game Version is not permanent** (IsAboutTheGamesKeyOrVersion). The server
+	 *    refuses it before it reads the write, which goes through once the build has the right ones.
+	 *  - **An answer no route gave is not permanent** (IsAboutTheAddress): a proxy, or a wrong API URL.
 	 *  - **Everything else is decided by status**, where a permanent 4xx really is the server's answer.
 	 */
 	static bool IsPermanentFailure(const FFlockError& Error);
@@ -183,7 +199,7 @@ enum class EFlockFailedSendAction : uint8
 	Discard,
 	/** The server answered without accepting or refusing it: it stays, and spends one attempt of its budget. */
 	RetryCountingAttempt,
-	/** Nothing answered (offline, a timeout, a cancellation), or the API key or game version was refused: it stays, and nothing about the write was learned. */
+	/** Nothing answered (offline, a timeout, a cancellation), no route did, or the API key or game version was refused: it stays, and nothing about the write was learned. */
 	RetryWithoutCountingAttempt,
 };
 
@@ -198,6 +214,5 @@ inline EFlockFailedSendAction DecideFailedSendAction(const FFlockError& Error)
 	{
 		return EFlockFailedSendAction::Discard;
 	}
-	const bool bAboutTheBuild = Error.IsAboutTheGamesApiKey() || Error.ErrorCode == EFlockErrorCode::GameVersionGameVersionNotFound;
-	return Error.StatusCode != 0 && !bAboutTheBuild ? EFlockFailedSendAction::RetryCountingAttempt : EFlockFailedSendAction::RetryWithoutCountingAttempt;
+	return Error.StatusCode != 0 && !Error.IsAboutTheGamesKeyOrVersion() && !Error.IsAboutTheAddress() ? EFlockFailedSendAction::RetryCountingAttempt : EFlockFailedSendAction::RetryWithoutCountingAttempt;
 }

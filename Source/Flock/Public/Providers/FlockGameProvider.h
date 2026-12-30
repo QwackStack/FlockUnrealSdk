@@ -35,6 +35,9 @@ public:
 	/** Drops the in-process caches and the game snapshot category. */
 	void ClearCache();
 
+protected:
+	virtual void ForgetWhatIsInMemory() override;
+
 private:
 	FString MakeUrl(const FString& Path) const { return FString::Printf(TEXT("%s/%s"), *VersionedApiUrl, *Path); }
 

@@ -38,6 +38,9 @@ public:
 	/** Builds a client over the default engine-HTTP adapter, hiding the HTTP module from callers. */
 	static TSharedRef<FFlockHttpClient> CreateDefault(float TimeoutSeconds, const TSharedRef<IFlockLogger>& Logger);
 
+	/** How long a request may go unanswered. */
+	float GetTimeoutSeconds() const { return TimeoutSeconds; }
+
 	// ── Reachability latch ──
 	//
 	// The offline signal the snapshot layer runs on. It lives here because this is the one object every
@@ -57,6 +60,9 @@ public:
 	 * already the fallback, and a stale false costs one attempt.
 	 */
 	bool IsLikelyOffline() const;
+
+	/** True from a request that could not reach the server until one is answered: also after IsLikelyOffline has run out. */
+	bool IsWaitingToReachServer() const { return OfflineSinceSeconds >= 0.0; }
 
 	/** Shortens the re-probe window so a test needn't wait it out. */
 	void SetOfflineLatchSecondsForTesting(float InSeconds) { OfflineLatchSeconds = InSeconds; }
@@ -109,6 +115,14 @@ public:
 		return SendWithBody<TResp, TBody>(TEXT("PUT"), Url, Headers, Body, EBodyReading::Envelope, MoveTemp(OnComplete));
 	}
 
+	/** Enveloped PUT with a caller-serialized JSON body, as PostJson. */
+	template <typename T>
+	FFlockRequestHandle PutJson(const FString& Url, const TMap<FString, FString>& Headers, const FString& JsonBody,
+		TFunction<void(TFlockResult<T>)> OnComplete)
+	{
+		return Send<T>(TEXT("PUT"), Url, Headers, JsonBody, /*bHasBody*/ true, EBodyReading::Envelope, MoveTemp(OnComplete));
+	}
+
 	template <typename TResp, typename TBody>
 	FFlockRequestHandle Patch(const FString& Url, const TMap<FString, FString>& Headers, const TBody& Body, TFunction<void(TFlockResult<TResp>)> OnComplete)
 	{
@@ -148,7 +162,7 @@ public:
 		const double StartedAt = FPlatformTime::Seconds();
 		return Adapter->SendAsync(Request, [Self, OnComplete, Url, StartedAt, Origin, ExpectedCode](FFlockHttpResponse Response)
 		{
-			Self->NoteReachability(Response);
+			Self->NoteReachability(Response, Url);
 			Self->LogResponse(TEXT("GET"), Url, Response, StartedAt, Origin, ExpectedCode);
 			if (!OnComplete)
 			{
@@ -205,11 +219,12 @@ public:
 	// is a success, and the caller receives a default T. A body that is not JSON still fails, since a captive
 	// portal's 200 page is not the server's answer. Every refusal is mapped as above.
 
+	/** WhenTaken runs as a success arrives, before OnComplete, on whichever thread hears it: a game in the background runs no frame. */
 	template <typename T>
 	FFlockRequestHandle PostJsonAcceptingNoContent(const FString& Url, const TMap<FString, FString>& Headers, const FString& JsonBody,
-		TFunction<void(TFlockResult<T>)> OnComplete)
+		TFunction<void(TFlockResult<T>)> OnComplete, TFunction<void()> WhenTaken = nullptr)
 	{
-		return Send<T>(TEXT("POST"), Url, Headers, JsonBody, /*bHasBody*/ true, EBodyReading::OnlyCheckIsJson, MoveTemp(OnComplete));
+		return Send<T>(TEXT("POST"), Url, Headers, JsonBody, /*bHasBody*/ true, EBodyReading::OnlyCheckIsJson, MoveTemp(OnComplete), MoveTemp(WhenTaken));
 	}
 
 	template <typename T>
@@ -236,7 +251,7 @@ public:
 		const double StartedAt = FPlatformTime::Seconds();
 		return Adapter->SendAsync(Request, [Self, OnComplete, Url, StartedAt, Origin, ExpectedCode](FFlockHttpResponse Response)
 		{
-			Self->NoteReachability(Response);
+			Self->NoteReachability(Response, Url);
 			Self->LogResponse(TEXT("GET"), Url, Response, StartedAt, Origin, ExpectedCode);
 			if (!OnComplete)
 			{
@@ -301,8 +316,8 @@ private:
 	 * Transport + status mapping + coded-error/Retry-After parse. Returns true on 2xx (OutSuccessBody set).
 	 * With bBodyRequired, a 2xx with an empty body fails as a serialization error.
 	 */
-	bool ClassifyResponse(const FFlockHttpResponse& Response, FFlockError& OutError, FString& OutSuccessBody,
-		bool bBodyRequired = true) const;
+	static bool ClassifyResponse(const FFlockHttpResponse& Response, FFlockError& OutError, FString& OutSuccessBody,
+		bool bBodyRequired = true);
 
 	/**
 	 * Folds one completion into the offline latch. Called from each of the three send sites, alongside the
@@ -315,12 +330,16 @@ private:
 	 * Timeout deliberately does nothing: a slow server is not a dead network, and the two mistakes are not
 	 * symmetric. A false offline serves stale cache without ever attempting the network; a false online
 	 * costs one attempt and then falls back correctly. So the latch under-reports offline on purpose.
-	 * Cancelled says nothing about the network either — the caller stopped it.
+	 * Cancelled says nothing about the network either — the caller stopped it. Nor does a live updates request that lost its
+	 * connection: it is held open for long, and networks that work drop such a one.
 	 */
-	void NoteReachability(const FFlockHttpResponse& Response);
+	void NoteReachability(const FFlockHttpResponse& Response, const FString& Url);
+
+	/** The request the server holds until something changes. No failure of it is one a game should hear of or act on. */
+	static bool IsForLiveUpdates(const FString& Url);
 
 	template <typename T>
-	TFlockResult<T> ParseInto(const FFlockHttpResponse& Response, EBodyReading Reading) const
+	static TFlockResult<T> ParseInto(const FFlockHttpResponse& Response, EBodyReading Reading)
 	{
 		FFlockError Error;
 		FString SuccessBody;
@@ -352,13 +371,23 @@ private:
 
 	template <typename T>
 	FFlockRequestHandle Send(const FString& Method, const FString& Url, const TMap<FString, FString>& Headers,
-		const FString& Body, bool bHasBody, EBodyReading Reading, TFunction<void(TFlockResult<T>)> OnComplete)
+		const FString& Body, bool bHasBody, EBodyReading Reading, TFunction<void(TFlockResult<T>)> OnComplete, TFunction<void()> WhenTaken = nullptr)
 	{
 		if (RefuseWhenClosed(OnComplete))
 		{
 			return FFlockRequestHandle();
 		}
 		FFlockHttpRequest Request = MakeRequest(Method, Url, Headers, Body, bHasBody);
+		if (WhenTaken)
+		{
+			Request.WhenAnswered = [Reading, WhenTaken](const FFlockHttpResponse& Response)
+			{
+				if (ParseInto<T>(Response, Reading).bSuccess)
+				{
+					WhenTaken();
+				}
+			};
+		}
 		const FString Origin = LogRequest(Method, Url);
 		const FString ExpectedCode = FFlockExpectedAnswer::Get();
 
@@ -368,7 +397,7 @@ private:
 		// for the origin, ambient state that moves on), while this completion runs long after both.
 		return Adapter->SendAsync(Request, [Self, Reading, OnComplete, Method, Url, StartedAt, Origin, ExpectedCode](FFlockHttpResponse Response)
 		{
-			Self->NoteReachability(Response);
+			Self->NoteReachability(Response, Url);
 			Self->LogResponse(Method, Url, Response, StartedAt, Origin, ExpectedCode);
 			if (!OnComplete)
 			{

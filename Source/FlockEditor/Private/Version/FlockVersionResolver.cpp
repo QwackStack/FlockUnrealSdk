@@ -82,7 +82,7 @@ void FFlockVersionResolver::ResolveAndBake(UFlockConfig& Config, TFunction<void(
 	UFlockConfig* ConfigPtr = &Config;
 
 	FFlockVersionLookupRegistry::Get().Resolve(Config.ApiUrl, Config.ApiKey, Config.GameVersion,
-		FFlockResolveComplete::CreateLambda([ConfigPtr, OnFinished = MoveTemp(OnFinished)](const FFlockResolveResult& Result)
+		FFlockResolveComplete::CreateLambda([ConfigPtr, ApiUrl = Config.ApiUrl, ApiKey = Config.ApiKey, GameVersion = Config.GameVersion, OnFinished = MoveTemp(OnFinished)](const FFlockResolveResult& Result)
 		{
 			ON_SCOPE_EXIT
 			{
@@ -92,6 +92,13 @@ void FFlockVersionResolver::ResolveAndBake(UFlockConfig& Config, TFunction<void(
 					OnFinished();
 				}
 			};
+
+			// Changed while the server was asked, and asked about again then: this answer is about settings that are gone.
+			if (!ConfigPtr->ApiUrl.Equals(ApiUrl, ESearchCase::CaseSensitive) || !ConfigPtr->ApiKey.Equals(ApiKey, ESearchCase::CaseSensitive)
+				|| !ConfigPtr->GameVersion.Equals(GameVersion, ESearchCase::CaseSensitive))
+			{
+				return;
+			}
 
 			if (!Result.bSuccess)
 			{

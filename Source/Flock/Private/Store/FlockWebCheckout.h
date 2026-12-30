@@ -14,6 +14,8 @@ class FFlockRepeatingCall;
 /**
  * UFlockStore's way to pay away from a phone's store: a purchase opens a checkout with the game's payment gateway (Stripe,
  * Tap or Moyasar), opens its payment page in the player's browser and reads the purchase until it is paid, failed or expired.
+ * One that failed or expired answers its call at once and is still read for an hour, as the server turns it paid when a
+ * payment for it goes through after all.
  * Checkouts left open and still unpaid (an earlier launch, another device, a call whose sign-in ended) are found again at
  * each sign-in. Reads go through the one owner of repeating calls, on the core ticker, and end with the sign-in they were started under. A
  * checkout paid after its reads ended (a sign-out, a disconnect, the game closed) is delivered by Flock's server but not
@@ -40,6 +42,12 @@ public:
 	/** How often a checkout is read when FFlockStoreOptions::CheckEverySeconds is zero or less. */
 	static constexpr double DefaultCheckEverySeconds = 3.0;
 
+	/** At least this long between reads of a checkout no call waits for, and of one waited for longer than an hour: it can stay pending for days. */
+	static constexpr double SeldomCheckEverySeconds = 60.0;
+
+	/** How long a waited-for checkout is read as often as the settings say, and how long one that failed or expired is still read. */
+	static constexpr double AnHourInSeconds = 3600.0;
+
 	/**
 	 * @param InPaid UFlockStore's OnPurchaseCompleted, raised once for every paid checkout.
 	 * @param InFindItem The shop item the connection read at connect, by id; false for one it did not read.
@@ -52,7 +60,8 @@ public:
 
 	/**
 	 * Opens a checkout for Item (a real-money item of the game's shops), opens its payment page and completes once the
-	 * purchase is paid (the result), failed or expired (a Store error with its reason), or the wait ends (Cancelled).
+	 * purchase is paid (the result), failed or expired (a Store error with its reason, its outcome unknown, as its page may
+	 * still be paid), or the wait ends (Cancelled).
 	 */
 	void Purchase(const FFlockShopItem& Item, TFunction<void(TFlockResult<FFlockPurchaseResult>)> OnComplete);
 
@@ -86,13 +95,23 @@ private:
 		int32 BuyingNumber = INDEX_NONE;
 		/** When this connection opened it, on the repeating calls' clock; below zero for one found in the player's list. */
 		double OpenedAt = -1.0;
+		/** Until when a call's wait has it read as often as the settings say. */
+		double ReadOftenUntil = -1.0;
+		/** Until when it is still read after it failed or expired; below zero while it did neither. */
+		double ReadUntil = -1.0;
 	};
 
 	TSharedRef<FWatch> WatchCheckout(const FString& PurchaseId, const FString& ShopItemId, const FFlockShopItem* Item, bool bOpenedHere);
 	void HandleRead(const TSharedRef<FWatch>& Watch, const FFlockPlayerPurchase& Purchase);
+	void HandleUnpaid(const TSharedRef<FWatch>& Watch, const FString& Status);
 	void HandleStopped(const TSharedRef<FWatch>& Watch, const FFlockError& Failure);
 	void HandlePaid(const TSharedRef<FWatch>& Watch, const FFlockPlayerPurchase& Purchase);
 	void Forget(const TSharedRef<FWatch>& Watch);
+	/** Stops reading Watch and remembers it ended, so an older list of open checkouts does not start it again. */
+	void EndReads(const TSharedRef<FWatch>& Watch);
+	double SecondsBetweenReads(const FWatch& Watch) const;
+	/** The next read of the player's data asks the server. */
+	void ForgetPlayerData() const;
 	void EndWhatAnEndedSignInStarted();
 	void FindOpenCheckoutsFrom(int32 Page, int32 SignIn, TFunction<void(const FFlockError&)> OnDone);
 	bool OpenPaymentPage(const FString& PaymentUrl, FString& OutWhyNot) const;
@@ -105,7 +124,6 @@ private:
 	TFunction<void(TFlockResult<FFlockPurchaseResult>)> Take(const TSharedRef<FWatch>& Watch);
 	/** Releases purchase call Number's hold on the item; a later call's hold is left alone. */
 	void ReleaseBuying(const FString& ShopItemId, int32 Number);
-	static FString FixFor(const FString& Reason);
 
 	TWeakObjectPtr<UFlockSubsystem> Flock;
 	FSettings Settings;

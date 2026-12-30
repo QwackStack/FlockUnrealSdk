@@ -12,17 +12,39 @@
 
 class UFlockMultiplayerSession;
 
-/** One row of the game's matchmaking queue list, as much of it as the SDK reads. */
-USTRUCT()
+/** One of the game's matchmaking queues, as set up in the Flock dashboard. */
+USTRUCT(BlueprintType)
 struct FLOCK_API FFlockMatchmakingQueue
 {
 	GENERATED_BODY()
 
-	UPROPERTY()
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
 	FString Id;
 
-	UPROPERTY()
+	/** What Find Match takes, letter case included. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
 	FString Name;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 MinPlayers = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 MaxPlayers = 0;
+
+	/** How many teams a match has; 0 for a queue without teams. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 TeamCount = 0;
+
+	/** The players on each team; 0 for a queue without teams. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 TeamSize = 0;
+
+	/** The game's own data on the queue, keys as written in the dashboard. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FFlockJsonData Data;
+
+	/** Reads a queue; one with no id is not one, and fails the read. */
+	static bool FromWireObject(const TSharedRef<FJsonObject>& Object, FFlockMatchmakingQueue& OutStruct, FString& OutError);
 };
 
 /** Why a party stopped being the player's. */
@@ -117,6 +139,8 @@ namespace FlockMultiplayerSessionEndReasons
 	inline constexpr const TCHAR* MovedToAnotherSession = TEXT("moved_to_another_session");
 	/** The sign-in the session belonged to ended: a sign-out, another player signing in, or Flock shutting down. */
 	inline constexpr const TCHAR* SignedOut = TEXT("signed_out");
+	/** The host removed the player, who cannot join this session again. */
+	inline constexpr const TCHAR* Kicked = TEXT("kicked");
 }
 
 /** One player seated in a multiplayer session. */
@@ -127,6 +151,195 @@ struct FLOCK_API FFlockMultiplayerSessionPlayer
 
 	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
 	FString PlayerId;
+
+	/** The team matchmaking put the player on, from 1; 0 when the session came from no queue with teams, or for a new player who joined it another way. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 Team = 0;
+};
+
+/** Where a search for replacement players stands. An open set: the server can add statuses, so compare with these and keep a default. */
+namespace FlockReplacementSearchStatuses
+{
+	/** Searching: players waiting in the queue that made the session take its free seats. */
+	inline constexpr const TCHAR* Open = TEXT("open");
+	/** Every seat of the queue's match is taken. */
+	inline constexpr const TCHAR* Filled = TEXT("filled");
+	/** The host stopped it with Stop Finding Replacement Players. */
+	inline constexpr const TCHAR* Cancelled = TEXT("cancelled");
+	/** Its time limit passed. */
+	inline constexpr const TCHAR* Expired = TEXT("expired");
+	/** The session ended. A game that hears the session end may still read the search as open: Has Ended says so. */
+	inline constexpr const TCHAR* Ended = TEXT("ended");
+}
+
+/** A search for players to fill the free seats of a session a match made, as the session's last reading had it. */
+USTRUCT(BlueprintType)
+struct FLOCK_API FFlockReplacementSearch
+{
+	GENERATED_BODY()
+
+	/** A FlockReplacementSearchStatuses value, or a status the server added. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FString Status;
+
+	/** How many seats are still to fill while it is open; 0 once it is not. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 SeatsOpen = 0;
+
+	/** How many players it has seated. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 SeatsFilled = 0;
+
+	/** When it stops searching (UTC): its time limit, never past the session's own end. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FDateTime ExpiresAt = FDateTime(0);
+
+	bool IsTheSameAs(const FFlockReplacementSearch& Other) const
+	{
+		return Status.Equals(Other.Status, ESearchCase::CaseSensitive) && SeatsOpen == Other.SeatsOpen && SeatsFilled == Other.SeatsFilled
+			&& ExpiresAt == Other.ExpiresAt;
+	}
+};
+
+/**
+ * What a session is hosted with, or what its host changes with Update. Each setting counts only when it was given: hosting takes
+ * the server's own default for the others, and an update leaves them as they are. In C++ give one with its Set call, which can be
+ * chained; in Blueprint, show its pin on Make or Set Members in Flock Multiplayer Session Settings, or tick it in the details panel.
+ */
+USTRUCT(BlueprintType)
+struct FLOCK_API FFlockMultiplayerSessionSettings
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	bool bOverride_bPublic = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	bool bOverride_bOpenToNewPlayers = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	bool bOverride_Mode = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	bool bOverride_Map = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	bool bOverride_MaxPlayers = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	bool bOverride_Data = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, InlineEditConditionToggle))
+	bool bOverride_bSameVersionOnly = false;
+
+	/**
+	 * A public session is listed by Browse Sessions and found by Quick Join, and any player can join it by its id. A private one, the
+	 * server's default, is joined with its join code only, which its host alone reads.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, EditCondition = "bOverride_bPublic"))
+	bool bPublic = false;
+
+	/** Off closes the session to new players, by its join code too; those seated stay. On by default. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, EditCondition = "bOverride_bOpenToNewPlayers"))
+	bool bOpenToNewPlayers = true;
+
+	/** The game mode players browse by, 32 characters at most; empty for none, which an update clears it with. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, EditCondition = "bOverride_Mode"))
+	FString Mode;
+
+	/** The map players browse by, 64 characters at most; empty for none, which an update clears it with. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, EditCondition = "bOverride_Map"))
+	FString Map;
+
+	/** 2 to 16. Not given, hosting takes the game's own player count from the dashboard. An update cannot go below the players seated. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, EditCondition = "bOverride_MaxPlayers"))
+	int32 MaxPlayers = 0;
+
+	/** The game's own data on the session, which its players read, and everyone who browses when it is public. An update replaces all of it. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, EditCondition = "bOverride_Data"))
+	FFlockCommandData Data;
+
+	/** Only players on the host's Game Version can join, the server's default. Given when hosting only: it cannot be changed later. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Flock|Multiplayer", meta = (PinHiddenByDefault, EditCondition = "bOverride_bSameVersionOnly"))
+	bool bSameVersionOnly = true;
+
+	FFlockMultiplayerSessionSettings& SetPublic(bool bValue) { bOverride_bPublic = true; bPublic = bValue; return *this; }
+	FFlockMultiplayerSessionSettings& SetOpenToNewPlayers(bool bValue) { bOverride_bOpenToNewPlayers = true; bOpenToNewPlayers = bValue; return *this; }
+	FFlockMultiplayerSessionSettings& SetMode(const FString& Value) { bOverride_Mode = true; Mode = Value; return *this; }
+	FFlockMultiplayerSessionSettings& SetMap(const FString& Value) { bOverride_Map = true; Map = Value; return *this; }
+	FFlockMultiplayerSessionSettings& SetMaxPlayers(int32 Value) { bOverride_MaxPlayers = true; MaxPlayers = Value; return *this; }
+	FFlockMultiplayerSessionSettings& SetData(const FFlockCommandData& Value) { bOverride_Data = true; Data = Value; return *this; }
+	FFlockMultiplayerSessionSettings& SetSameVersionOnly(bool bValue) { bOverride_bSameVersionOnly = true; bSameVersionOnly = bValue; return *this; }
+};
+
+/** A public session as Browse Sessions lists it: enough to show a player a choice, and its id for Join Session By Id. */
+USTRUCT(BlueprintType)
+struct FLOCK_API FFlockMultiplayerSessionListing
+{
+	GENERATED_BODY()
+
+	/** What Join Session By Id takes. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FString Id;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FString HostPlayerId;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 MaxPlayers = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 PlayersSeated = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 FreeSeats = 0;
+
+	/** Empty when its host gave none. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FString Mode;
+
+	/** Empty when its host gave none. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FString Map;
+
+	/** The game's own data on the session, keys as sent. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FFlockJsonData Data;
+
+	/** The Game Version it was hosted on. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	FString GameVersionId;
+
+	/** True when only players on that Game Version can join. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	bool bSameVersionOnly = true;
+
+	/** Reads a listing; one that names no session (no id) fails the read. */
+	static bool FromWireObject(const TSharedRef<FJsonObject>& Object, FFlockMultiplayerSessionListing& OutStruct, FString& OutError);
+};
+
+/** One page of the public sessions a player can join, newest first. */
+USTRUCT(BlueprintType)
+struct FLOCK_API FFlockMultiplayerSessionListPage
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	TArray<FFlockMultiplayerSessionListing> Items;
+
+	/** The sessions on every page together. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 Total = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 Page = 0;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	int32 Limit = 0;
+
+	/** True when a page follows this one. */
+	UPROPERTY(BlueprintReadOnly, Category = "Flock|Multiplayer")
+	bool bHasMore = false;
 };
 
 /** How to reach a session's host, as the host published it: a mode and whatever values that mode needs. */
@@ -462,10 +675,13 @@ namespace FlockMultiplayerSessionWireValues
 {
 	inline constexpr const TCHAR* SeatJoined = TEXT("joined");
 	inline constexpr const TCHAR* SeatDropped = TEXT("dropped");
+	inline constexpr const TCHAR* SeatKicked = TEXT("kicked");
 	inline constexpr const TCHAR* SessionEnded = TEXT("ended");
+	inline constexpr const TCHAR* Public = TEXT("public");
+	inline constexpr const TCHAR* Private = TEXT("private");
 }
 
-/** One seat of a session, as the session's answer lists it; Status is the server's "joined", "left" or "dropped". */
+/** One seat of a session, as the session's answer lists it; Status is the server's "joined", "left", "dropped" or "kicked". */
 USTRUCT()
 struct FLOCK_API FFlockMultiplayerSessionSeat
 {
@@ -487,6 +703,10 @@ struct FLOCK_API FFlockMultiplayerSessionSeat
 	/** True when the seat's relay connection says its device's relay bridge reads the bridges' own messages (FlockRelayConnectionValues::BridgeMessages). */
 	UPROPERTY()
 	bool bReadsBridgeMessages = false;
+
+	/** The team matchmaking put the player on, from 1; 0 for none. */
+	UPROPERTY()
+	int32 Team = 0;
 };
 
 /**
@@ -541,8 +761,38 @@ struct FLOCK_API FFlockMultiplayerSessionReading
 	UPROPERTY()
 	int32 HeartbeatIntervalSeconds = 0;
 
+	/** True for a session a match made; its players' search hands it over. */
+	UPROPERTY()
+	bool bMadeByMatch = false;
+
+	UPROPERTY()
+	bool bPublic = false;
+
+	/** True as well for a server that does not say. */
+	UPROPERTY()
+	bool bOpenToNewPlayers = true;
+
+	UPROPERTY()
+	FString Mode;
+
+	UPROPERTY()
+	FString Map;
+
+	/** False until the host first searched for replacement players; the newest search is kept once it is over. */
+	UPROPERTY()
+	bool bHasReplacementSearch = false;
+
+	UPROPERTY()
+	FFlockReplacementSearch ReplacementSearch;
+
+	/** The players the host removed, who cannot join again. */
+	TArray<FString> KickedPlayerIds() const;
+
 	/** The players holding a seat now, in seniority order. */
 	TArray<FString> SeatedPlayerIds() const;
+
+	/** The same players as the game reads them, each with its team. */
+	TArray<FFlockMultiplayerSessionPlayer> SeatedPlayers() const;
 
 	/** The seat the player holds or once held in this session, or null when they never held one. */
 	const FFlockMultiplayerSessionSeat* FindSeat(const FString& PlayerId) const;
@@ -559,7 +809,7 @@ namespace FlockMatchmakingOutcomes
 {
 	/** Players were matched; the result's Session is the session the match seats them in. */
 	inline constexpr const TCHAR* Matched = TEXT("matched");
-	/** No match was found within the server's time for a search (5 minutes). Search again to keep looking. */
+	/** No match was found within the queue's search time (5 minutes by default). Search again to keep looking. */
 	inline constexpr const TCHAR* Expired = TEXT("expired");
 	/** A player joined or left the party while it searched, so the server stopped the search; the leader searches again. */
 	inline constexpr const TCHAR* PartyChanged = TEXT("party_changed");

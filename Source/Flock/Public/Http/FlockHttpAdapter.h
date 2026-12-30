@@ -17,6 +17,8 @@ enum class EFlockHttpResult : uint8
 	Cancelled,
 };
 
+struct FFlockHttpResponse;
+
 /** Normalized request handed to an IFlockHttpAdapter. Plain struct — no engine-HTTP types leak here. */
 struct FFlockHttpRequest
 {
@@ -30,6 +32,12 @@ struct FFlockHttpRequest
 
 	/** Per-request timeout in seconds; <= 0 uses the adapter's default. */
 	float TimeoutSeconds = 0.f;
+
+	/**
+	 * Hears the answer as it arrives, on whichever thread that is and before OnComplete: for what must happen even when no frame
+	 * comes, as in a phone game sent to the background. An adapter that hears answers only with a frame may leave it uncalled.
+	 */
+	TFunction<void(const FFlockHttpResponse&)> WhenAnswered;
 };
 
 /** Normalized response returned by an IFlockHttpAdapter. */
@@ -45,6 +53,9 @@ struct FFlockHttpResponse
 
 	/** Raw Retry-After header value, or empty. Parsed by the client. */
 	FString RetryAfterHeader;
+
+	/** With ConnectionError: the connection was made and then lost, so the server may have handled the request. */
+	bool bConnectionDropped = false;
 };
 
 /** Shared cancellation state behind an FFlockRequestHandle. */
@@ -93,10 +104,12 @@ public:
 	{
 		if (Token.IsValid() && !Token->bCancelled)
 		{
-			Token->bCancelled = true;
-			if (Token->Canceller)
+			// Kept to the end: the completion a cancel runs may let go of this very handle.
+			const TSharedPtr<FFlockCancelToken> Cancelling = Token;
+			Cancelling->bCancelled = true;
+			if (Cancelling->Canceller)
 			{
-				Token->Canceller();
+				Cancelling->Canceller();
 			}
 		}
 	}

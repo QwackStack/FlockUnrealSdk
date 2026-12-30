@@ -59,6 +59,20 @@ namespace
 			FFlockErrorHints::ForStorageDownload(Status), Status);
 	}
 
+	/** The asset Wanted accepts, from memory first, then from a list answer that may not have been kept. Null when neither has it. */
+	const FFlockAsset* FindAsset(const TMap<FString, FFlockAsset>& InMemory, const TArray<FFlockAsset>& Answered,
+		TFunctionRef<bool(const FFlockAsset&)> Wanted)
+	{
+		for (const TPair<FString, FFlockAsset>& Pair : InMemory)
+		{
+			if (Wanted(Pair.Value))
+			{
+				return &Pair.Value;
+			}
+		}
+		return Answered.FindByPredicate([&Wanted](const FFlockAsset& Asset) { return Asset.IsValid() && Wanted(Asset); });
+	}
+
 	/** Shared tally for a preload batch; the per-asset completions all close over one of these. */
 	struct FPreloadTally
 	{
@@ -100,6 +114,7 @@ void FFlockAssetProvider::Configure(bool bInCacheEnabled, float InDownloadTimeou
 
 void FFlockAssetProvider::GetAll(TFunction<void(TFlockResult<TArray<FFlockAsset>>)> OnComplete)
 {
+	ForgetAnswersReadOffline();
 	if (bAllFetched)
 	{
 		TArray<FFlockAsset> Assets;
@@ -135,13 +150,15 @@ void FFlockAssetProvider::GetAll(TFunction<void(TFlockResult<TArray<FFlockAsset>
 			{
 				return;
 			}
-
-			if (Result.bSuccess)
+			Self->AllInFlight.Complete(IndexKey, Result);
+		},
+		[WeakSelf](const TArray<FFlockAsset>& Read)
+		{
+			if (const TSharedPtr<FFlockAssetProvider> Self = WeakSelf.Pin())
 			{
-				Self->IndexAssets(Result.Value);
+				Self->IndexAssets(Read);
 				Self->bAllFetched = true;
 			}
-			Self->AllInFlight.Complete(IndexKey, Result);
 		});
 }
 
@@ -151,6 +168,7 @@ void FFlockAssetProvider::GetById(const FString& AssetId, TFunction<void(TFlockR
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FFlockAsset* Indexed = AssetsById.Find(AssetId))
 	{
 		if (OnComplete)
@@ -163,14 +181,14 @@ void FFlockAssetProvider::GetById(const FString& AssetId, TFunction<void(TFlockR
 	// Load the index first: it is snapshot-backed, so this is also what makes a by-id read work offline.
 	// The direct route is the fallback, not the first move — it costs a round trip the index usually saves.
 	TWeakPtr<FFlockAssetProvider> WeakSelf = AsShared();
-	GetAll([WeakSelf, AssetId, OnComplete](TFlockResult<TArray<FFlockAsset>> /*Unused*/)
+	GetAll([WeakSelf, AssetId, OnComplete](TFlockResult<TArray<FFlockAsset>> Result)
 	{
 		const TSharedPtr<FFlockAssetProvider> Self = WeakSelf.Pin();
 		if (!Self.IsValid())
 		{
 			return;
 		}
-		if (const FFlockAsset* Indexed = Self->AssetsById.Find(AssetId))
+		if (const FFlockAsset* Indexed = FindAsset(Self->AssetsById, Result.Value, [&AssetId](const FFlockAsset& Asset) { return Asset.Id == AssetId; }))
 		{
 			if (OnComplete)
 			{
@@ -205,13 +223,11 @@ void FFlockAssetProvider::GetByName(const FString& Name, TFunction<void(TFlockRe
 		}
 
 		// Letter for letter: two assets can differ only in case, and the dashboard keeps them apart.
-		for (const TPair<FString, FFlockAsset>& Pair : Self->AssetsById)
+		if (const FFlockAsset* Named = FindAsset(Self->AssetsById, Result.Value,
+			[&Name](const FFlockAsset& Asset) { return Asset.Name.Equals(Name, ESearchCase::CaseSensitive); }))
 		{
-			if (Pair.Value.Name.Equals(Name, ESearchCase::CaseSensitive))
-			{
-				OnComplete(TFlockResult<FFlockAsset>::Ok(Pair.Value));
-				return;
-			}
+			OnComplete(TFlockResult<FFlockAsset>::Ok(*Named));
+			return;
 		}
 
 		// A failed index fetch is the more useful error to report; "not found" would blame the name for
@@ -232,6 +248,7 @@ void FFlockAssetProvider::GetByIdOrName(const FString& IdOrName, TFunction<void(
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FFlockAsset* Indexed = AssetsById.Find(IdOrName))
 	{
 		if (OnComplete)
@@ -251,24 +268,19 @@ void FFlockAssetProvider::GetByIdOrName(const FString& IdOrName, TFunction<void(
 		}
 
 		// Id first: an id is unambiguous, a name is only unique by convention.
-		if (const FFlockAsset* ById = Self->AssetsById.Find(IdOrName))
+		const FFlockAsset* Found = FindAsset(Self->AssetsById, Result.Value, [&IdOrName](const FFlockAsset& Asset) { return Asset.Id == IdOrName; });
+		if (Found == nullptr)
+		{
+			Found = FindAsset(Self->AssetsById, Result.Value,
+				[&IdOrName](const FFlockAsset& Asset) { return Asset.Name.Equals(IdOrName, ESearchCase::CaseSensitive); });
+		}
+		if (Found != nullptr)
 		{
 			if (OnComplete)
 			{
-				OnComplete(TFlockResult<FFlockAsset>::Ok(*ById));
+				OnComplete(TFlockResult<FFlockAsset>::Ok(*Found));
 			}
 			return;
-		}
-		for (const TPair<FString, FFlockAsset>& Pair : Self->AssetsById)
-		{
-			if (Pair.Value.Name.Equals(IdOrName, ESearchCase::CaseSensitive))
-			{
-				if (OnComplete)
-				{
-					OnComplete(TFlockResult<FFlockAsset>::Ok(Pair.Value));
-				}
-				return;
-			}
 		}
 
 		if (!Result.bSuccess)
@@ -291,6 +303,8 @@ void FFlockAssetProvider::RefetchRecord(const FString& AssetId, TFunction<void(T
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockAssetProvider> WeakSelf = AsShared();
 
+	const int32 ClearsWhenSent = GetClears();
+
 	// Straight to the network on purpose: this is both the "not in the index" fallback and the
 	// expired-presigned-URL refresh, and a cached record would defeat the second one entirely.
 	Execute<FFlockAsset>(
@@ -298,11 +312,11 @@ void FFlockAssetProvider::RefetchRecord(const FString& AssetId, TFunction<void(T
 		{
 			return ClientRef->Get<FFlockAsset>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
-		[WeakSelf, OnComplete](TFlockResult<FFlockAsset> Result)
+		[WeakSelf, ClearsWhenSent, OnComplete](TFlockResult<FFlockAsset> Result)
 		{
 			if (const TSharedPtr<FFlockAssetProvider> Self = WeakSelf.Pin())
 			{
-				if (Result.bSuccess)
+				if (Result.bSuccess && Self->GetClears() == ClearsWhenSent)
 				{
 					Self->AssetsById.Add(Result.Value.Id, Result.Value);
 				}
@@ -882,11 +896,16 @@ FString FFlockAssetProvider::GetCachedFilePath(const FFlockAsset& Asset) const
 	return Cache->GetFinalPath(Asset.Id, Asset.VersionToken());
 }
 
+void FFlockAssetProvider::ForgetWhatIsInMemory()
+{
+	AssetsById.Reset();
+	bAllFetched = false;
+}
+
 void FFlockAssetProvider::ClearCache()
 {
 	Cache->Clear();
-	AssetsById.Reset();
-	bAllFetched = false;
+	ForgetWhatIsInMemory();
 	DeleteSnapshotCategory(SnapshotCategory);
 }
 

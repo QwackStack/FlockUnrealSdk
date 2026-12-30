@@ -41,6 +41,9 @@ public:
 	 */
 	bool DeleteEverything();
 
+	/** The next folder made cannot open its lock, as on a disk that refuses the file. */
+	static void FailTheNextLockForTesting();
+
 	/** Runs Hook once, between deleting the next folder's lock and removing the folder, where a test makes the removal fail. */
 	static void SetBeforeNextFolderRemovalForTesting(TFunction<void()> Hook);
 

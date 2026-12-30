@@ -81,7 +81,7 @@ struct FLOCK_API FFlockAnalyticsConfig
 	float ExceptionRepeatWindowSeconds = 60.f;
 
 	/**
-	 * The platform name a session start sends, for example steam for a Steam build. Empty sends the engine's
+	 * The platform name a session start sends, and every event as flock_platform, for example steam for a Steam build. Empty sends the engine's
 	 * platform name. A value that starts or ends with a space or line break is not used: it would file sessions
 	 * under a platform nobody meant to type.
 	 */
@@ -90,7 +90,7 @@ struct FLOCK_API FFlockAnalyticsConfig
 	/** True when SessionPlatform is set and can be sent exactly as it is. */
 	bool HasUsableSessionPlatform() const;
 
-	/** What a session start sends as its platform: SessionPlatform when usable, otherwise EnginePlatformName. */
+	/** What a session start and every event send as their platform: SessionPlatform when usable, otherwise EnginePlatformName. */
 	FString GetSessionPlatform(const FString& EnginePlatformName) const;
 
 	/** Builds the runtime config from the project's UFlockConfig settings. */

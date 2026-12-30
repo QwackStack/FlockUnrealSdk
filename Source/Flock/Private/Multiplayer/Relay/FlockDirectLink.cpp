@@ -431,6 +431,11 @@ void FFlockDirectLink::Tick(double Now)
 		default:
 			break;
 		}
+		if (bTellThemItGaveUp)
+		{
+			bTellThemItGaveUp = false;
+			ThroughTheRelay.Add(FFlockBridgeMessages::WriteBetween(FFlockBridgeMessages::BackToTheRelay, TheirKey.GetValue(), OurKey));
+		}
 	}
 	for (const TArray<uint8>& Message : ThroughTheRelay)
 	{
@@ -491,6 +496,8 @@ void FFlockDirectLink::OfferWhenDue(double Now, TArray<TArray<uint8>>& OutThroug
 void FFlockDirectLink::GiveUp(const TCHAR* Why)
 {
 	StopGoingDirect(EStage::OnTheRelay);
+	// The other end may have been answered and gone direct: it hears at once, rather than sending to a link that stopped until it goes quiet.
+	bTellThemItGaveUp = TheirKey.IsSet();
 	Say(FString::Printf(TEXT("%s could not be reached directly (%s), so packets to it keep going through Flock's relay."), *PeerName, Why));
 }
 

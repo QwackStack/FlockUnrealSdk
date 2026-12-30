@@ -146,7 +146,7 @@ void FFlockCatalogBuilder::Populate(const FFlockSchemaSnapshot& Snapshot, UFlock
 	OutCatalog.Achievements.Sort();
 }
 
-bool FFlockCatalogBuilder::Save(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath, FString& OutError)
+bool FFlockCatalogBuilder::Save(const FFlockSchemaSnapshot& Snapshot, const FString& ContentPath, FString& OutError, bool bReplaceUnmarked)
 {
 	FString Root;
 	if (!FFlockCodegenPaths::TryResolveContentRoot(ContentPath, Root, OutError))
@@ -155,7 +155,7 @@ bool FFlockCatalogBuilder::Save(const FFlockSchemaSnapshot& Snapshot, const FStr
 	}
 
 	UPackage* Package =
-		FFlockGeneratedAssets::OpenPackageFor(Root, AssetName, UFlockContentCatalog::StaticClass(), OutError);
+		FFlockGeneratedAssets::OpenPackageFor(Root, AssetName, UFlockContentCatalog::StaticClass(), OutError, bReplaceUnmarked);
 	if (!Package)
 	{
 		return false;

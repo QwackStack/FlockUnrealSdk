@@ -53,6 +53,7 @@ FFlockConfigProvider::FFlockConfigProvider(const TSharedRef<FFlockHttpClient>& I
 
 void FFlockConfigProvider::GetAllPatches(TFunction<void(TFlockResult<TArray<FFlockGamePatchSchema>>)> OnComplete)
 {
+	ForgetAnswersReadOffline();
 	if (bAllPatchesFetched)
 	{
 		if (OnComplete)
@@ -86,10 +87,14 @@ void FFlockConfigProvider::GetAllPatches(TFunction<void(TFlockResult<TArray<FFlo
 			{
 				return;
 			}
-			if (Result.bSuccess)
+			Self->PatchListInFlight.Complete(Key, Result);
+		},
+		[WeakSelf](const TArray<FFlockGamePatchSchema>& Read)
+		{
+			if (const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin())
 			{
 				Self->AllPatchIds.Reset();
-				for (const FFlockGamePatchSchema& Patch : Result.Value)
+				for (const FFlockGamePatchSchema& Patch : Read)
 				{
 					Self->IndexPatch(Patch);
 					if (!Patch.Id.IsEmpty())
@@ -99,7 +104,6 @@ void FFlockConfigProvider::GetAllPatches(TFunction<void(TFlockResult<TArray<FFlo
 				}
 				Self->bAllPatchesFetched = true;
 			}
-			Self->PatchListInFlight.Complete(Key, Result);
 		});
 }
 
@@ -109,6 +113,7 @@ void FFlockConfigProvider::GetPatchById(const FString& PatchId, TFunction<void(T
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FFlockGamePatchSchema* Cached = PatchesById.Find(PatchId))
 	{
 		if (OnComplete)
@@ -142,11 +147,14 @@ void FFlockConfigProvider::GetPatchById(const FString& PatchId, TFunction<void(T
 			{
 				return;
 			}
-			if (Result.bSuccess)
-			{
-				Self->IndexPatch(Result.Value);
-			}
 			Self->PatchInFlight.Complete(Key, Result);
+		},
+		[WeakSelf](const FFlockGamePatchSchema& Read)
+		{
+			if (const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin())
+			{
+				Self->IndexPatch(Read);
+			}
 		});
 }
 
@@ -156,6 +164,7 @@ void FFlockConfigProvider::GetPatchesByConfig(const FString& ConfigId, TFunction
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const TArray<FString>* Ids = PatchIdsByConfig.Find(ConfigId))
 	{
 		if (OnComplete)
@@ -182,17 +191,21 @@ void FFlockConfigProvider::GetPatchesByConfig(const FString& ConfigId, TFunction
 			return ClientRef->GetList<FFlockGamePatchSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch patches for config"),
-		[WeakSelf, Key, ConfigId](TFlockResult<TArray<FFlockGamePatchSchema>> Result)
+		[WeakSelf, Key](TFlockResult<TArray<FFlockGamePatchSchema>> Result)
 		{
 			const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
 			{
 				return;
 			}
-			if (Result.bSuccess)
+			Self->PatchListInFlight.Complete(Key, Result);
+		},
+		[WeakSelf, ConfigId](const TArray<FFlockGamePatchSchema>& Read)
+		{
+			if (const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin())
 			{
 				TArray<FString> Ids;
-				for (const FFlockGamePatchSchema& Patch : Result.Value)
+				for (const FFlockGamePatchSchema& Patch : Read)
 				{
 					Self->IndexPatch(Patch);
 					if (!Patch.Id.IsEmpty())
@@ -202,7 +215,6 @@ void FFlockConfigProvider::GetPatchesByConfig(const FString& ConfigId, TFunction
 				}
 				Self->PatchIdsByConfig.Add(ConfigId, Ids);
 			}
-			Self->PatchListInFlight.Complete(Key, Result);
 		});
 }
 
@@ -214,6 +226,7 @@ void FFlockConfigProvider::GetConfigById(const FString& ConfigId, TFunction<void
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FFlockGameConfigSchema* Cached = ConfigsById.Find(ConfigId))
 	{
 		if (OnComplete)
@@ -240,19 +253,22 @@ void FFlockConfigProvider::GetConfigById(const FString& ConfigId, TFunction<void
 			return ClientRef->Get<FFlockGameConfigSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch config"),
-		[WeakSelf, Key, ConfigId](TFlockResult<FFlockGameConfigSchema> Result)
+		[WeakSelf, Key](TFlockResult<FFlockGameConfigSchema> Result)
 		{
 			const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
 			{
 				return;
 			}
-			// Keyed by the requested id (not the returned one), so the next call with this id is a hit.
-			if (Result.bSuccess)
-			{
-				Self->ConfigsById.Add(ConfigId, Result.Value);
-			}
 			Self->ConfigInFlight.Complete(Key, Result);
+		},
+		[WeakSelf, ConfigId](const FFlockGameConfigSchema& Read)
+		{
+			if (const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin())
+			{
+				// Keyed by the requested id (not the returned one), so the next call with this id is a hit.
+				Self->ConfigsById.Add(ConfigId, Read);
+			}
 		});
 }
 
@@ -262,6 +278,7 @@ void FFlockConfigProvider::GetConfigByName(const FString& Name, TFunction<void(T
 	{
 		return;
 	}
+	ForgetAnswersReadOffline();
 	if (const FString* Id = ConfigIdByName.Find(Name))
 	{
 		if (const FFlockGameConfigSchema* Cached = ConfigsById.Find(*Id))
@@ -291,22 +308,25 @@ void FFlockConfigProvider::GetConfigByName(const FString& Name, TFunction<void(T
 			return ClientRef->Get<FFlockGameConfigSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch config by name"),
-		[WeakSelf, Key, Name](TFlockResult<FFlockGameConfigSchema> Result)
+		[WeakSelf, Key](TFlockResult<FFlockGameConfigSchema> Result)
 		{
 			const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
 			{
 				return;
 			}
-			if (Result.bSuccess)
+			Self->ConfigInFlight.Complete(Key, Result);
+		},
+		[WeakSelf, Name](const FFlockGameConfigSchema& Read)
+		{
+			if (const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin())
 			{
-				Self->IndexConfig(Result.Value);
-				if (!Result.Value.Id.IsEmpty())
+				Self->IndexConfig(Read);
+				if (!Read.Id.IsEmpty())
 				{
-					Self->ConfigIdByName.Add(Name, Result.Value.Id);
+					Self->ConfigIdByName.Add(Name, Read.Id);
 				}
 			}
-			Self->ConfigInFlight.Complete(Key, Result);
 		});
 }
 
@@ -314,6 +334,7 @@ void FFlockConfigProvider::GetConfigsByTag(EFlockConfigTag Tag, TFunction<void(T
 {
 	const FString Wire = FlockConfigTagToWire(Tag);
 	const FString TagKey = Wire.IsEmpty() ? TEXT("any") : Wire;
+	ForgetAnswersReadOffline();
 	if (const TArray<FString>* Ids = ConfigIdsByTag.Find(TagKey))
 	{
 		if (OnComplete)
@@ -345,17 +366,21 @@ void FFlockConfigProvider::GetConfigsByTag(EFlockConfigTag Tag, TFunction<void(T
 			return ClientRef->GetList<FFlockGameConfigSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch configs by tag"),
-		[WeakSelf, Key, TagKey](TFlockResult<TArray<FFlockGameConfigSchema>> Result)
+		[WeakSelf, Key](TFlockResult<TArray<FFlockGameConfigSchema>> Result)
 		{
 			const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
 			{
 				return;
 			}
-			if (Result.bSuccess)
+			Self->ConfigListInFlight.Complete(Key, Result);
+		},
+		[WeakSelf, TagKey](const TArray<FFlockGameConfigSchema>& Read)
+		{
+			if (const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin())
 			{
 				TArray<FString> Ids;
-				for (const FFlockGameConfigSchema& Config : Result.Value)
+				for (const FFlockGameConfigSchema& Config : Read)
 				{
 					Self->IndexConfig(Config);
 					if (!Config.Id.IsEmpty())
@@ -365,7 +390,6 @@ void FFlockConfigProvider::GetConfigsByTag(EFlockConfigTag Tag, TFunction<void(T
 				}
 				Self->ConfigIdsByTag.Add(TagKey, Ids);
 			}
-			Self->ConfigListInFlight.Complete(Key, Result);
 		});
 }
 
@@ -373,6 +397,7 @@ void FFlockConfigProvider::GetConfigsByVersionTag(EFlockConfigTag Tag, TFunction
 {
 	const FString Wire = FlockConfigTagToWire(Tag);
 	const FString TagKey = Wire.IsEmpty() ? TEXT("any") : Wire;
+	ForgetAnswersReadOffline();
 	if (const TArray<FString>* Ids = ConfigIdsByVersionTag.Find(TagKey))
 	{
 		if (OnComplete)
@@ -404,17 +429,21 @@ void FFlockConfigProvider::GetConfigsByVersionTag(EFlockConfigTag Tag, TFunction
 			return ClientRef->GetList<FFlockGameConfigSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
 		TEXT("Fetch configs by version tag"),
-		[WeakSelf, Key, TagKey](TFlockResult<TArray<FFlockGameConfigSchema>> Result)
+		[WeakSelf, Key](TFlockResult<TArray<FFlockGameConfigSchema>> Result)
 		{
 			const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
 			{
 				return;
 			}
-			if (Result.bSuccess)
+			Self->ConfigListInFlight.Complete(Key, Result);
+		},
+		[WeakSelf, TagKey](const TArray<FFlockGameConfigSchema>& Read)
+		{
+			if (const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin())
 			{
 				TArray<FString> Ids;
-				for (const FFlockGameConfigSchema& Config : Result.Value)
+				for (const FFlockGameConfigSchema& Config : Read)
 				{
 					Self->IndexConfig(Config);
 					if (!Config.Id.IsEmpty())
@@ -424,7 +453,6 @@ void FFlockConfigProvider::GetConfigsByVersionTag(EFlockConfigTag Tag, TFunction
 				}
 				Self->ConfigIdsByVersionTag.Add(TagKey, Ids);
 			}
-			Self->ConfigListInFlight.Complete(Key, Result);
 		});
 }
 
@@ -456,20 +484,22 @@ void FFlockConfigProvider::GetPlayerFeatures(const FString& PlayerId, TFunction<
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	TWeakPtr<FFlockConfigProvider> WeakSelf = AsShared();
 
+	const int32 ClearsWhenSent = GetClears();
+
 	// No snapshot on disk: a player's features are kept in memory for the run only (PlayerFeaturesByPlayer).
 	Execute<FFlockGameConfigSchema>(
 		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<FFlockGameConfigSchema>)> OnAttempt)
 		{
 			return ClientRef->Get<FFlockGameConfigSchema>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
-		[WeakSelf, Key, ResolvedPlayerId](TFlockResult<FFlockGameConfigSchema> Result)
+		[WeakSelf, Key, ResolvedPlayerId, ClearsWhenSent](TFlockResult<FFlockGameConfigSchema> Result)
 		{
 			const TSharedPtr<FFlockConfigProvider> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
 			{
 				return;
 			}
-			if (Result.bSuccess)
+			if (Result.bSuccess && Self->GetClears() == ClearsWhenSent)
 			{
 				Self->PlayerFeaturesByPlayer.Add(ResolvedPlayerId, Result.Value);
 			}
@@ -592,7 +622,7 @@ void FFlockConfigProvider::ReadForTheSignedInPlayer(const FString& ConfigId,
 		return;
 	}
 
-	const int32 ClearsWhenAsked = Clears;
+	const int32 ClearsWhenAsked = GetClears();
 	const TWeakPtr<FFlockConfigProvider> WeakSelf = AsShared();
 	FetchForThePlayer(ConfigId, SignIn, Saved.IsSet(),
 		[WeakSelf, ConfigId, SignIn, Key, Saved, ClearsWhenAsked, Then](FPlayersRead Answer)
@@ -609,7 +639,7 @@ void FFlockConfigProvider::ReadForTheSignedInPlayer(const FString& ConfigId,
 				Self->ReadForTheSignedInPlayer(ConfigId, Then);
 				return;
 			}
-			const bool bKeep = ClearsWhenAsked == Self->Clears;
+			const bool bKeep = ClearsWhenAsked == Self->GetClears();
 			if (!Answer.bSuccess)
 			{
 				const FFlockError& Failed = Answer.Error;
@@ -776,7 +806,7 @@ TMap<FString, TOptional<FFlockGameConfigSchema>>& FFlockConfigProvider::PlayerCo
 	return PlayerConfigsById;
 }
 
-void FFlockConfigProvider::ClearCache()
+void FFlockConfigProvider::ForgetWhatIsInMemory()
 {
 	PatchesById.Reset();
 	ConfigsById.Reset();
@@ -784,13 +814,17 @@ void FFlockConfigProvider::ClearCache()
 	ConfigIdsByTag.Reset();
 	ConfigIdsByVersionTag.Reset();
 	ConfigIdByName.Reset();
-	PlayerFeaturesByPlayer.Reset();
 	bAllPatchesFetched = false;
 	AllPatchIds.Reset();
+}
+
+void FFlockConfigProvider::ClearCache()
+{
+	ForgetWhatIsInMemory();
+	PlayerFeaturesByPlayer.Reset();
 	PlayerConfigsById.Reset();
 	SavedPlayerConfigsById.Reset();
 	PlayerReadsPausedUntil.Reset();
-	++Clears;
 	DeleteSnapshotCategory(SnapshotCategory);
 }
 

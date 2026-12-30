@@ -23,7 +23,6 @@
 
 class FProtokitePlaytestRecordingRun;
 class FProtokitePlaytestVideoRecording;
-class FProtokitePlaytestFormKeyWatcher;
 class IInputProcessor;
 class FProtokitePlaytestRecordingUploads;
 struct FProtokitePlaytestRecordingUploadOutcome;
@@ -67,7 +66,8 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FProtokitePlaytestSessionChanged, c
  * Before any of that, it asks the player what this playtest may collect, and collects nothing until they answer: yes,
  * the screen and play data, or not now, nothing at all, which leaves the build behaving exactly like one with
  * Enable Playtesting off. The question is the playtest's own and is worded to stay apart from whatever the game asks
- * its players about privacy or analytics. Their answer is kept on the machine and used by every later launch, a game
+ * its players about privacy or analytics. Their answer is kept on the machine and used by every later launch
+ * (unless Ask For Playtest Consent On Every Launch is on), a game
  * can ask it again or answer it itself, and the session start says which answer it was collected under. A build whose
  * Ask The Player For Playtest Consent is off never asks, and collects everything the playtest turns on.
  *
@@ -152,9 +152,11 @@ public:
 	/**
 	 * Records the player's answer, for a game that asks in its own screens rather than letting the plugin ask. It is
 	 * kept on this machine and used by every later launch, and takes effect at once: choosing nothing stops a recording
-	 * that is running and leaves the build collecting nothing at all.
+	 * that is running and leaves the build collecting nothing at all. An answer without the screen also deletes the open
+	 * session's recordings not sent yet, and any still waiting for a session.
 	 *
-	 * NotAnswered forgets the answer, which is how a game offers "ask me again". Returns whether the answer was saved.
+	 * NotAnswered forgets the answer, which is how a game offers "ask me again". With Ask For Playtest Consent On Every
+	 * Launch on, the answer holds until the game is closed and is not saved. Returns false when it could not be saved.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Protokite|Playtest")
 	bool SetPlaytestConsent(EProtokitePlaytestConsentChoice Choice);
@@ -226,10 +228,11 @@ public:
 
 	/**
 	 * Raised on the game thread each time a playtest recording's upload changes: Started as it begins, then Uploaded (the
-	 * file is deleted) or Kept (it stays on disk for a later chance, WhyNot says why). Also Kept, with no Started before
+	 * file is deleted) or Kept (it did not go: it stays on disk for a later chance, or
+	 * was deleted because the player said no; WhyNot says why). Also Kept, with no Started before
 	 * it, when an upload cannot begin: no session to send it to yet, or the Flock SDK not running. Raised for this
 	 * launch's recordings and for those an earlier launch left (bFromAnEarlierLaunch). Not raised while the game is
-	 * closing, for a recording deleted because the player's answer no longer allows it, or for a test video, which is
+	 * closing, for a recording deleted before its upload began because the player's answer no longer allows it, or for a test video, which is
 	 * never uploaded.
 	 */
 	UPROPERTY(BlueprintAssignable, Category = "Protokite|Playtest")
@@ -300,7 +303,7 @@ public:
 	 * **Opening the form does not do this on its own** (owner, 2026-09-16): capture runs until the player asks for it to
 	 * stop, or a length or size limit ends it. Returns false, and changes nothing, when no recording is capturing.
 	 *
-	 * Uploading is not waited for. A recording that does not make it stays on disk and a later launch pushes it, so
+	 * Uploading is not waited for. A recording that does not make it stays on disk, unless the player says no first, and a later launch pushes it, so
 	 * nothing is lost by the game closing meanwhile.
 	 */
 	bool StopVideoRecordingAndUploadIt();
@@ -533,8 +536,16 @@ private:
 	/** The engine's frame counter, or the testing reader's answer. */
 	uint64 GetEngineFrameNumber() const;
 
-	/** Whether anything asks for a video recording now: the playtest, a test video, or Record Video In Play In Editor. */
-	bool IsVideoRecordingWanted() const;
+	/** Whether what asked for the recording in progress still wants it: the playtest for its own, a test video's asker for a test video. */
+	bool IsVideoRecordingInProgressStillWanted() const;
+
+	/**
+	 * The player said no to the screen being recorded: this player's recordings are never sent again and are deleted, one
+	 * being made once its file is finished, one being uploaded once that attempt has answered. This player's are the open session's and those waiting for a session. A
+	 * recording of a session the game has ended is the last player's, who agreed to it, and stays.
+	 */
+	void TakeBackThisPlayersRecordings();
+	void DeleteRecordingTakenBack(const TSharedRef<FProtokitePlaytestRecordingRun>& Run);
 
 	/** Whether Record Video In Play In Editor is on and this game instance is playing in the editor. */
 	bool IsRecordVideoInPlayInEditorOn() const;
@@ -589,6 +600,9 @@ private:
 	 */
 	void EndTheSessionForItsLength();
 
+	/** Keeps the session-ended screen's hold on the game in a level that loads under it: paused, with input to the screen. */
+	void HandleLevelLoadedAfterTheEnd(UWorld* World);
+
 	/** The clock Session Length is counted on, in seconds: the platform's, or the testing one. */
 	double GetSessionClockSeconds() const;
 
@@ -638,6 +652,9 @@ private:
 	 * a time: the form and the consent question share this, so neither can put back a cursor state the other saved.
 	 */
 	void ShowPanelOverTheGame(const TSharedRef<SWidget>& Panel);
+
+	/** Shows the mouse and sends the player's input to Panel, remembering whether the mouse was shown. */
+	void SendInputToThePanel(const TSharedRef<SWidget>& Panel);
 
 	/** Takes Panel away and puts the mouse and input back exactly as they were. */
 	void HidePanelOverTheGame(const TSharedRef<SWidget>& Panel);
@@ -691,7 +708,7 @@ private:
 	void HandleVideoFrame(float FrameSeconds);
 	void HandleVideoBackgroundChanged(bool bBackgrounded);
 
-	/** Logs what became of the finished recording and forgets it. The one writer of FinishedVideoRecordingPath. */
+	/** Logs what became of the finished recording and forgets it. */
 	void ApplyFinishedVideoRecording();
 
 	/** Stops a recording and waits for its file, for a subsystem shutting down. */
@@ -711,6 +728,9 @@ private:
 
 	/** Sends the playtest-config request for the current Flock initialization. */
 	void StartPlaytestConfigFetch();
+
+	/** The version naming the playtest this launch joins; empty asks Protokite for the game's newest. */
+	FString GetPlaytestVersionToAskFor() const;
 
 	/**
 	 * Drops the config, stops a request that is still being sent or retried, and makes any reply still on its
@@ -755,7 +775,7 @@ private:
 	FProtokitePlaytestIdentity ResolvePlaytestIdentity(FString& OutWhyNone) const;
 
 	/** The only writer of Status. Logs when the status changes. */
-	void ApplyStatus(EProtokitePlaytestStatus NewStatus, const FString& ProtokiteApiUrl, const FString& GameVersionId);
+	void ApplyStatus(EProtokitePlaytestStatus NewStatus, const FString& ProtokiteApiUrl);
 
 	TWeakObjectPtr<UFlockSubsystem> Flock;
 
@@ -766,6 +786,16 @@ private:
 
 	FProtokitePlaytestConfig PlaytestConfig;
 	EProtokitePlaytestConfigState ConfigState = EProtokitePlaytestConfigState::NotFetched;
+
+	/**
+	 * The version naming the playtest this launch asked for, which its sessions, recordings and forms are sent with; once the
+	 * newest playtest has answered, that playtest's. Never the Flock SDK's own unless that is a playtest's.
+	 */
+	FString PlaytestGameVersionId;
+
+	/** The playtest this launch joined, and the API key it was joined with. Outlives a shut-down of the Flock SDK. */
+	FString JoinedPlaytestVersionId;
+	FString JoinedPlaytestApiKey;
 
 	/** Why the last fetch did not load a config, for the warning that reports it; empty otherwise. */
 	FString ConfigFailureMessage;
@@ -882,6 +912,9 @@ private:
 	/** Set once a test video, or a Record Video In Play In Editor recording, has been started this launch, whatever became of it. */
 	bool bTestVideoStartedThisLaunch = false;
 
+	/** Since when a recording has waited for another copy of the game to finish making room; unset while none does. */
+	TOptional<double> WaitingToMakeRoomSince;
+
 	/** Set while a playtest recording is asked for and not yet tried: by the setting, a session started with it, and StartVideoRecording. */
 	bool bPlaytestRecordingAskedFor = false;
 
@@ -890,6 +923,12 @@ private:
 
 	/** Those of them that finished while no session was open, waiting for the next session started. */
 	TArray<TSharedRef<FProtokitePlaytestRecordingRun>> RecordingRunsWaitingForASession;
+
+	/** Those of them being uploaded. One the player takes back meanwhile leaves this list, which stops its next attempt. */
+	TArray<TSharedRef<FProtokitePlaytestRecordingRun>> RecordingRunsBeingUploaded;
+
+	/** The player said no while the playtest's recording was being made: it is deleted once its file is finished. */
+	bool bRecordingInProgressTakenBack = false;
 
 	/** Set once this launch has begun sending forms earlier launches kept, so it is begun exactly once. */
 	bool bStartedSendingKeptForms = false;
@@ -901,7 +940,7 @@ private:
 	TSharedPtr<SProtokitePlaytestFormWidget> FormWidget;
 
 	/** Watches for the key that opens the form. Only alive while there is a form to open. */
-	TSharedPtr<FProtokitePlaytestFormKeyWatcher> FormKeyWatcher;
+	TSharedPtr<IInputProcessor> FormKeyWatcher;
 
 	/** Whether the mouse was already being shown before a panel opened, so closing it can put that back. */
 	bool bCursorWasShownBeforeThePanel = false;
@@ -947,6 +986,7 @@ private:
 
 	/** The session-ended screen, from then until the game instance shuts down; null with no viewport to draw it in. */
 	TSharedPtr<SWidget> SessionEndedScreen;
+	FDelegateHandle LevelLoadedAfterTheEndHandle;
 
 	/** The session timer while it is on screen; null when it is not. */
 	TSharedPtr<SWidget> SessionTimerOnScreen;

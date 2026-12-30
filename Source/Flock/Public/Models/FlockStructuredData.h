@@ -39,8 +39,8 @@ struct FLOCK_API FFlockStructuredData
 
 	/**
 	 * The `data` node exactly as the server sent it, names unchanged, for a reader that needs the server's own names (the wallet's
-	 * currency codes, which the flattening would recase). Kept only when asked for (a player's data row); empty once fields are
-	 * overlaid on the flattened data.
+	 * currency codes, which the flattening would recase). Kept only when asked for (a player's data row). Fields overlaid on the
+	 * flattened data are laid over it too, which leaves it as a plain object under the server's names.
 	 */
 	UPROPERTY()
 	FString WireJson;
@@ -99,6 +99,12 @@ struct FLOCK_API FFlockStructuredData
 	TArray<FString> GetFieldNames() const;
 
 private:
+	/** Sends a value of the row back as the server has it. */
+	friend class FFlockStructBinder;
+
+	/** The data with its fields named as the server names them, those inside an object too; as FlatJson has them without the server's own node. */
+	TSharedPtr<FJsonObject> WithTheServersNames() const;
+
 	/** Parses FlatJson on first use and caches it. Null when FlatJson is empty or unparseable. */
 	TSharedPtr<FJsonObject> ResolveObject() const;
 

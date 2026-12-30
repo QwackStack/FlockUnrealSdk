@@ -65,6 +65,10 @@ public:
 		// before any resolves — the only way to exercise in-flight de-duplication with a fake that would
 		// otherwise complete synchronously. FlushPending() delivers them. Default (immediate) is unchanged.
 		const FFlockHttpResponse Response = Resolve(Request);
+		if (Request.WhenAnswered)
+		{
+			Request.WhenAnswered(Response);
+		}
 		if (bDeferred)
 		{
 			Pending.Add([OnComplete, Response]() { OnComplete(Response); });
@@ -139,6 +143,11 @@ public:
 	{
 		FFlockHttpResponse R; R.Result = EFlockHttpResult::ConnectionError; return R;
 	}
+	/** The connection was made and then lost: the server may have handled the request. */
+	static FFlockHttpResponse Dropped()
+	{
+		FFlockHttpResponse R = Offline(); R.bConnectionDropped = true; return R;
+	}
 	static FFlockHttpResponse Timeout()
 	{
 		FFlockHttpResponse R; R.Result = EFlockHttpResult::Timeout; return R;
@@ -183,6 +192,7 @@ private:
 			}
 			return Route.Sticky;
 		}
-		return Ok(TEXT("{}"));
+		// An unrouted session start is answered as the server does: with nothing in the answer, its retries would run on into the next tests.
+		return Ok(Request.Url.EndsWith(TEXT("analytics/sessions")) ? TEXT("{\"session_id\":\"srv-unrouted\"}") : TEXT("{}"));
 	}
 };

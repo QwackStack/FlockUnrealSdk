@@ -478,34 +478,371 @@ bool FFlockWebCheckoutWalletTest::RunTest(const FString& Parameters)
 	return true;
 }
 
-FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutUnpaidTest, "BuyACheckoutThatEndsUnpaidFailsWithItsReasonAndReportsNothing")
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutUnpaidTest, "BuyACheckoutDeclinedOrExpiredAnswersAtOnceAndIsReportedIfPaidWithinTheHour")
 bool FFlockWebCheckoutUnpaidTest::RunTest(const FString& Parameters)
 {
 	struct FCase { const TCHAR* Status; const TCHAR* Reason; };
 	for (const FCase& Case : { FCase{ FlockPurchaseStatuses::Failed, FlockStoreFailureReasons::PaymentDeclined },
-		FCase{ FlockPurchaseStatuses::Expired, FlockStoreFailureReasons::Expired }, FCase{ FlockPurchaseStatuses::Refunded, FlockStoreFailureReasons::Unknown } })
+		FCase{ FlockPurchaseStatuses::Expired, FlockStoreFailureReasons::Expired } })
 	{
 		FFixture F;
 		F.SignIn(TEXT("player-a"));
 		F.Fake->On(FlockEndpoints::ShopCheckout, FFlockFakeTransport::Ok(Checkout));
 		F.Fake->OnSequence(TEXT("shop/purchases/pur-1"), { FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("pending"))),
-			FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), Case.Status)) });
+			FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), Case.Status)), FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), Case.Status)),
+			FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("paid"))) });
 		F.Connect();
 		TAnswer<TFlockResult<FFlockPurchaseResult>> Bought = F.Buy();
 		F.Tick();
 		F.Tick();
-		if (!TestTrue(FString::Printf(TEXT("%s: answered"), Case.Status), Bought.IsSet()))
+		if (!TestTrue(FString::Printf(TEXT("%s: answered at once"), Case.Status), Bought.IsSet()))
 		{
 			continue;
 		}
 		TestEqual(FString::Printf(TEXT("%s: a store failure"), Case.Status), Bought->Error.Type, EFlockErrorType::Store);
 		TestEqualSensitive(FString::Printf(TEXT("%s: its reason"), Case.Status), Bought->Error.StoreFailureReason, FString(Case.Reason));
-		TestFalse(FString::Printf(TEXT("%s: with a fix"), Case.Status), Bought->Error.Hint.IsEmpty());
-		TestTrue(FString::Printf(TEXT("%s: the fix says what was charged"), Case.Status), Bought->Error.Hint.Contains(TEXT("Nothing was")));
+		TestTrue(FString::Printf(TEXT("%s: its page may still be paid"), Case.Status), Bought->Error.bOutcomeUnknown);
+		TestTrue(FString::Printf(TEXT("%s: the fix says who reports it then"), Case.Status), Bought->Error.Hint.Contains(TEXT("OnPurchaseCompleted")));
 		TestEqual(FString::Printf(TEXT("%s: nothing reported"), Case.Status), F.Completed->Num(), 0);
-		F.Tick();
-		TestEqual(FString::Printf(TEXT("%s: nothing read after it ended"), Case.Status), F.Reads(), 2);
+		F.Tick(59.0);
+		TestEqual(FString::Printf(TEXT("%s: read once a minute from then on"), Case.Status), F.Reads(), 2);
+		F.Tick(1.0);
+		TestEqual(FString::Printf(TEXT("%s: read again after the minute"), Case.Status), F.Reads(), 3);
+		F.Tick(60.0);
+		TestEqual(FString::Printf(TEXT("%s: paid after all, reported once"), Case.Status), *F.Completed, TArray<FString>{ TEXT("sword:pur-1") });
+		F.Tick(60.0);
+		TestEqual(FString::Printf(TEXT("%s: nothing read once paid"), Case.Status), F.Reads(), 4);
+		TestEqual(FString::Printf(TEXT("%s: still reported once"), Case.Status), F.Completed->Num(), 1);
 	}
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutUnpaidForGoodTest, "ACheckoutStillUnpaidAnHourAfterItWasDeclinedIsReadNoMore")
+bool FFlockWebCheckoutUnpaidForGoodTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn(TEXT("player-a"));
+	F.Fake->On(FlockEndpoints::ShopCheckout, FFlockFakeTransport::Ok(Checkout));
+	F.Fake->On(TEXT("shop/purchases/pur-1"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("failed"))));
+	F.Fake->On(FlockEndpoints::PlayerTemplate, FFlockFakeTransport::Ok(
+		TEXT("{\"error\":{\"code\":null},\"response\":{\"message\":null,\"code\":null},\"result\":[{\"id\":\"tpl-wallet\",\"name\":\"currencies\",\"schema\":[],\"data\":[],\"tag\":\"currency\"}]}")));
+	F.Fake->OnSequence(TEXT("player_data?page="), { FFlockFakeTransport::Ok(WalletPage(0)), FFlockFakeTransport::Ok(WalletPage(100)) });
+	F.Connect();
+	TAnswer<TFlockResult<FFlockPurchaseResult>> Bought = F.Buy();
+	F.Tick();
+	TestTrue(TEXT("Declined"), Bought.IsSet() && !Bought->IsSuccess());
+	TAnswer<TFlockResult<FFlockWallet>> Before;
+	F.Sdk->GetPlayerProvider()->GetWallet(Before.Into());
+	for (int32 Minute = 0; Minute < 59; ++Minute)
+	{
+		F.Tick(60.0);
+	}
+	TestEqual(TEXT("Read for the hour"), F.Reads(), 60);
+	F.Tick(60.0);
+	const int32 AfterTheHour = F.Reads();
+	F.Tick(60.0);
+	F.Tick(60.0);
+	TestEqual(TEXT("And no longer"), F.Reads(), AfterTheHour);
+	TestEqual(TEXT("Nothing reported"), F.Completed->Num(), 0);
+	TAnswer<TFlockResult<FFlockWallet>> After;
+	F.Sdk->GetPlayerProvider()->GetWallet(After.Into());
+	TestTrue(TEXT("Paid later than that nobody hears of it, so the next wallet read is the server's"),
+		After.IsSet() && After->IsSuccess() && After->Value.BalanceOf(TEXT("Gems")) == 100);
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutBuyAgainAfterDeclinedTest, "AfterADeclineTheItemCanBeBoughtAgainAndEachPaidCheckoutIsReported")
+bool FFlockWebCheckoutBuyAgainAfterDeclinedTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn(TEXT("player-a"));
+	F.Fake->OnSequence(FlockEndpoints::ShopCheckout, { FFlockFakeTransport::Ok(Checkout),
+		FFlockFakeTransport::Ok(Checkout.Replace(TEXT("pur-1"), TEXT("pur-2"))) });
+	F.Fake->OnSequence(TEXT("shop/purchases/pur-1"), { FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("failed"))),
+		FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("paid"))) });
+	F.Fake->On(TEXT("shop/purchases/pur-2"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-2"), TEXT("paid"))));
+	F.Connect();
+	TAnswer<TFlockResult<FFlockPurchaseResult>> Declined = F.Buy();
+	F.Tick();
+	TestTrue(TEXT("Declined"), Declined.IsSet() && !Declined->IsSuccess());
+	TAnswer<TFlockResult<FFlockPurchaseResult>> Again = F.Buy();
+	F.Tick();
+	TestTrue(TEXT("Bought on the second checkout"), Again.IsSet() && Again->IsSuccess() && Again->Value.PurchaseId == TEXT("pur-2"));
+	F.Tick(60.0);
+	TestEqual(TEXT("Both reported, each once"), *F.Completed, TArray<FString>{ TEXT("sword:pur-2"), TEXT("sword:pur-1") });
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutRefundedWalletTest, "ARefundedCheckoutDropsTheCachedWallet")
+bool FFlockWebCheckoutRefundedWalletTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn(TEXT("player-a"));
+	F.Fake->On(FlockEndpoints::ShopCheckout, FFlockFakeTransport::Ok(Checkout));
+	F.Fake->On(TEXT("shop/purchases/pur-1"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("refunded"))));
+	F.Fake->On(FlockEndpoints::PlayerTemplate, FFlockFakeTransport::Ok(
+		TEXT("{\"error\":{\"code\":null},\"response\":{\"message\":null,\"code\":null},\"result\":[{\"id\":\"tpl-wallet\",\"name\":\"currencies\",\"schema\":[],\"data\":[],\"tag\":\"currency\"}]}")));
+	F.Fake->OnSequence(TEXT("player_data?page="), { FFlockFakeTransport::Ok(WalletPage(100)), FFlockFakeTransport::Ok(WalletPage(0)) });
+	F.Connect();
+	TAnswer<TFlockResult<FFlockPurchaseResult>> Bought = F.Buy();
+	TAnswer<TFlockResult<FFlockWallet>> Before;
+	F.Sdk->GetPlayerProvider()->GetWallet(Before.Into());
+	F.Tick();
+	TAnswer<TFlockResult<FFlockWallet>> After;
+	F.Sdk->GetPlayerProvider()->GetWallet(After.Into());
+	TestTrue(TEXT("What the refund left, not what the payment gave"), After.IsSet() && After->IsSuccess() && After->Value.BalanceOf(TEXT("Gems")) == 0);
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutDeclinedCallbackTest, "WhateverTheGameDoesInADeclinesAnswerTheCheckoutIsLeftInOrder")
+bool FFlockWebCheckoutDeclinedCallbackTest::RunTest(const FString& Parameters)
+{
+	enum class EThen { BuyAgain, Disconnect, SignOut, ShutDown };
+	for (const EThen Then : { EThen::BuyAgain, EThen::Disconnect, EThen::SignOut, EThen::ShutDown })
+	{
+		const FString What = FString::Printf(TEXT("case %d"), static_cast<int32>(Then));
+		FFixture F;
+		F.SignIn(TEXT("player-a"));
+		F.Fake->OnSequence(FlockEndpoints::ShopCheckout, { FFlockFakeTransport::Ok(Checkout),
+			FFlockFakeTransport::Ok(Checkout.Replace(TEXT("pur-1"), TEXT("pur-2"))) });
+		F.Fake->On(TEXT("shop/purchases/pur-1"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("failed"))));
+		F.Fake->On(TEXT("shop/purchases/pur-2"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-2"), TEXT("paid"))));
+		F.Connect();
+		const TSharedRef<int32> Answers = MakeShared<int32>(0);
+		const TAnswer<TFlockResult<FFlockPurchaseResult>> Again;
+		UFlockSubsystem* Sdk = F.Sdk;
+		UFlockStore* Store = F.Connected;
+		Sdk->GetShopProvider()->Purchase(TEXT("sword"), [Sdk, Store, Then, Answers, Again](TFlockResult<FFlockPurchaseResult>)
+		{
+			++*Answers;
+			switch (Then)
+			{
+			case EThen::BuyAgain: Sdk->GetShopProvider()->Purchase(TEXT("sword"), Again.Into()); break;
+			case EThen::Disconnect: Store->Disconnect(); break;
+			case EThen::SignOut: Sdk->GetAuthProvider()->Logout(); break;
+			case EThen::ShutDown: Sdk->ShutdownSdk(); break;
+			}
+		});
+		F.Tick();
+		TestEqual(What + TEXT(": answered once"), *Answers, 1);
+		const int32 Read = F.Reads();
+		if (Then != EThen::ShutDown)
+		{
+			F.Tick(60.0);
+			F.Tick(60.0);
+		}
+		TestEqual(What + TEXT(": still answered once"), *Answers, 1);
+		if (Then == EThen::BuyAgain)
+		{
+			TestTrue(TEXT("The second purchase goes through"), Again.IsSet() && Again->IsSuccess());
+			TestTrue(TEXT("The declined one is still read"), F.Reads() > Read);
+		}
+		else
+		{
+			TestEqual(What + TEXT(": nothing read after it"), F.Reads(), Read);
+		}
+	}
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutHourEndsTest, "ADeclinedCheckoutsHourEndsWithItsSignInAndIsNotStartedAgain")
+bool FFlockWebCheckoutHourEndsTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn(TEXT("player-a"));
+	F.Fake->On(FlockEndpoints::ShopCheckout, FFlockFakeTransport::Ok(Checkout));
+	F.Fake->On(TEXT("shop/purchases/pur-1"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("failed"))));
+	F.Connect();
+	F.Buy();
+	F.Tick();
+	// A list answered while it was still pending neither reads it twice nor starts its hour again.
+	F.Fake->On(TEXT("shop/purchases?"), FFlockFakeTransport::Ok(OpenList({ Purchase(TEXT("pur-1"), TEXT("pending")) })));
+	TAnswer<TFlockResult<FFlockStoreRestore>> Restored;
+	F.Connected->Restore(Restored.Into());
+	F.Tick(60.0);
+	TestEqual(TEXT("One read a minute"), F.Reads(), 2);
+	for (int32 Minute = 0; Minute < 60; ++Minute)
+	{
+		F.Tick(60.0);
+	}
+	const int32 AfterTheHour = F.Reads();
+	F.Connected->Restore(Restored.Into());
+	F.Tick(60.0);
+	F.Tick(60.0);
+	TestEqual(TEXT("A stale list after the hour starts nothing"), F.Reads(), AfterTheHour);
+
+	FFixture G;
+	G.SignIn(TEXT("player-a"));
+	G.Fake->On(FlockEndpoints::ShopCheckout, FFlockFakeTransport::Ok(Checkout));
+	G.Fake->OnSequence(TEXT("shop/purchases/pur-1"), { FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("failed"))), FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("paid"))) });
+	G.Connect();
+	G.Buy();
+	G.Tick();
+	G.SignIn(TEXT("player-b"));
+	G.Tick(60.0);
+	TestEqual(TEXT("Not read for the next player"), G.Reads(), 1);
+	TestEqual(TEXT("Nor reported to them"), G.Completed->Num(), 0);
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutFoundDeclinedTest, "ACheckoutFoundAtSignInThatWasDeclinedIsReportedOncePaid")
+bool FFlockWebCheckoutFoundDeclinedTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.Fake->On(TEXT("shop/purchases?"), FFlockFakeTransport::Ok(OpenList({ Purchase(TEXT("pur-2"), TEXT("pending")) })));
+	F.Fake->OnSequence(TEXT("shop/purchases/pur-2"), { FFlockFakeTransport::Ok(Purchase(TEXT("pur-2"), TEXT("failed"))),
+		FFlockFakeTransport::Ok(Purchase(TEXT("pur-2"), TEXT("paid"))) });
+	F.Connect();
+	F.SignIn(TEXT("player-a"));
+	F.Tick(60.0);
+	TestEqual(TEXT("Declined, nothing reported"), F.Completed->Num(), 0);
+	F.Tick(60.0);
+	TestEqual(TEXT("Reported once paid"), *F.Completed, TArray<FString>{ TEXT("sword:pur-2") });
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutItemReadLateTest, "ACheckoutWhoseItemIsReadAfterThePlayerChangedIsNotReportedToTheNext")
+bool FFlockWebCheckoutItemReadLateTest::RunTest(const FString& Parameters)
+{
+	for (const bool bChanges : { false, true })
+	{
+		FFixture F({ GoldItem });
+		F.ServeItem(Sword);
+		F.Fake->On(TEXT("shop/purchases?"), FFlockFakeTransport::Ok(OpenList({ Purchase(TEXT("pur-2"), TEXT("pending")) })));
+		F.Fake->On(TEXT("shop/purchases/pur-2"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-2"), TEXT("paid"))));
+		F.Connect();
+		F.SignIn(TEXT("player-a"));
+		F.Fake->On(TEXT("shop/purchases?"), FFlockFakeTransport::Ok(OpenList({})));
+		// The paid answer is handed over; the item's own read is held.
+		F.Fake->bDeferred = true;
+		F.Tick(60.0);
+		F.Fake->FlushPending();
+		F.Fake->bDeferred = false;
+		if (bChanges)
+		{
+			F.SignIn(TEXT("player-b"));
+		}
+		F.Fake->FlushPending();
+		TestEqual(bChanges ? TEXT("Not the next player's") : TEXT("Reported to the player who bought it"), F.Completed->Num(), bChanges ? 0 : 1);
+	}
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockRepeatingCallIntervalTest, "ARepeatingCallsShorterIntervalComesForwardAndALongerOneStartsAfterTheNextRequest")
+bool FFlockRepeatingCallIntervalTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn(TEXT("player-a"));
+	int32 Sent = 0;
+	const TSharedPtr<FFlockRepeatingCall> Call = F.Calls().Start<int32>(TEXT("Test"), 10.0,
+		[&Sent](TFunction<void(TFlockResult<int32>)> OnAttempt) -> FFlockRequestHandle
+		{
+			++Sent;
+			OnAttempt(TFlockResult<int32>::Ok(1));
+			return FFlockRequestHandle();
+		}, [](const int32&) {}, [](const FFlockError&) {});
+	F.Tick(4.0);
+	Call->SetIntervalSeconds(60.0);
+	F.Tick(6.0);
+	TestEqual(TEXT("The next one at its time"), Sent, 1);
+	F.Tick(59.0);
+	TestEqual(TEXT("The longer interval after it"), Sent, 1);
+	Call->SetIntervalSeconds(3.0);
+	F.Tick(1.0);
+	TestEqual(TEXT("A shorter one never puts it off"), Sent, 2);
+	F.Tick(3.0);
+	TestEqual(TEXT("Then as often as set"), Sent, 3);
+	Call->SetIntervalSeconds(0.0);
+	F.Tick(3.0);
+	TestEqual(TEXT("Zero is not an interval, so nothing changes"), Sent, 4);
+	Call->Stop();
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutRefundedTest, "BuyACheckoutRefundedWhileItWasReadFailsAndIsReadNoMore")
+bool FFlockWebCheckoutRefundedTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn(TEXT("player-a"));
+	F.Fake->On(FlockEndpoints::ShopCheckout, FFlockFakeTransport::Ok(Checkout));
+	F.Fake->On(TEXT("shop/purchases/pur-1"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("refunded"))));
+	F.Connect();
+	TAnswer<TFlockResult<FFlockPurchaseResult>> Bought = F.Buy();
+	F.Tick();
+	TestTrue(TEXT("A store failure"), Bought.IsSet() && Bought->Error.Type == EFlockErrorType::Store);
+	TestTrue(TEXT("Saying it was delivered and taken back"), Bought.IsSet() && Bought->Error.Hint.Contains(TEXT("took back")));
+	TestEqualSensitive(TEXT("Its reason"), Bought.IsSet() ? Bought->Error.StoreFailureReason : FString(), FString(FlockStoreFailureReasons::Unknown));
+	TestFalse(TEXT("It is over, so nothing is in doubt"), Bought.IsSet() && Bought->Error.bOutcomeUnknown);
+	F.Tick(60.0);
+	F.Tick(60.0);
+	TestEqual(TEXT("Read once"), F.Reads(), 1);
+	TestEqual(TEXT("Nothing reported"), F.Completed->Num(), 0);
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutSeldomTest, "ACheckoutNoCallWaitsForIsReadOnceAMinute")
+bool FFlockWebCheckoutSeldomTest::RunTest(const FString& Parameters)
+{
+	// As set when that is slower than a minute already.
+	for (const TPair<float, double>& Case : { TPair<float, double>(0.f, 60.0), TPair<float, double>(120.f, 120.0) })
+	{
+		FFixture F;
+		F.Fake->On(TEXT("shop/purchases?"), FFlockFakeTransport::Ok(OpenList({ Purchase(TEXT("pur-2"), TEXT("pending")) })));
+		F.Fake->On(TEXT("shop/purchases/pur-2"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-2"), TEXT("pending"))));
+		F.Connect(FString(), Case.Key);
+		F.SignIn(TEXT("player-a"));
+		F.Tick(Case.Value - 1.0);
+		TestEqual(FString::Printf(TEXT("%.0f: not read before"), Case.Value), F.Reads(TEXT("pur-2")), 0);
+		F.Tick(1.0);
+		TestEqual(FString::Printf(TEXT("%.0f: read"), Case.Value), F.Reads(TEXT("pur-2")), 1);
+		F.Tick(Case.Value - 1.0);
+		F.Tick(1.0);
+		TestEqual(FString::Printf(TEXT("%.0f: and again"), Case.Value), F.Reads(TEXT("pur-2")), 2);
+	}
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutFirstHourTest, "ACheckoutACallWaitsForIsReadOftenForItsFirstHourThenOnceAMinute")
+bool FFlockWebCheckoutFirstHourTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn(TEXT("player-a"));
+	F.Fake->On(FlockEndpoints::ShopCheckout, FFlockFakeTransport::Ok(Checkout));
+	F.Fake->On(TEXT("shop/purchases/pur-1"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("pending"))));
+	F.Connect();
+	TAnswer<TFlockResult<FFlockPurchaseResult>> Bought = F.Buy();
+	for (int32 Read = 0; Read < 1200; ++Read)
+	{
+		F.Tick();
+	}
+	TestEqual(TEXT("Every three seconds for the hour"), F.Reads(), 1200);
+	F.Tick(57.0);
+	TestEqual(TEXT("Not after it"), F.Reads(), 1200);
+	F.Tick();
+	TestEqual(TEXT("Once a minute"), F.Reads(), 1201);
+	TestFalse(TEXT("The call still waits"), Bought.IsSet());
+	F.Fake->On(TEXT("shop/purchases/pur-1"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("paid"))));
+	F.Tick(60.0);
+	TestTrue(TEXT("And is answered once paid"), Bought.IsSet() && Bought->IsSuccess());
+	return true;
+}
+
+FLOCK_WEB_CHECKOUT_TEST(FFlockWebCheckoutListedFirstTest, "ACheckoutListedBeforeItsOwnAnswerCameIsReadAsOftenAsItsCallNeeds")
+bool FFlockWebCheckoutListedFirstTest::RunTest(const FString& Parameters)
+{
+	FFixture F;
+	F.SignIn(TEXT("player-a"));
+	F.Fake->On(FlockEndpoints::ShopCheckout, FFlockFakeTransport::Ok(Checkout));
+	F.Fake->On(TEXT("shop/purchases/pur-1"), FFlockFakeTransport::Ok(Purchase(TEXT("pur-1"), TEXT("paid"))));
+	F.Connect();
+	F.Fake->On(TEXT("shop/purchases?"), FFlockFakeTransport::Ok(OpenList({ Purchase(TEXT("pur-1"), TEXT("pending")) })));
+	TAnswer<TFlockResult<FFlockStoreRestore>> Restored;
+	F.Connected->Restore(Restored.Into());
+	TAnswer<TFlockResult<FFlockPurchaseResult>> Bought = F.Buy();
+	F.Tick();
+	TestTrue(TEXT("Read after three seconds, not a minute"), Bought.IsSet() && Bought->IsSuccess());
+	TestEqual(TEXT("Read once"), F.Reads(), 1);
+	TestEqual(TEXT("Reported once"), F.Completed->Num(), 1);
 	return true;
 }
 
@@ -580,12 +917,12 @@ bool FFlockWebCheckoutFoundTest::RunTest(const FString& Parameters)
 	F.SignIn(TEXT("player-a"));
 	const FFlockHttpRequest* Listed = F.LastTo(TEXT("shop/purchases?"));
 	TestTrue(TEXT("The open ones listed at the sign-in"), Listed != nullptr && Listed->Url.Contains(TEXT("status=pending"), ESearchCase::CaseSensitive));
-	F.Tick();
+	F.Tick(60.0);
 	TestEqual(TEXT("Still pending, nothing reported"), F.Completed->Num(), 0);
-	F.Tick();
+	F.Tick(60.0);
 	TestEqual(TEXT("Reported once paid"), F.Completed->Num(), 1);
 	TestTrue(TEXT("With its item"), F.Completed->Num() == 1 && (*F.Completed)[0] == TEXT("sword:pur-2"));
-	F.Tick();
+	F.Tick(60.0);
 	TestEqual(TEXT("Nothing read after it ended"), F.Reads(TEXT("pur-2")), 2);
 	return true;
 }
@@ -738,9 +1075,9 @@ bool FFlockWebCheckoutFoundNotFoundTest::RunTest(const FString& Parameters)
 	F.Fake->On(TEXT("shop/purchases/pur-2"), FFlockFakeTransport::Coded(404, TEXT("shop.purchase_not_found")));
 	F.Connect();
 	F.SignIn(TEXT("player-a"));
-	F.Tick();
-	F.Tick();
-	F.Tick();
+	F.Tick(60.0);
+	F.Tick(60.0);
+	F.Tick(60.0);
 	TestEqual(TEXT("Read once: one listed as open is already saved"), F.Reads(TEXT("pur-2")), 1);
 	TestEqual(TEXT("Nothing reported"), F.Completed->Num(), 0);
 	return true;
@@ -836,7 +1173,7 @@ bool FFlockWebCheckoutStoppedReadTest::RunTest(const FString& Parameters)
 	F.Fake->On(TEXT("shop/purchases?"), FFlockFakeTransport::Ok(OpenList({ Purchase(TEXT("pur-1"), TEXT("pending")) })));
 	TAnswer<TFlockResult<FFlockStoreRestore>> Restored;
 	F.Connected->Restore(Restored.Into());
-	F.Tick();
+	F.Tick(60.0);
 	TestEqual(TEXT("Reported once paid"), F.Completed->Num(), 1);
 	return true;
 }
@@ -1230,7 +1567,7 @@ bool FFlockWebCheckoutNodesExpiredTest::RunTest(const FString& Parameters)
 	F.Tick();
 	TestEqualSensitive(TEXT("The failure pin, once"), Nodes->FiredText(), FString(TEXT("failure")));
 	TestEqualSensitive(TEXT("Its reason is what the Expired node spells"), Nodes->Error.StoreFailureReason, UFlockStoreLibrary::StoreFailureReasonExpired());
-	TestFalse(TEXT("Nothing charged, so nothing in doubt"), Nodes->Error.bOutcomeUnknown);
+	TestTrue(TEXT("Its page may still be paid"), Nodes->Error.bOutcomeUnknown);
 	TestEqual(TEXT("Nothing heard"), Nodes->Completed.Num() + Nodes->NotDelivered.Num(), 0);
 	return true;
 }

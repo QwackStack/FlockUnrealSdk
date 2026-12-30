@@ -118,6 +118,7 @@ TArray<FProtokitePlaytestFormProblem> FProtokitePlaytestFormAnswers::FindProblem
 		{
 			FProtokitePlaytestFormProblem Problem;
 			Problem.FieldId = Field.Id;
+			Problem.Kind = EProtokitePlaytestFormProblemKind::AnswerNeeded;
 			Problem.Message = ProtokitePlaytestPanelTexts::Get(EProtokitePlaytestPanelText::ProblemNeeded, Language);
 			Problems.Add(Problem);
 			continue;
@@ -134,6 +135,7 @@ TArray<FProtokitePlaytestFormProblem> FProtokitePlaytestFormAnswers::FindProblem
 			{
 				FProtokitePlaytestFormProblem Problem;
 				Problem.FieldId = Field.Id;
+				Problem.Kind = EProtokitePlaytestFormProblemKind::RatingOutOfRange;
 				Problem.Message = FString::Format(ProtokitePlaytestPanelTexts::Get(EProtokitePlaytestPanelText::ProblemRating, Language),
 					{ ProtokitePlaytestRatings::Lowest, ProtokitePlaytestRatings::Highest });
 				Problems.Add(Problem);
@@ -153,6 +155,7 @@ TArray<FProtokitePlaytestFormProblem> FProtokitePlaytestFormAnswers::FindProblem
 			{
 				FProtokitePlaytestFormProblem Problem;
 				Problem.FieldId = Field.Id;
+				Problem.Kind = EProtokitePlaytestFormProblemKind::NotAnOption;
 				Problem.Message = ProtokitePlaytestPanelTexts::Get(EProtokitePlaytestPanelText::ProblemOption, Language);
 				Problems.Add(Problem);
 			}

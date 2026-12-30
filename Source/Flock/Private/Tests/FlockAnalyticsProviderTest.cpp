@@ -6,6 +6,16 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Analytics/FlockFileEventCache.h"
+#include "Containers/Ticker.h"
+#include "Http/FlockHttpModuleAdapter.h"
+#include "Http/FlockHttpShutdown.h"
+#include "HttpManager.h"
+#include "HttpModule.h"
+#include "SocketSubsystem.h"
+#include "Sockets.h"
+
+#include "Misc/ScopeExit.h"
 #include "Tests/Support/FlockAnalyticsProviderFixture.h"
 #include "Tests/Support/FlockTestRetries.h"
 
@@ -966,13 +976,14 @@ bool FFlockAnalyticsSessionEndSurvivesAuthTest::RunTest(const FString& Parameter
 	Fix.Provider->StartSession(TEXT("p-1"));
 
 	Fix.OnClose(TEXT("srv-1"), FFlockFakeTransport::Status(401, TEXT("{}")));
+	Fix.Fake->On(TEXT("token/refresh"), FFlockFakeTransport::Status(401, TEXT("{}")));
 	Fix.Provider->EndSession(EFlockSessionEndReason::Logout);
 
 	// A 4xx, but not one to drop the record for: the token went bad, which is temporary.
 	TestEqual(TEXT("kept for the next sign-in"), Fix.EndCache->PendingCount(), 1);
 
-	// The 401 took the session down with it — the provider base tried a silent refresh, the refresh
-	// failed, and a failed refresh clears the tokens. So the record waits for a real sign-in, not
+	// The 401 took the session down with it — the provider base tried a silent refresh, the server
+	// refused it, and a refused refresh clears the tokens. So the record waits for a real sign-in, not
 	// merely for the route to start answering.
 	TestFalse(TEXT("the 401 signed the session out"), Fix.Session->IsAuthenticated());
 
@@ -1546,6 +1557,470 @@ bool FFlockAnalyticsTrackEventSessionConflictTest::RunTest(const FString& Parame
 		TestEqual(TEXT("not retried"), Sessionless.Fake->CountTo(TEXT("analytics/events")), 1);
 		TestEqual(TEXT("dropped"), Sessionless.Provider->GetPendingAnalyticsEventCount(), 0);
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsConflictSplitTest, "Flock.Analytics.Provider.TrackEvent.AConflictCostsOnlyTheEntryThatCausedIt",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsConflictSplitTest::RunTest(const FString& Parameters)
+{
+	const auto Queue = [](FFixture& Fix, const TCHAR* Name, const TCHAR* SessionId)
+	{
+		FFlockSpooledAnalyticsEvent Entry;
+		Entry.Event.PlayerId = TEXT("p-fixture");
+		Entry.Event.EventName = Name;
+		Entry.Event.Timestamp = TEXT("2026-12-01T10:00:00.000Z");
+		Entry.Event.SessionId = SessionId;
+		Fix.EventCache->Enqueue(FFlockAnalyticsJson::SerializeSpooledAnalyticsEvent(Entry));
+	};
+	const FFlockHttpResponse Conflict = FFlockFakeTransport::Coded(409, TEXT("request.conflict"));
+	const FFlockHttpResponse Stored = FFlockFakeTransport::Ok(TEXT("{\"ok\":true}"));
+
+	// Events of three sessions, the second unknown to the server: only its events lose their session id.
+	{
+		FFixture Fix;
+		Fix.Provider->Initialize();
+		Queue(Fix, TEXT("first"), TEXT("srv-known"));
+		Queue(Fix, TEXT("second"), TEXT("srv-gone"));
+		Queue(Fix, TEXT("third"), TEXT("srv-other"));
+		Queue(Fix, TEXT("fourth"), TEXT("srv-gone"));
+		Fix.Fake->OnSequence(TEXT("analytics/events"), { Conflict, Stored, Conflict, Stored });
+		Fix.Provider->Flush();
+		const TArray<TArray<TSharedPtr<FJsonObject>>> Batches = Fix.SentEventBatches();
+		if (!TestEqual(TEXT("Together, then one at a time, the refused one twice"), Batches.Num(), 6))
+		{
+			return false;
+		}
+		TestEqual(TEXT("The first keeps its session"), JsonString(FlockTestAt(Batches[1], 0), TEXT("session_id")), TEXT("srv-known"));
+		TestEqual(TEXT("The second is refused with its own"), JsonString(FlockTestAt(Batches[2], 0), TEXT("session_id")), TEXT("srv-gone"));
+		TestEqual(TEXT("and sent without it"), JsonString(FlockTestAt(Batches[3], 0), TEXT("session_id")), TEXT("<absent>"));
+		TestEqual(TEXT("still the second"), JsonString(FlockTestAt(Batches[3], 0), TEXT("event_name")), TEXT("second"));
+		TestEqual(TEXT("The third keeps its session"), JsonString(FlockTestAt(Batches[4], 0), TEXT("session_id")), TEXT("srv-other"));
+		TestEqual(TEXT("The fourth goes without the refused one at once"), JsonString(FlockTestAt(Batches[5], 0), TEXT("session_id")), TEXT("<absent>"));
+		TestEqual(TEXT("Nothing left"), Fix.Provider->GetPendingAnalyticsEventCount(), 0);
+	}
+
+	// A conflict that is not about a session: only the entry refused alone goes.
+	{
+		FFixture Fix;
+		Fix.Provider->Initialize();
+		Queue(Fix, TEXT("first"), TEXT(""));
+		Queue(Fix, TEXT("second"), TEXT(""));
+		Queue(Fix, TEXT("third"), TEXT(""));
+		Fix.Fake->OnSequence(TEXT("analytics/events"), { Conflict, Stored, Conflict, Stored });
+		Fix.Provider->Flush();
+		const TArray<TArray<TSharedPtr<FJsonObject>>> Batches = Fix.SentEventBatches();
+		TestEqual(TEXT("Together, then each alone"), Batches.Num(), 4);
+		TestEqual(TEXT("The one after the refused one was sent"), Batches.Num() == 4 ? JsonString(FlockTestAt(Batches[3], 0), TEXT("event_name")) : FString(), TEXT("third"));
+	}
+
+	// The log entries too.
+	{
+		FFixture Fix;
+		Fix.Provider->Initialize();
+		Fix.Provider->LogEvent(TEXT("first"));
+		Fix.Provider->LogEvent(TEXT("second"));
+		Fix.Fake->OnSequence(TEXT("log_event"), { Conflict, Conflict, Stored });
+		Fix.Provider->Flush();
+		TestEqual(TEXT("Together, then each alone"), Fix.Fake->CountTo(TEXT("log_event")), 3);
+		TestEqual(TEXT("Nothing left"), Fix.Provider->GetPendingEventCount(), 0);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsWrongAddressTest, "Flock.Analytics.Provider.AWrongApiUrlEmptiesNoQueue",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsWrongAddressTest::RunTest(const FString& Parameters)
+{
+	const TArray<FFlockHttpResponse> NoRoute = { FFlockFakeTransport::Status(404, TEXT("<html>not here</html>")),
+		FFlockFakeTransport::Status(404, TEXT("{\"detail\":{\"code\":\"request.not_found\",\"message\":\"Not Found\"}}")),
+		FFlockFakeTransport::Status(405, TEXT("{\"detail\":\"Method Not Allowed\"}")) };
+	for (const FFlockHttpResponse& Answer : NoRoute)
+	{
+		FFixture Fix;
+		Fix.Provider->Initialize();
+		Fix.Provider->LogEvent(TEXT("diagnostic"));
+		Fix.Provider->TrackEvent(TEXT("gameplay"));
+		FFlockSessionSnapshot End;
+		End.SessionId = TEXT("local-1");
+		End.ServerSessionId = TEXT("srv-9");
+		End.PlayerId = TEXT("p-fixture");
+		Fix.EndCache->Enqueue(FFlockAnalyticsJson::SerializeSnapshot(End));
+		Fix.Fake->On(TEXT("log_event"), Answer);
+		Fix.Fake->On(TEXT("analytics/events"), Answer);
+		Fix.OnClose(TEXT("srv-9"), Answer);
+		Fix.Fake->On(TEXT("log_event"), Answer);
+		for (int32 Time = 0; Time < FFlockAnalyticsProvider::MaxFailedSends + 2; ++Time)
+		{
+			Fix.Provider->Flush();
+		}
+		TestEqual(TEXT("The log entry waits"), Fix.Provider->GetPendingEventCount(), 1);
+		TestEqual(TEXT("The event waits"), Fix.Provider->GetPendingAnalyticsEventCount(), 1);
+		TestEqual(TEXT("The session end waits"), Fix.EndCache->PendingCount(), 1);
+	}
+
+	// Counter-case: the server's own word on the session.
+	FFixture Fix;
+	Fix.Provider->Initialize();
+	FFlockSessionSnapshot End;
+	End.SessionId = TEXT("local-1");
+	End.ServerSessionId = TEXT("srv-9");
+	End.PlayerId = TEXT("p-fixture");
+	Fix.EndCache->Enqueue(FFlockAnalyticsJson::SerializeSnapshot(End));
+	Fix.OnClose(TEXT("srv-9"), FFlockFakeTransport::Status(404, TEXT("{\"detail\":{\"code\":\"request.not_found\",\"message\":\"Session not found\"}}")));
+	Fix.Provider->Flush();
+	TestEqual(TEXT("An end of a session the server does not have goes"), Fix.EndCache->PendingCount(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsWaitEndsTest, "Flock.Analytics.Provider.AnyDeliveryEndsTheLongerWaitAfterAnOutage",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsWaitEndsTest::RunTest(const FString& Parameters)
+{
+	FFlockAnalyticsConfig Config;
+	Config.EventBufferFlushIntervalSeconds = 10.f;
+	Config.HeartbeatIntervalSeconds = 0.f;
+	Config.bTrackFps = false;
+	FFixture Fix(Config);
+	Fix.Provider->Initialize();
+	Fix.Provider->LogEvent(TEXT("one"));
+	Fix.Fake->On(TEXT("log_event"), FFlockFakeTransport::Status(503, TEXT("{}")));
+	Fix.Provider->TickForTesting(11.f);
+	Fix.Provider->TickForTesting(21.f);
+	TestTrue(TEXT("Precondition: the wait grew"), Fix.Provider->GetFlushWaitSecondsForTesting() > 10.f);
+
+	// The game's own flush, still refused: it learned nothing new.
+	Fix.Provider->Flush();
+	TestTrue(TEXT("A failed one leaves the wait"), Fix.Provider->GetFlushWaitSecondsForTesting() > 10.f);
+
+	// One that found another flush on its way says nothing either.
+	Fix.Fake->bDeferred = true;
+	Fix.Provider->Flush();
+	Fix.Provider->Flush();
+	TestTrue(TEXT("Nor does one that sent nothing"), Fix.Provider->GetFlushWaitSecondsForTesting() > 10.f);
+	Fix.Provider->TickForTesting(1000.f);
+	TestTrue(TEXT("Nor a periodic one that sent nothing"), Fix.Provider->GetFlushWaitSecondsForTesting() > 10.f);
+	Fix.Fake->FlushPending();
+	Fix.Fake->bDeferred = false;
+
+	Fix.Fake->On(TEXT("log_event"), FFlockFakeTransport::Ok(TEXT("{}")));
+	Fix.Provider->Flush();
+	TestEqual(TEXT("Precondition: delivered"), Fix.Provider->GetPendingEventCount(), 0);
+	TestEqual(TEXT("Back to the ordinary interval"), Fix.Provider->GetFlushWaitSecondsForTesting(), 0.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsStartOnceTest, "Flock.Analytics.Provider.ASessionStartWhoseAnswerWasLostIsNotSentAgainAtOnce",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsStartOnceTest::RunTest(const FString& Parameters)
+{
+	FFlockAnalyticsConfig Config;
+	Config.HeartbeatIntervalSeconds = 60.f;
+	Config.EventBufferFlushIntervalSeconds = 0.f;
+	Config.bTrackFps = false;
+	const TPair<FFlockHttpResponse, bool> Lost[] = { { FFlockFakeTransport::Timeout(), true }, { FFlockFakeTransport::Dropped(), true },
+		{ FFlockFakeTransport::Offline(), false } };
+	for (const TPair<FFlockHttpResponse, bool>& Answer : Lost)
+	{
+		const bool bReachedTheServer = Answer.Value;
+		FFixture Fix(Config);
+		FFlockRetryPolicy Retries;
+		Retries.MaxRetries = 3;
+		Retries.InitialDelaySeconds = 0.f;
+		Retries.MaxDelaySeconds = 0.f;
+		Fix.Provider = MakeShared<FFlockAnalyticsProvider>(Fix.Client, Retries, MakeShared<FFlockNullLogger>(), Fix.Session, Fix.Events,
+			TEXT("http://x/v1"), Fix.Same(Config), Fix.Deps, TEXT("gv-1"), TEXT("0.7.0"));
+		double Now = 1000.0;
+		Fix.Provider->SetClockForTesting([&Now]() { return Now; });
+		Fix.Provider->Initialize();
+		const auto Starts = [&Fix]() { return Fix.CountMethod(TEXT("POST"), TEXT("analytics/sessions")); };
+		const auto Beat = [&Fix, &Now](double Seconds) { Now += Seconds; Fix.Provider->TickForTesting(static_cast<float>(Seconds)); };
+
+		Fix.OnRegistration(Answer.Key);
+		Fix.Provider->StartSession(TEXT("p-fixture"));
+		for (int32 Frame = 0; Frame < 5; ++Frame)
+		{
+			FTSTicker::GetCoreTicker().Tick(0.1f);
+		}
+		TestEqual(TEXT("Sent once"), Starts(), 1);
+		Fix.OnRegistration(FFlockFakeTransport::Ok(TEXT("{\"session_id\":\"srv-late\"}")));
+		Beat(61.0);
+		if (!bReachedTheServer)
+		{
+			TestEqual(TEXT("One that never reached the server goes at the next heartbeat"), Starts(), 2);
+			continue;
+		}
+		TestEqual(TEXT("The next heartbeat leaves it"), Starts(), 1);
+		// Its end, queued meanwhile, does not register it either.
+		Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
+		Fix.Provider->Flush();
+		TestEqual(TEXT("Nor does its end"), Starts(), 1);
+		TestEqual(TEXT("which waits"), Fix.EndCache->PendingCount(), 1);
+		Beat(61.0);
+		Fix.Provider->Flush();
+		TestEqual(TEXT("Two heartbeats later it goes"), Starts(), 2);
+		TestEqual(TEXT("and is closed"), Fix.CountMethod(TEXT("PATCH"), TEXT("analytics/sessions/srv-late")), 1);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsUnqueuedEndWaitsTest, "Flock.Analytics.Provider.AnEndWithNoQueueWaitsForItsSessionsStartToo",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsUnqueuedEndWaitsTest::RunTest(const FString& Parameters)
+{
+	FFlockAnalyticsConfig Config;
+	Config.HeartbeatIntervalSeconds = 60.f;
+	Config.EventBufferFlushIntervalSeconds = 0.f;
+	Config.bTrackFps = false;
+	const auto Starts = [](const FFixture& Fix) { return Fix.CountMethod(TEXT("POST"), TEXT("analytics/sessions")); };
+	// No automatic retries, so a flush is what sends again.
+	FFlockRetryPolicy NoRetries;
+	NoRetries.MaxRetries = 0;
+	const auto Rebuild = [&Config, &NoRetries](FFixture& Fix)
+	{
+		Fix.Provider = MakeShared<FFlockAnalyticsProvider>(Fix.Client, NoRetries, MakeShared<FFlockNullLogger>(),
+			Fix.Session, Fix.Events, TEXT("http://x/v1"), Fix.Same(Config), Fix.Deps, TEXT("gv-1"), TEXT("0.7.0"));
+		Fix.Provider->Initialize();
+	};
+
+	// The start's answer was lost: the end registers nothing until the wait is over, and then goes with a flush.
+	{
+		FFixture Fix(Config);
+		Fix.Deps.SessionEndCache.Reset();
+		Rebuild(Fix);
+		double Now = 1000.0;
+		Fix.Provider->SetClockForTesting([&Now]() { return Now; });
+		Fix.OnRegistration(FFlockFakeTransport::Timeout());
+		Fix.Provider->StartSession(TEXT("p-fixture"));
+		Fix.OnRegistration(FFlockFakeTransport::Ok(TEXT("{\"session_id\":\"srv-late\"}")));
+		Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
+		Fix.Provider->Flush();
+		TestEqual(TEXT("Lost: not asked for again yet"), Starts(Fix), 1);
+		Now += 121.0;
+		Fix.Provider->Flush();
+		TestEqual(TEXT("Lost: once the wait is over"), Starts(Fix), 2);
+		TestEqual(TEXT("Lost: and closed"), Fix.CountMethod(TEXT("PATCH"), TEXT("analytics/sessions/srv-late")), 1);
+	}
+
+	// The start is still on its way: its answer names the session the end closes.
+	{
+		FFixture Fix(Config);
+		Fix.Deps.SessionEndCache.Reset();
+		Rebuild(Fix);
+		Fix.Fake->bDeferred = true;
+		Fix.Provider->StartSession(TEXT("p-fixture"));
+		Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
+		TestEqual(TEXT("On its way: asked for once"), Starts(Fix), 1);
+		Fix.Fake->bDeferred = false;
+		Fix.Fake->FlushPending();
+		TestEqual(TEXT("On its way: still once"), Starts(Fix), 1);
+		TestEqual(TEXT("On its way: closed"), Fix.CountMethod(TEXT("PATCH"), TEXT("analytics/sessions/")), 1);
+	}
+
+	// The game ends inside the wait. With no queue nothing keeps the end, so it goes now; a queued one waits for the next launch.
+	for (const bool bQueued : { false, true })
+	{
+		for (const bool bEndedBefore : { false, true })
+		{
+			const FString Case = FString::Printf(TEXT("Game ends, queued %d, ended before %d"), bQueued, bEndedBefore);
+			FFixture Fix(Config);
+			if (!bQueued)
+			{
+				Fix.Deps.SessionEndCache.Reset();
+			}
+			Rebuild(Fix);
+			Fix.OnRegistration(FFlockFakeTransport::Timeout());
+			Fix.Provider->StartSession(TEXT("p-fixture"));
+			Fix.OnRegistration(FFlockFakeTransport::Ok(TEXT("{\"session_id\":\"srv-late\"}")));
+			if (bEndedBefore)
+			{
+				Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
+			}
+			Fix.Provider->Shutdown();
+			TestEqual(Case + TEXT(": starts"), Starts(Fix), bQueued ? 1 : 2);
+			TestEqual(Case + TEXT(": closed"), Fix.CountMethod(TEXT("PATCH"), TEXT("analytics/sessions/srv-late")), bQueued ? 0 : 1);
+		}
+	}
+
+	// Its close failed after it was registered: a later flush sends the close again, not the start.
+	{
+		FFixture Fix(Config);
+		Fix.Deps.SessionEndCache.Reset();
+		Rebuild(Fix);
+		double Now = 1000.0;
+		Fix.Provider->SetClockForTesting([&Now]() { return Now; });
+		Fix.OnRegistration(FFlockFakeTransport::Timeout());
+		Fix.Provider->StartSession(TEXT("p-fixture"));
+		Fix.OnRegistration(FFlockFakeTransport::Ok(TEXT("{\"session_id\":\"srv-late\"}")));
+		Fix.OnClose(TEXT("srv-late"), FFlockFakeTransport::Offline());
+		Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
+		Now += 121.0;
+		Fix.Provider->Flush();
+		const int32 ClosesBefore = Fix.CountMethod(TEXT("PATCH"), TEXT("analytics/sessions/srv-late"));
+		TestTrue(TEXT("Precondition: the close was tried"), ClosesBefore > 0);
+		Fix.OnClose(TEXT("srv-late"), FFlockFakeTransport::Ok(TEXT("{}")));
+		Fix.Provider->Flush();
+		TestEqual(TEXT("Close failed: closed by the next flush"), Fix.CountMethod(TEXT("PATCH"), TEXT("analytics/sessions/srv-late")), ClosesBefore + 1);
+		TestEqual(TEXT("Close failed: registered once more only"), Starts(Fix), 2);
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsOwnWaitTest, "Flock.Analytics.Provider.ALostSessionStartHoldsUpNoOtherSession",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsOwnWaitTest::RunTest(const FString& Parameters)
+{
+	FFlockAnalyticsConfig Config;
+	Config.HeartbeatIntervalSeconds = 60.f;
+	Config.EventBufferFlushIntervalSeconds = 0.f;
+	Config.bTrackFps = false;
+	const auto Starts = [](const FFixture& Fix) { return Fix.CountMethod(TEXT("POST"), TEXT("analytics/sessions")); };
+
+	// The next session begins while the first one's start is on its way, and that one's answer is lost.
+	{
+		FFixture Fix(Config);
+		Fix.Provider->Initialize();
+		Fix.OnRegistration(FFlockFakeTransport::Timeout());
+		Fix.Fake->bDeferred = true;
+		Fix.Provider->StartSession(TEXT("p-fixture"));
+		Fix.Provider->StartSession(TEXT("p-fixture"));
+		TestEqual(TEXT("Precondition: one start on its way"), Starts(Fix), 1);
+		Fix.Fake->bDeferred = false;
+		Fix.Fake->FlushPending();
+		TestEqual(TEXT("The running session's start goes once the other's is answered"), Starts(Fix), 2);
+	}
+
+	// The next session registers at once: the first one's end still waits.
+	FFixture Fix(Config);
+	double Now = 1000.0;
+	Fix.Provider->SetClockForTesting([&Now]() { return Now; });
+	Fix.Provider->Initialize();
+	Fix.OnRegistration(FFlockFakeTransport::Timeout());
+	Fix.Provider->StartSession(TEXT("p-fixture"));
+	Fix.OnRegistration(FFlockFakeTransport::Ok(TEXT("{\"session_id\":\"srv-next\"}")));
+	Fix.Provider->StartSession(TEXT("p-fixture"));
+	TestEqual(TEXT("Registered"), Fix.Provider->GetCurrentSessionId(), TEXT("srv-next"));
+	Fix.Provider->Flush();
+	TestEqual(TEXT("The first one is not asked for again yet"), Starts(Fix), 2);
+	Now += 121.0;
+	Fix.Provider->Flush();
+	TestEqual(TEXT("Once its own wait is over"), Starts(Fix), 3);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsNoHeartbeatRegistersTest, "Flock.Analytics.Provider.WithHeartbeatsOffAFailedSessionStartGoesWithAFlush",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsNoHeartbeatRegistersTest::RunTest(const FString& Parameters)
+{
+	FFlockAnalyticsConfig Config;
+	Config.HeartbeatIntervalSeconds = 0.f;
+	Config.EventBufferFlushIntervalSeconds = 10.f;
+	Config.bTrackFps = false;
+	for (const bool bLost : { false, true })
+	{
+		FFixture Fix(Config);
+		double Now = 1000.0;
+		Fix.Provider->SetClockForTesting([&Now]() { return Now; });
+		Fix.Provider->Initialize();
+		Fix.OnRegistration(bLost ? FFlockFakeTransport::Timeout() : FFlockFakeTransport::Offline());
+		Fix.Provider->StartSession(TEXT("p-fixture"));
+		Fix.OnRegistration(FFlockFakeTransport::Ok(TEXT("{\"session_id\":\"srv-late\"}")));
+		Now += 11.0;
+		Fix.Provider->TickForTesting(11.f);
+		TestEqual(TEXT("One that never reached the server is registered by the next flush"), Fix.Provider->GetCurrentSessionId().IsEmpty(), bLost);
+		Now += 60.0;
+		Fix.Provider->TickForTesting(11.f);
+		TestEqual(TEXT("A lost one once its wait is over"), Fix.Provider->GetCurrentSessionId(), TEXT("srv-late"));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsStartSaysWhatWaitsTest, "Flock.Analytics.Provider.ASessionStartSaysItsSdkVersionAndWhatEarlierLaunchesLeft",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsStartSaysWhatWaitsTest::RunTest(const FString& Parameters)
+{
+	const auto StartOf = [](const FFixture& Fix)
+	{
+		TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
+		for (const FFlockHttpRequest& Request : Fix.Fake->Requests)
+		{
+			if (Request.Method == TEXT("POST") && Request.Url.EndsWith(TEXT("analytics/sessions")))
+			{
+				FFlockJsonUtils::TryParseObject(Request.JsonBody, Body);
+			}
+		}
+		return Body;
+	};
+	const auto Count = [](const TSharedPtr<FJsonObject>& Object, const TCHAR* Key)
+	{
+		int32 Value = -1;
+		return Object.IsValid() && FlockTestSpelling::HasMemberSpelled(Object, Key) && Object->TryGetNumberField(Key, Value) ? Value : -1;
+	};
+
+	{
+		FFixture Fix;
+		// Saved by launches before this one, sent by nobody yet.
+		FFlockSpooledAnalyticsEvent Event;
+		Event.Event.PlayerId = TEXT("p-fixture");
+		Event.Event.EventName = TEXT("earlier");
+		Event.Event.Timestamp = TEXT("2026-12-02T10:00:00.000Z");
+		Fix.EventCache->Enqueue(FFlockAnalyticsJson::SerializeSpooledAnalyticsEvent(Event));
+		Fix.EventCache->Enqueue(FFlockAnalyticsJson::SerializeSpooledAnalyticsEvent(Event));
+		FFlockSessionSnapshot End;
+		End.SessionId = TEXT("local-1");
+		End.ServerSessionId = TEXT("srv-9");
+		End.PlayerId = TEXT("p-fixture");
+		End.StartTimeUtc = TEXT("2026-12-01T09:00:00.000Z");
+		End.EndTimeUtc = TEXT("2026-12-01T10:00:00.000Z");
+		Fix.EndCache->Enqueue(FFlockAnalyticsJson::SerializeSnapshot(End));
+		Fix.OnClose(TEXT("srv-9"), FFlockFakeTransport::Offline());
+		Fix.Provider->Initialize();
+		// This launch's own are not what earlier launches left.
+		Fix.Provider->TrackEvent(TEXT("mine"));
+		Fix.Provider->LogEvent(TEXT("mine"));
+		Fix.Provider->StartSession(TEXT("p-fixture"));
+
+		const TSharedPtr<FJsonObject> Body = StartOf(Fix);
+		TestEqual(TEXT("sdk_version"), JsonString(Body, TEXT("sdk_version")), TEXT("0.7.0"));
+		const TSharedPtr<FJsonObject>* Pending = nullptr;
+		if (!TestTrue(TEXT("pending is an object"), FlockTestSpelling::HasMemberSpelled(Body, TEXT("pending")) && Body->TryGetObjectField(TEXT("pending"), Pending)))
+		{
+			return false;
+		}
+		TestEqual(TEXT("events"), Count(*Pending, TEXT("events")), 2);
+		TestEqual(TEXT("log_events"), Count(*Pending, TEXT("log_events")), 0);
+		TestEqual(TEXT("session_ends"), Count(*Pending, TEXT("session_ends")), 1);
+		TestEqual(TEXT("oldest_at"), JsonString(*Pending, TEXT("oldest_at")), TEXT("2026-12-01T10:00:00.000Z"));
+	}
+
+	// A restart: the end of this launch's own session, still on its way, is not what an earlier launch left.
+	{
+		FFixture Fix;
+		Fix.Provider->Initialize();
+		Fix.Provider->StartSession(TEXT("p-fixture"));
+		Fix.Fake->Requests.Reset();
+		Fix.Fake->bDeferred = true;
+		Fix.Provider->StartSession(TEXT("p-fixture"));
+		TestEqual(TEXT("Precondition: the end waits"), Fix.EndCache->PendingCount(), 1);
+		TestEqual(TEXT("Precondition: the start went out"), Fix.CountMethod(TEXT("POST"), TEXT("analytics/sessions")), 1);
+		TestFalse(TEXT("Restarted: no pending"), StartOf(Fix)->HasField(TEXT("pending")));
+	}
+
+	// Nothing waits: left out, not sent empty.
+	FFixture Fix;
+	Fix.Provider->Initialize();
+	Fix.Provider->TrackEvent(TEXT("mine"));
+	Fix.Provider->StartSession(TEXT("p-fixture"));
+	TestEqual(TEXT("sdk_version still"), JsonString(StartOf(Fix), TEXT("sdk_version")), TEXT("0.7.0"));
+	TestFalse(TEXT("No pending"), StartOf(Fix)->HasField(TEXT("pending")));
 	return true;
 }
 
@@ -2313,6 +2788,8 @@ bool FFlockAnalyticsSessionRegisteredOnlyWithAServerIdTest::RunTest(const FStrin
 	Config.bTrackFps = false;
 	FFixture Fix(Config);
 	Fix.Provider->Initialize();
+	double Now = 1000.0;
+	Fix.Provider->SetClockForTesting([&Now]() { return Now; });
 	UFlockEventTestListener* Listener = NewObject<UFlockEventTestListener>();
 	Fix.Events->OnSessionRegistered.AddDynamic(Listener, &UFlockEventTestListener::HandleSessionRegistered);
 
@@ -2326,6 +2803,9 @@ bool FFlockAnalyticsSessionRegisteredOnlyWithAServerIdTest::RunTest(const FStrin
 	TestEqual(TEXT("A 2xx with no id raises nothing"), Listener->SessionRegisteredCount, 0);
 
 	Fix.OnRegistration(FFlockFakeTransport::Ok(TEXT("{\"session_id\":\"srv-healed\"}")));
+	Fix.Provider->TickForTesting(61.f);
+	TestEqual(TEXT("It may have made the session, so the next heartbeat leaves it"), Fix.CountMethod(TEXT("POST"), TEXT("analytics/sessions")), 2);
+	Now += 121.0;
 	Fix.Provider->TickForTesting(61.f);
 	TestEqual(TEXT("The retry that got an id raises it"), Listener->SessionRegisteredCount, 1);
 	TestEqual(TEXT("With that id"), Listener->LastRegisteredServerSessionId, FString(TEXT("srv-healed")));
@@ -2483,6 +2963,295 @@ bool FFlockAnalyticsDiagnosticsFromAnotherThreadTest::RunTest(const FString& Par
 		}
 	}
 	TestTrue(TEXT("The exception keeps the stack walked on the worker"), bExceptionHasItsStack);
+	return true;
+}
+
+namespace
+{
+	/** A server on this machine that gives every request the same answer, on a thread of its own. */
+	struct FOneAnswerServer
+	{
+		FSocket* Listener = nullptr;
+		int32 Port = 0;
+		TAtomic<bool> bStop{ false };
+		TAtomic<int32> Answered{ 0 };
+		TFuture<void> Thread;
+
+		explicit FOneAnswerServer(const FString& Body)
+		{
+			ISocketSubsystem* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+			Listener = Sockets->CreateSocket(NAME_Stream, TEXT("Flock one answer server"), false);
+			const TSharedRef<FInternetAddr> Address = Sockets->CreateInternetAddr();
+			bool bValidIp = false;
+			Address->SetIp(TEXT("127.0.0.1"), bValidIp);
+			Address->SetPort(0);
+			if (Listener == nullptr || !Listener->Bind(*Address) || !Listener->Listen(8))
+			{
+				return;
+			}
+			Port = Listener->GetPortNo();
+			Thread = Async(EAsyncExecution::Thread, [this, Body]()
+			{
+				while (!bStop)
+				{
+					bool bWaiting = false;
+					if (!Listener->WaitForPendingConnection(bWaiting, FTimespan::FromMilliseconds(50)) || !bWaiting)
+					{
+						continue;
+					}
+					if (FSocket* Caller = Listener->Accept(TEXT("Flock one answer caller")))
+					{
+						Answer(*Caller, Body);
+						Caller->Close();
+						ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Caller);
+					}
+				}
+			});
+		}
+
+		~FOneAnswerServer()
+		{
+			bStop = true;
+			if (Thread.IsValid())
+			{
+				Thread.Wait();
+			}
+			if (Listener != nullptr)
+			{
+				Listener->Close();
+				ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Listener);
+			}
+		}
+
+		void Answer(FSocket& Caller, const FString& Body)
+		{
+			// The whole request first: headers, then as many bytes as they say.
+			FString Request;
+			int32 Expected = MAX_int32;
+			const double GiveUpAt = FPlatformTime::Seconds() + 5.0;
+			while (Request.Len() < Expected && FPlatformTime::Seconds() < GiveUpAt)
+			{
+				uint8 Bytes[4096];
+				int32 Read = 0;
+				if (Caller.Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromMilliseconds(50)) && Caller.Recv(Bytes, sizeof(Bytes), Read))
+				{
+					for (int32 Index = 0; Index < Read; ++Index)
+					{
+						Request.AppendChar(static_cast<TCHAR>(Bytes[Index]));
+					}
+				}
+				const int32 End = Request.Find(TEXT("\r\n\r\n"));
+				const int32 Length = Request.Find(TEXT("Content-Length:"));
+				if (End != INDEX_NONE)
+				{
+					Expected = End + 4 + (Length != INDEX_NONE ? FCString::Atoi(*Request.Mid(Length + 15, 12)) : 0);
+				}
+			}
+			const FTCHARToUTF8 Reply(*FString::Printf(TEXT("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"), Body.Len(), *Body));
+			int32 Sent = 0;
+			Caller.Send(reinterpret_cast<const uint8*>(Reply.Get()), Reply.Length(), Sent);
+			++Answered;
+		}
+	};
+}
+
+// ── What the server took leaves the disk without another frame: a phone game in the background runs none, and the next launch sends what is left ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsSentInTheBackgroundTest, "Flock.Analytics.Provider.WhatTheServerTookLeavesTheDiskWithoutAFrame",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsSentInTheBackgroundTest::RunTest(const FString& Parameters)
+{
+	struct FCase
+	{
+		const TCHAR* What;
+		const TCHAR* Queue;
+		const TCHAR* Answer;
+		bool bTaken;
+	};
+	const FCase Cases[] = {
+		{ TEXT("a log entry"), FFlockAnalyticsLaunches::LogEventsQueueName, TEXT("{}"), true },
+		{ TEXT("a gameplay event"), FFlockAnalyticsLaunches::AnalyticsEventsQueueName, TEXT("{}"), true },
+		{ TEXT("a page that is not the server's"), FFlockAnalyticsLaunches::LogEventsQueueName, TEXT("<html>Sign in to the Wi-Fi</html>"), false },
+	};
+	for (const FCase& Case : Cases)
+	{
+		FOneAnswerServer Server(Case.Answer);
+		if (!TestTrue(TEXT("Precondition: a server"), Server.Port > 0))
+		{
+			return false;
+		}
+		FFlockAnalyticsConfig Config;
+		Config.EventBufferFlushIntervalSeconds = 0.f;
+		Config.CacheFlushBatchSize = 1;
+		FFixture Fix(Config);
+		const FString Folder = Fix.Deps.Launches->GetFolder();
+		Fix.Deps.LogEventCache = MakeShared<FFlockFileEventCache>(FFlockAnalyticsLaunches::LogEventsQueueName, 100, Folder);
+		Fix.Deps.AnalyticsEventCache = MakeShared<FFlockFileEventCache>(FFlockAnalyticsLaunches::AnalyticsEventsQueueName, 100, Folder);
+		const TSharedRef<FFlockHttpClient> Client = MakeShared<FFlockHttpClient>(MakeShared<FFlockHttpModuleAdapter>(5.f), MakeShared<FFlockNullLogger>());
+		Fix.Provider = MakeShared<FFlockAnalyticsProvider>(Client, NoRetryPolicy(), MakeShared<FFlockNullLogger>(), Fix.Session, Fix.Events,
+			FString::Printf(TEXT("http://127.0.0.1:%d/v1"), Server.Port), Fix.Same(Config), Fix.Deps, TEXT("gv-1"), TEXT("0.7.0"));
+		Fix.Provider->Initialize();
+		// A coverage notice may wait in the log queue: only the entry under test is wanted.
+		Fix.Deps.LogEventCache->Clear();
+		if (FCString::Strcmp(Case.Queue, FFlockAnalyticsLaunches::LogEventsQueueName) == 0)
+		{
+			Fix.Provider->LogEvent(TEXT("before the player left"));
+			Fix.Provider->LogEvent(TEXT("not in the batch that is sent"));
+		}
+		else
+		{
+			Fix.Provider->TrackEvent(TEXT("level_finished"));
+			Fix.Provider->TrackEvent(TEXT("not_in_the_batch_that_is_sent"));
+		}
+		auto Files = [&Folder, &Case]()
+		{
+			TArray<FString> Found;
+			IFileManager::Get().FindFiles(Found, *FPaths::Combine(Folder, Case.Queue, TEXT("*.json")), true, false);
+			return Found.Num();
+		};
+		TestEqual(FString::Printf(TEXT("%s waits on disk, with another"), Case.What), Files(), 2);
+
+		Fix.Provider->Flush();
+		// No tick from here on: the game thread stands still, as it does in a phone's background.
+		const double Started = FPlatformTime::Seconds();
+		while (FPlatformTime::Seconds() - Started < 10.0 && (Server.Answered == 0 || (Case.bTaken && Files() > 1)))
+		{
+			FPlatformProcess::Sleep(0.02f);
+		}
+		// Long enough for a file that must stay to be deleted, were it.
+		FPlatformProcess::Sleep(0.5f);
+		TestEqual(FString::Printf(TEXT("%s reached the server once"), Case.What), static_cast<int32>(Server.Answered), 1);
+		TestEqual(FString::Printf(TEXT("%s: files a next launch would send"), Case.What), Files(), Case.bTaken ? 1 : 2);
+
+		// The next frame hears the answer as ever.
+		const TSharedPtr<IFlockEventCache> Queue = Fix.Deps.LogEventCache->PendingCount() > 0 ? Fix.Deps.LogEventCache : Fix.Deps.AnalyticsEventCache;
+		TestEqual(TEXT("still counted, as no frame has run"), Queue->PendingCount(), 2);
+		const double Resumed = FPlatformTime::Seconds();
+		while (FPlatformTime::Seconds() - Resumed < 5.0 && Case.bTaken && Queue->PendingCount() > 0)
+		{
+			FTSTicker::GetCoreTicker().Tick(0.02f);
+			FPlatformProcess::Sleep(0.02f);
+		}
+		FTSTicker::GetCoreTicker().Tick(0.02f);
+		TestEqual(FString::Printf(TEXT("%s: waiting after the frames that follow"), Case.What), Queue->PendingCount(), Case.bTaken ? 0 : 2);
+	}
+	return true;
+}
+
+// ── The wait at the game's end hears an answer that came on the engine's own thread, though no frame follows it ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockHttpAnswerHeardAtTheEndTest, "Flock.Http.Client.TheWaitAtTheEndHearsAnAnswerFromAnotherThread",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockHttpAnswerHeardAtTheEndTest::RunTest(const FString& Parameters)
+{
+	FOneAnswerServer Server(TEXT("{}"));
+	if (!TestTrue(TEXT("Precondition: a server"), Server.Port > 0))
+	{
+		return false;
+	}
+	struct FHeardHere
+	{
+		TArray<FString> Answers;
+		TAtomic<bool> bElsewhere{ false };
+	};
+	FFlockHttpModuleAdapter Adapter(5.f);
+	// Every turn's answers are kept for as long as a late one could come.
+	const auto Send = [&Adapter, &Server](const TSharedRef<FHeardHere>& Heard, float SecondsToHear, TFunction<void()> ThenDo, bool bElsewhere = true)
+	{
+		FFlockHttpRequest Request;
+		Request.Method = TEXT("POST");
+		Request.Url = FString::Printf(TEXT("http://127.0.0.1:%d/v1/any"), Server.Port);
+		Request.bHasBody = true;
+		Request.JsonBody = TEXT("{}");
+		if (bElsewhere)
+		{
+			Request.WhenAnswered = [Heard, SecondsToHear](const FFlockHttpResponse&)
+			{
+				Heard->bElsewhere = !IsInGameThread();
+				FPlatformProcess::Sleep(SecondsToHear);
+			};
+		}
+		return Adapter.SendAsync(Request, [Heard, ThenDo](FFlockHttpResponse Response)
+		{
+			Heard->Answers.Add(!IsInGameThread() ? TEXT("another thread") : Response.Result == EFlockHttpResult::Success ? TEXT("success")
+				: Response.Result == EFlockHttpResult::Cancelled ? TEXT("cancelled") : TEXT("failure"));
+			if (ThenDo)
+			{
+				ThenDo();
+			}
+		});
+	};
+	const auto RunFrames = [](const TSharedRef<FHeardHere>& Heard)
+	{
+		const double Started = FPlatformTime::Seconds();
+		while (Heard->Answers.Num() == 0 && FPlatformTime::Seconds() - Started < 8.0)
+		{
+			FTSTicker::GetCoreTicker().Tick(0.02f);
+			FPlatformProcess::Sleep(0.02f);
+		}
+	};
+	{
+		// Longer than the engine's own wait looks away for: it may see the request done while its answer is still being heard.
+		const TSharedRef<FHeardHere> Heard = MakeShared<FHeardHere>();
+		Send(Heard, 0.7f, nullptr);
+		FlockFinishRequestsBeforeShutdown();
+		TestTrue(TEXT("answered on the engine's thread"), Heard->bElsewhere);
+		TestEqual(TEXT("and completed once, on the game thread, before the wait ends"), FString::Join(Heard->Answers, TEXT(",")), FString(TEXT("success")));
+	}
+	for (const bool bElsewhere : { true, false })
+	{
+		// What the answer sends next is waited for too: the next batch of events, or an ordinary request such as a new token's.
+		const TSharedRef<FHeardHere> First = MakeShared<FHeardHere>();
+		const TSharedRef<FHeardHere> Next = MakeShared<FHeardHere>();
+		Send(First, 0.f, [&Send, Next, bElsewhere]() { Send(Next, 0.f, nullptr, bElsewhere); });
+		FlockFinishRequestsBeforeShutdown();
+		TestEqual(TEXT("a request sent by an answer is heard before the wait ends"), FString::Join(Next->Answers, TEXT(",")), FString(TEXT("success")));
+	}
+	// The wait covers every request the engine has open, so the editor's own can make one long. A wait for itself is long every time.
+	constexpr int32 Tries = 3;
+	for (const bool bElsewhere : { true, false })
+	{
+		// A game may shut Flock down from what it does with an answer, which waits for the requests on their way.
+		double Waited = 1.0;
+		for (int32 Try = 0; Try < Tries && Waited >= 1.0; ++Try)
+		{
+			const TSharedRef<FHeardHere> Heard = MakeShared<FHeardHere>();
+			Send(Heard, 0.f, [&Waited]()
+			{
+				const double Started = FPlatformTime::Seconds();
+				FlockFinishRequestsBeforeShutdown();
+				Waited = FPlatformTime::Seconds() - Started;
+			}, bElsewhere);
+			RunFrames(Heard);
+			TestEqual(TEXT("an answer that waits for the others is heard once"), FString::Join(Heard->Answers, TEXT(",")), FString(TEXT("success")));
+		}
+		TestTrue(FString::Printf(TEXT("and does not wait for itself (%.2f s, heard on %s thread)"), Waited, bElsewhere ? TEXT("the engine's") : TEXT("the game")), Waited < 1.0);
+	}
+	{
+		const TSharedRef<FHeardHere> Heard = MakeShared<FHeardHere>();
+		FFlockRequestHandle Handle = Send(Heard, 0.f, nullptr);
+		Handle.Cancel();
+		RunFrames(Heard);
+		FlockFinishRequestsBeforeShutdown();
+		TestEqual(TEXT("a cancelled one is answered once, as cancelled"), FString::Join(Heard->Answers, TEXT(",")), FString(TEXT("cancelled")));
+	}
+	{
+		AddExpectedMessagePlain(TEXT("No URL was specified"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 0);
+		FFlockHttpRequest Refused;
+		Refused.Method = TEXT("GET");
+		Refused.WhenAnswered = [](const FFlockHttpResponse&) {};
+		double Waited = 1.0;
+		for (int32 Try = 0; Try < Tries && Waited >= 1.0; ++Try)
+		{
+			int32 Answers = 0;
+			Adapter.SendAsync(Refused, [&Answers](FFlockHttpResponse) { ++Answers; });
+			const double Started = FPlatformTime::Seconds();
+			FlockFinishRequestsBeforeShutdown();
+			Waited = FPlatformTime::Seconds() - Started;
+			TestEqual(TEXT("a request the engine refuses to start is answered once"), Answers, 1);
+		}
+		TestTrue(FString::Printf(TEXT("and is not waited for (%.2f s)"), Waited), Waited < 1.0);
+	}
 	return true;
 }
 
@@ -2729,6 +3498,7 @@ bool FFlockAnalyticsStoppedRetriesTest::RunTest(const FString& Parameters)
 	};
 
 	const FFlockHttpResponse Unavailable = FFlockFakeTransport::Status(503, TEXT(""));
+	// What a session's start gets here: a 503 may hide a session the server made, so a start is not tried again after one.
 	const FFlockHttpResponse RateLimited = FFlockFakeTransport::Status(429, TEXT(""));
 
 	// Erased by the game when it hears of the end: with no queue that end is not sent.
@@ -2757,7 +3527,7 @@ bool FFlockAnalyticsStoppedRetriesTest::RunTest(const FString& Parameters)
 	// Consent given again while the withdrawn session's registration waits: the new session's goes out at once, and is tried again.
 	{
 		FFixture Again(Config);
-		Again.OnRegistration(FFlockFakeTransport::Status(503, TEXT("")));
+		Again.OnRegistration(RateLimited);
 		Rebuild(Again);
 		Again.Provider->StartSession(TEXT("p-fixture"));
 		Again.Provider->SetConsent(false);
@@ -2820,7 +3590,7 @@ bool FFlockAnalyticsStoppedRetriesTest::RunTest(const FString& Parameters)
 		if (Action.Key != EWhileItWaits::Nothing)
 		{
 			TestEqual(What(TEXT("The registration of a session that ended")), Requests(TEXT("POST"), TEXT("analytics/sessions"),
-				[&](FFixture& Fix) { Fix.OnRegistration(Unavailable); }, StartAndEnd), 1);
+				[&](FFixture& Fix) { Fix.OnRegistration(RateLimited); }, StartAndEnd), 1);
 		}
 
 		// An end whose session never registered: the end registers it first, and that is tried again too.
@@ -2840,7 +3610,7 @@ bool FFlockAnalyticsStoppedRetriesTest::RunTest(const FString& Parameters)
 					{
 						Fix.Provider->StartSession(TEXT("p-fixture"));
 						Fix.Fake->Requests.Reset();
-						Fix.OnRegistration(Unavailable);
+						Fix.OnRegistration(RateLimited);
 						Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
 					}), Expected);
 		}
@@ -2873,7 +3643,7 @@ bool FFlockAnalyticsStoppedRetriesTest::RunTest(const FString& Parameters)
 		if (Action.Key != EWhileItWaits::WithdrawsAndGivesConsentAgain && Action.Key != EWhileItWaits::WithdrawsAfterTheSdkStartedAgain)
 		{
 			TestEqual(What(TEXT("The registration of a running session")), Requests(TEXT("POST"), TEXT("analytics/sessions"),
-				[&](FFixture& Fix) { Fix.OnRegistration(Unavailable); },
+				[&](FFixture& Fix) { Fix.OnRegistration(RateLimited); },
 				[](FFixture& Fix) { Fix.Provider->StartSession(TEXT("p-fixture")); }),
 				Action.Key == EWhileItWaits::WithdrawsConsent ? 1 : 2);
 		}
@@ -2927,6 +3697,152 @@ bool FFlockAnalyticsStoppedRetriesTest::RunTest(const FString& Parameters)
 			TestEqual(What(bQueued ? TEXT("A queued end whose registration was on its way") : TEXT("An unqueued end whose registration was on its way")),
 				Ends, Action.Key == EWhileItWaits::Nothing ? 1 : 0);
 		}
+	}
+	return true;
+}
+
+// ── An answer that changes nothing now is still the player's answer: the next build has to find it ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsUnchangedAnswerIsSavedTest, "Flock.Analytics.Provider.AnAnswerThatChangesNothingNowIsStillSaved",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsUnchangedAnswerIsSavedTest::RunTest(const FString& Parameters)
+{
+	FFlockAnalyticsConfig AsksFirst;
+	AsksFirst.bRequireExplicitConsent = true;
+	{
+		FFixture Collecting;
+		Collecting.Provider->Initialize();
+		FFixture NotAsked(AsksFirst, Collecting.Dir);
+		TestFalse(TEXT("Counter-case: nobody answered, so a build that asks does not collect"), NotAsked.Provider->HasConsent());
+
+		Collecting.Provider->SetConsent(true);
+		FFixture Next(AsksFirst, Collecting.Dir);
+		TestTrue(TEXT("A yes given while already collecting is found by a build that asks"), Next.Provider->HasConsent());
+	}
+	{
+		FFixture SaidNo;
+		SaidNo.Provider->Initialize();
+		SaidNo.Provider->SetConsent(false);
+		SaidNo.Provider->EraseLocalData();
+		SaidNo.Provider->SetConsent(false);
+		FFixture Next(FFlockAnalyticsConfig(), SaidNo.Dir);
+		TestFalse(TEXT("A no given again after an erase is found by a build that does not ask"), Next.Provider->HasConsent());
+	}
+	{
+		FFixture First;
+		First.Provider->Initialize();
+		First.Provider->SetConsent(true);
+		FFixture SecondCopy(FFlockAnalyticsConfig(), First.Dir);
+		SecondCopy.Provider->SetConsent(false);
+		First.Provider->SetConsent(true);
+		FFixture Next(AsksFirst, First.Dir);
+		TestTrue(TEXT("The last answer given stands, whichever running copy of the game heard it"), Next.Provider->HasConsent());
+	}
+	return true;
+}
+
+// ── What an earlier launch queued is not sent while the player's answer is no, or while a build that asks waits for one ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsQueuesWaitForConsentTest, "Flock.Analytics.Provider.WhatAnEarlierLaunchQueuedWaitsForConsent",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsQueuesWaitForConsentTest::RunTest(const FString& Parameters)
+{
+	FFixture Earlier;
+	Earlier.OnRegistration(FFlockFakeTransport::Offline());
+	Earlier.Provider->Initialize();
+	Earlier.Provider->StartSession(TEXT("p-fixture"));
+	Earlier.Provider->LogEvent(TEXT("left behind"));
+	Earlier.Provider->TrackEvent(TEXT("left_behind"));
+	Earlier.Provider->EndSession(EFlockSessionEndReason::Manual);
+
+	enum class EAnswer : uint8 { SavedNo, NoneInABuildThatAsks, Yes };
+	for (const EAnswer Answer : { EAnswer::SavedNo, EAnswer::NoneInABuildThatAsks, EAnswer::Yes })
+	{
+		const FString Dir = TempDir();
+		ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Dir, false, true); };
+		if (Answer != EAnswer::NoneInABuildThatAsks)
+		{
+			FFlockConsentStore(FPaths::Combine(Dir, TEXT("consent.json"))).Save(Answer == EAnswer::Yes);
+		}
+		FFlockAnalyticsConfig Config;
+		Config.bRequireExplicitConsent = Answer == EAnswer::NoneInABuildThatAsks;
+		FFixture Fix(Config, Dir);
+		Fix.Fake->On(TEXT("analytics/events"), FFlockFakeTransport::Ok(TEXT("{}")));
+		const TPair<TSharedPtr<FFlockMemoryEventCache>, TSharedPtr<FFlockMemoryEventCache>> Queues[] = {
+			{ Earlier.Cache, Fix.Cache }, { Earlier.EndCache, Fix.EndCache }, { Earlier.EventCache, Fix.EventCache } };
+		for (const auto& Queue : Queues)
+		{
+			TArray<FString> Handles;
+			TArray<FString> Payloads;
+			Queue.Key->PeekBatch(100, Handles, Payloads);
+			TestTrue(TEXT("Precondition: the earlier launch left something in every queue"), Payloads.Num() > 0);
+			for (const FString& Payload : Payloads)
+			{
+				Queue.Value->Enqueue(Payload);
+			}
+		}
+
+		Fix.Provider->Initialize();
+		Fix.Provider->HandleAuthenticated(TEXT("p-fixture"));
+		Fix.Provider->Flush();
+		const bool bYes = Answer == EAnswer::Yes;
+		const TCHAR* const Routes[] = { TEXT("log_event"), TEXT("analytics/sessions"), TEXT("analytics/events") };
+		for (const TCHAR* Route : Routes)
+		{
+			TestEqual(FString::Printf(TEXT("Sent to %s with answer %d"), Route, static_cast<int32>(Answer)), Fix.Fake->CountTo(Route) > 0, bYes);
+		}
+
+		if (Answer == EAnswer::NoneInABuildThatAsks)
+		{
+			Fix.Provider->SetConsent(true);
+			Fix.Provider->Flush();
+			for (const TCHAR* Route : Routes)
+			{
+				TestTrue(TEXT("Kept until the player agrees, then sent"), Fix.Fake->CountTo(Route) > 0);
+			}
+		}
+	}
+	return true;
+}
+
+// ── Erasing, and withdrawing consent, reach what an earlier launch's disk refused to hand over ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsEraseReachesEndedLaunchesTest, "Flock.Analytics.Provider.ErasingAndWithdrawingReachWhatAnEndedLaunchKept",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsEraseReachesEndedLaunchesTest::RunTest(const FString& Parameters)
+{
+	for (const int32 Case : { 1, 2, 3 })
+	{
+		const FString Dir = TempDir();
+		ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Dir, false, true); };
+		// Two ended launches, both with a queue: the second's entries are moved one by one, and the disk refuses them.
+		for (const TCHAR* Entry : { TEXT("log_events/1789000000001_00000001.json"), TEXT("log_events/1789000000002_00000001.json") })
+		{
+			FFixture::SaveInAnEndedLaunch(Dir, Entry, TEXT("{}"));
+		}
+		FFlockAnalyticsLaunches::SetEntryMoveFailsForTesting([](const FString&) { return true; });
+		FFlockAnalyticsConfig Config;
+		// The first answer in a build that asks, after a build that did not: a no that turns nothing off.
+		Config.bRequireExplicitConsent = Case == 3;
+		FFixture Fix(Config, Dir);
+		FFlockAnalyticsLaunches::SetEntryMoveFailsForTesting(nullptr);
+		Fix.Provider->Initialize();
+		const FString Launches = FFlockAnalyticsLaunches::LaunchesFolderOf(Dir, AnalyticsTestGame);
+		TestEqual(TEXT("Precondition: one ended launch kept its folder beside this one's"), FFlockLaunchFolder::FindFolders(Launches).Num(), 2);
+		// The fixture's queue is in memory, so what this launch would have taken over from the other is put there.
+		Fix.Cache->Enqueue(TEXT("{}"));
+
+		if (Case == 1)
+		{
+			Fix.Provider->EraseLocalData();
+		}
+		else
+		{
+			Fix.Provider->SetConsent(false);
+		}
+		TestEqual(Case == 1 ? TEXT("Erasing takes it") : Case == 2 ? TEXT("Withdrawing takes it") : TEXT("A first no takes it"),
+			FFlockLaunchFolder::FindFolders(Launches).Num(), 1);
+		TestEqual(TEXT("With what this launch took over from it"), Fix.Provider->GetPendingEventCount(), 0);
 	}
 	return true;
 }

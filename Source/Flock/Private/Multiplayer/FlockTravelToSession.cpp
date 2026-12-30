@@ -220,6 +220,11 @@ void FFlockTravels::BeginTheNext()
 	const FTravelRef Travel = Next.ToSharedRef();
 	Next.Reset();
 	Current = Travel;
+	BeginOnceSettled(Travel);
+}
+
+void FFlockTravels::BeginOnceSettled(const FTravelRef& Travel)
+{
 	const TWeakPtr<FFlockTravels> WeakSelf = AsShared();
 	WhenSettled(Travel, [WeakSelf](const FTravelRef& Settled)
 	{
@@ -526,14 +531,23 @@ void FFlockTravels::RelayCouldNotOpen(const FTravelRef& Travel, const FFlockRela
 	PublishForPlayers(Travel, nullptr);
 }
 
+bool FFlockTravels::EndUnlessListening(const FTravelRef& Travel, const TCHAR* When)
+{
+	const FFlockGameNetState State = Travel->Game->Read();
+	if (State.bInAnotherWorld && State.NetMode == NM_ListenServer && State.ListeningPort == Travel->Result.Port)
+	{
+		return false;
+	}
+	Logger->LogWarning(FString::Printf(TEXT("The level %s stopped listening for players %s."), *Travel->Level, When));
+	Complete(Travel, FlockTravelToSessionOutcomes::CouldNotStart);
+	return true;
+}
+
 void FFlockTravels::PublishForPlayers(const FTravelRef& Travel, const TSharedPtr<FFlockRelayConnection>& OnTheRelay)
 {
 	// The game may have stopped its level while the relay opened; a host that is gone is not published.
-	const FFlockGameNetState State = Travel->Game->Read();
-	if (!State.bInAnotherWorld || State.NetMode != NM_ListenServer || State.ListeningPort != Travel->Result.Port)
+	if (EndUnlessListening(Travel, TEXT("while Flock's relay opened, so nothing was published")))
 	{
-		Logger->LogWarning(FString::Printf(TEXT("The level %s stopped listening for players while Flock's relay opened, so nothing was published."), *Travel->Level));
-		Complete(Travel, FlockTravelToSessionOutcomes::CouldNotStart);
 		return;
 	}
 	const TSharedPtr<FFlockMultiplayerSessions> Owner = Sessions.Pin();
@@ -563,6 +577,11 @@ void FFlockTravels::PublishForPlayers(const FTravelRef& Travel, const TSharedPtr
 				Pinned->Game->StopListening();
 			}
 			Self->Fail(Pinned.ToSharedRef(), Answer.Error);
+			return;
+		}
+		// Or while its connection was on its way: nobody can join a level that no longer listens.
+		if (Self->EndUnlessListening(Pinned.ToSharedRef(), TEXT("while its connection was being published, so nobody can join it")))
+		{
 			return;
 		}
 		const UFlockMultiplayerSession* Session = Pinned->Session.Get();
@@ -634,6 +653,12 @@ void FFlockTravels::TookConnection(const FTravelRef& Travel, UFlockMultiplayerSe
 	if (Session == nullptr || Session->HasEnded())
 	{
 		Complete(Travel, FlockTravelToSessionOutcomes::SessionEnded);
+		return;
+	}
+	// The host this player waited for left, and hosting came to it: it hosts, as a travel started now would.
+	if (Session->IsHost())
+	{
+		BeginOnceSettled(Travel);
 		return;
 	}
 	if (!Session->HasConnection())

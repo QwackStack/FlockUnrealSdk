@@ -286,4 +286,29 @@ bool FFlockConfigSnapshotRoundTripTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// A field marked optional on the dashboard has a type ending in '?': its value reads as the same field's without the mark.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockConfigOptionalContainersTest, "Flock.Config.Models.OptionalListsDictionariesAndObjectsReadAsValues",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockConfigOptionalContainersTest::RunTest(const FString& Parameters)
+{
+	FFlockGameConfigSchema Plain;
+	FFlockGameConfigSchema Optional;
+	FString OptionalBody = ConfigBody;
+	for (const TCHAR* Type : { TEXT("int"), TEXT("object"), TEXT("dict"), TEXT("list"), TEXT("string") })
+	{
+		OptionalBody.ReplaceInline(*FString::Printf(TEXT("\"type\":\"%s\""), Type), *FString::Printf(TEXT("\"type\":\"%s?\""), Type), ESearchCase::CaseSensitive);
+	}
+	TestTrue(TEXT("both configs parse"), ParseConfig(ConfigBody, Plain) && ParseConfig(OptionalBody, Optional));
+	TestEqualSensitive(TEXT("the same values"), Optional.Data.ToJsonString(), Plain.Data.ToJsonString());
+	int32 Rare = 0;
+	TestTrue(TEXT("an entry of an optional dictionary reads"), Optional.Data.TryGetInt(TEXT("LootTable.rare_sword"), Rare) && Rare == 5);
+
+	// An optional field with no value is still no value.
+	FFlockGameConfigSchema Unset;
+	TestTrue(TEXT("parses"), ParseConfig(TEXT("{\"id\":\"c\",\"data\":[{\"type\":\"list?\",\"field_name\":\"drops\",\"value\":null}]}"), Unset));
+	TestEqualSensitive(TEXT("null stays null"), Unset.Data.ToJsonString(), FString(TEXT("{\"Drops\":null}")));
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS

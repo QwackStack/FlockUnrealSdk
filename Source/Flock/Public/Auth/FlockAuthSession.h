@@ -173,7 +173,12 @@ private:
 		TArray<TFunction<void()>> Waiters;
 	};
 
-	bool AdoptTokens(const FString& InAccessToken, const FString& InRefreshToken, FString& OutError);
+	/** bSave false keeps them in memory alone. */
+	bool AdoptTokens(const FString& InAccessToken, const FString& InRefreshToken, FString& OutError, bool bSave = true);
+	/** The saved sign-in is another player's: another copy of the game on this machine signed them in. */
+	bool IsAnotherPlayersSignInSaved(const FString& PlayerId) const;
+	/** Whether a renewal's access token is PlayerId's; OutWhy says why not. */
+	static bool IsRenewedTokenOf(const FString& PlayerId, const FString& NewAccessToken, FString& OutWhy);
 	void Persist();
 	/** Ends the sign-in in memory, for a sign-out and a shut-down alike. */
 	void ForgetTokensInMemory();

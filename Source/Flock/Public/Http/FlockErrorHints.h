@@ -57,6 +57,9 @@ public:
 	/** A store call (a price, a restore, a setup check) made with no way to pay real money connected. */
 	static FString ConnectAStoreFirst();
 
+	/** A player whose wallet this Game Version does not have. */
+	static FString NoWalletInThisVersion();
+
 	/** A session that has ended, asked to do something. */
 	static FString FindAnotherSession();
 

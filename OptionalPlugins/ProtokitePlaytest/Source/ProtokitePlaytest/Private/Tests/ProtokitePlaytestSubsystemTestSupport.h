@@ -46,6 +46,9 @@ namespace ProtokitePlaytestSubsystemTesting
 		bool bSavedPlaytestingEnabled;
 		FString SavedProtokiteApiUrl;
 		bool bSavedAskThePlayerForPlaytestConsent;
+		FString SavedPlaytestId;
+		FString SavedPlaytestVersionId;
+		FString SavedResolvedFrom;
 
 		FScopedPlaytestSettings(bool bPlaytestingEnabled, const FString& ProtokiteApiUrl,
 			bool bAskThePlayerForPlaytestConsent = true)
@@ -53,7 +56,11 @@ namespace ProtokitePlaytestSubsystemTesting
 			, bSavedPlaytestingEnabled(Settings->bPlaytestingEnabled)
 			, SavedProtokiteApiUrl(Settings->ProtokiteApiUrl)
 			, bSavedAskThePlayerForPlaytestConsent(Settings->bAskThePlayerForPlaytestConsent)
+			, SavedPlaytestId(Settings->PlaytestId)
+			, SavedPlaytestVersionId(Settings->ResolvedPlaytestVersionId)
+			, SavedResolvedFrom(Settings->ResolvedFromPlaytestId)
 		{
+			ChoosePlaytest(FString(), FString(), FString());
 			Settings->bPlaytestingEnabled = bPlaytestingEnabled;
 			Settings->ProtokiteApiUrl = ProtokiteApiUrl;
 			Settings->bAskThePlayerForPlaytestConsent = bAskThePlayerForPlaytestConsent;
@@ -64,6 +71,15 @@ namespace ProtokitePlaytestSubsystemTesting
 			Settings->bPlaytestingEnabled = bSavedPlaytestingEnabled;
 			Settings->ProtokiteApiUrl = SavedProtokiteApiUrl;
 			Settings->bAskThePlayerForPlaytestConsent = bSavedAskThePlayerForPlaytestConsent;
+			ChoosePlaytest(SavedPlaytestId, SavedResolvedFrom, SavedPlaytestVersionId);
+		}
+
+		/** Playtest ID and what it was resolved to, the way the editor leaves them. */
+		void ChoosePlaytest(const FString& PlaytestId, const FString& ResolvedFrom, const FString& VersionId) const
+		{
+			Settings->PlaytestId = PlaytestId;
+			Settings->ResolvedFromPlaytestId = ResolvedFrom;
+			Settings->ResolvedPlaytestVersionId = VersionId;
 		}
 	};
 
@@ -187,14 +203,16 @@ namespace ProtokitePlaytestSubsystemTesting
 		}
 	};
 
-	inline FFlockInitConfig MakeFlockConfig(const FString& GameVersionId = ProtokitePlaytestFixtures::GameVersionId)
+	/** Named as a playtest's version unless a test says otherwise, so its version ID is the one Protokite is asked with. */
+	inline FFlockInitConfig MakeFlockConfig(const FString& GameVersionId = ProtokitePlaytestFixtures::GameVersionId,
+		const FString& GameVersion = FString(TEXT("pt-")) + ProtokitePlaytestFixtures::TestId)
 	{
 		FFlockInitConfig Config;
 		// Nothing in these tests signs in, so nothing is sent to Flock; the address is unreachable all the same.
 		Config.ApiUrl = TEXT("http://127.0.0.1:9");
 		Config.ApiKey = TEXT("secret");
 		Config.GameId = TEXT("protokite-playtest-test");
-		Config.GameVersion = TEXT("1.2.3");
+		Config.GameVersion = GameVersion;
 		Config.GameVersionId = GameVersionId;
 		return Config;
 	}
@@ -209,7 +227,7 @@ namespace ProtokitePlaytestSubsystemTesting
 	 */
 	struct FPlaytestFixture
 	{
-		UGameInstance* GameInstance = NewObject<UGameInstance>(GetTransientPackage());
+		UGameInstance* GameInstance;
 		UFlockSubsystem* Flock = NewObject<UFlockSubsystem>(GameInstance);
 		UProtokitePlaytestSubsystem* Playtest = NewObject<UProtokitePlaytestSubsystem>(GameInstance);
 		TSharedRef<FProtokitePlaytestFakeTransport> Transport = MakeShared<FProtokitePlaytestFakeTransport>();
@@ -230,7 +248,9 @@ namespace ProtokitePlaytestSubsystemTesting
 		TSharedRef<uint64> EngineFrameNumber = MakeShared<uint64>(0);
 
 		explicit FPlaytestFixture(bool bTurnRetriesOff = true, bool bUseTestIdentitySources = true,
-			EProtokitePlaytestConsentChoice PlayersConsent = EProtokitePlaytestConsentChoice::VideoAndPlayData)
+			EProtokitePlaytestConsentChoice PlayersConsent = EProtokitePlaytestConsentChoice::VideoAndPlayData,
+			UGameInstance* RunningGameInstance = nullptr)
+			: GameInstance(RunningGameInstance != nullptr ? RunningGameInstance : NewObject<UGameInstance>(GetTransientPackage()))
 		{
 			// The fixture stands in for a player who has already said what this playtest may collect, so a test that is
 			// not about that question sees the playtest run. A test about it hands in another answer, NotAnswered
@@ -282,12 +302,12 @@ namespace ProtokitePlaytestSubsystemTesting
 		}
 
 		/** Follows the Flock SDK and initializes it, which reaches Ready with the default answers. */
-		void StartFlock()
+		void StartFlock(const FFlockInitConfig& Config = MakeFlockConfig())
 		{
 			Playtest->FollowFlockLifecycleForTesting(Flock);
 			// What earlier launches left is gone through on a worker thread; a test starts recording once that is done.
 			Playtest->WaitUntilRecordingsFolderFinishedForTesting();
-			Flock->InitializeWithConfig(MakeFlockConfig());
+			Flock->InitializeWithConfig(Config);
 		}
 
 		/** Announces a Flock session reaching the server, the way the Flock SDK does. */

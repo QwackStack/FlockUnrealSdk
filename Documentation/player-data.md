@@ -86,15 +86,16 @@ Sdk->GetPlayerProvider()->GetWallet([](TFlockResult<FFlockWallet> Wallet)
   current with the wallet it answers; `ClearCache()` reads it afresh. A money call whose outcome is unknown drops the
   cached rows, so the next read asks the server.
 - **No wallet is a failure** (`Validation`): the server makes a player's wallet when the player registers, from the Game
-  Version's currency template, so a player who registered before that template existed, or under another Game Version,
-  has none.
+  Version's currency template, and moves it to a new Game Version when the player signs in there. So a player who registered
+  under another Game Version gets theirs by signing in again, and one who registered before any currency template existed has none.
 - In Blueprint, ask the wallet with *Wallet Balance Of*, *Wallet Holds* and *Can Afford* (under *Flock | Shop*).
 
 ## Things worth knowing
 
 - **"My data" needs a signed-in player.** `GetMyDataByTemplate` / `ByTag` resolve the current player and
   fail with a Validation error when signed out. The first call paginates *all* of that player's rows and
-  caches them, so asking for a second template afterwards costs nothing.
+  caches them, so asking for a second template afterwards costs nothing. A template with no row in that cache is asked for
+  again each time, so a record made after the first read is found; offline that answer is the empty record.
 - **No row is not an error.** A player who has never written to a template comes back as a success with
   an empty record (empty `Id`), not a failure — check `Id` rather than the result flag.
 - **A ban is always fetched fresh** and is never cached, because it can change server-side at any moment.

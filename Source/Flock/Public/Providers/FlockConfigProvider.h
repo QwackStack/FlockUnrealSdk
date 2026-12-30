@@ -69,6 +69,9 @@ public:
 	/** How long a config's player read is not sent again after it got no answer (30 seconds). */
 	void SetPlayerReadPauseAfterNoAnswerForTesting(double Seconds) { PlayerReadPauseAfterNoAnswerSeconds = Seconds; }
 
+protected:
+	virtual void ForgetWhatIsInMemory() override;
+
 private:
 	FString MakeUrl(const FString& Path) const { return FString::Printf(TEXT("%s/%s"), *VersionedApiUrl, *Path); }
 
@@ -124,8 +127,6 @@ private:
 	/** When a config's player read, which got no answer, may be sent again; until then the saved copy, else the game's read, answers. */
 	TMap<FString, FDateTime> PlayerReadsPausedUntil;
 	int32 PlayerConfigsSignIn = -1;
-	/** Counts ClearCache calls, so a player's read on its way when one ran keeps nothing. */
-	int32 Clears = 0;
 	/** The sign-in last warned that the server got no Game Version, so the warning comes once a sign-in. */
 	int32 WarnedOfNoGameVersionSignIn = -1;
 	double PlayerReadPauseAfterNoAnswerSeconds = 30.0;

@@ -782,6 +782,9 @@ bool FFlockNodesConstantsTest::RunTest(const FString& Parameters)
 		{ L::RelayConnectionValueRelayServer(), TEXT("relay_server") },
 		{ L::RefusedReasonNoJoinToken(), TEXT("no_join_token") },
 		{ L::RefusedReasonJoinTokenInvalid(), TEXT("join_token_invalid") },
+		{ L::SessionEndReasonKicked(), TEXT("kicked") },
+		{ L::ReplacementSearchOpen(), TEXT("open") }, { L::ReplacementSearchFilled(), TEXT("filled") }, { L::ReplacementSearchCancelled(), TEXT("cancelled") },
+		{ L::ReplacementSearchExpired(), TEXT("expired") }, { L::ReplacementSearchEnded(), TEXT("ended") },
 		{ L::RefusedReasonAlreadyConnected(), TEXT("already_connected") },
 		{ L::RefusedReasonFlockUnreachable(), TEXT("flock_unreachable") },
 		{ L::RefusedReasonSessionEnded(), TEXT("session_ended") },
@@ -813,6 +816,86 @@ bool FFlockNodesConstantsTest::RunTest(const FString& Parameters)
 	FFlockMatchmakingResult Result;
 	Result.Outcome = TEXT("Matched");
 	TestFalse(TEXT("Is Matched reads the spelling letter for letter"), L::IsMatched(Result));
+	return true;
+}
+
+FLOCK_NODES_TEST(FFlockNodesFindSessionTest, "Session.HostWithSettings_Browse_JoinById_QuickJoin_Update_Kick_NewCode_AndTheQueues")
+bool FFlockNodesFindSessionTest::RunTest(const FString& Parameters)
+{
+	Matchmaking::FMatchmakingFixture F;
+	F.SignIn(Matchmaking::PlayerA);
+	FFlockFakeSessionServer& Server = *F.Server->Sessions;
+	const FFlockFakeSessionServer::FSessionRef Theirs = Server.HostedBy(Matchmaking::PlayerB);
+	Theirs->bPublic = true;
+
+	auto Browse = [&F](FNodes& Nodes, int32 Limit)
+	{
+		UFlockBrowseSessionsAction* Action = Nodes.Keep(UFlockBrowseSessionsAction::BrowseSessions(nullptr, FString(), FString(), 1, Limit));
+		Action->OnSuccess.AddDynamic(Nodes.Listener.Get(), &UFlockMultiplayerNodeTestListener::SessionsListed);
+		Action->OnFailure.AddDynamic(Nodes.Listener.Get(), &UFlockMultiplayerNodeTestListener::SessionsNotListed);
+		Action->ActivateWithProviderForTesting(&*F.Provider);
+	};
+	FNodes Listed;
+	Browse(Listed, 20);
+	TestTrue(TEXT("browse: success, with the session"), Listed->FiredText() == TEXT("success") && Listed->Listed.Items.Num() == 1 && Listed->Listed.Items[0].Id == Theirs->Id);
+	FNodes NotListed;
+	Browse(NotListed, 51);
+	TestEqualSensitive(TEXT("browse refused: failure"), NotListed->FiredText(), FString(TEXT("failure")));
+
+	FNodes ById;
+	ById.Session(UFlockSessionAction::JoinSessionById(nullptr, Theirs->Id))->ActivateWithProviderForTesting(&*F.Provider);
+	TestTrue(TEXT("join by id"), ById->FiredText() == TEXT("success") && ById->Session == F.HeldSession() && Theirs->IsSeated(Matchmaking::PlayerA));
+
+	FNodes Quick;
+	Quick.Session(UFlockSessionAction::QuickJoinSession(nullptr, FFlockMultiplayerSessionSettings().SetMap(TEXT("Sand"))))->ActivateWithProviderForTesting(&*F.Provider);
+	TestTrue(TEXT("quick join: hosts when none fits"), Quick->FiredText() == TEXT("success") && Quick->Session != nullptr && Quick->Session->IsHost());
+
+	FNodes Hosted;
+	Hosted.Session(UFlockSessionAction::HostSessionWithSettings(nullptr, FFlockMultiplayerSessionSettings().SetMap(TEXT("Dust"))))->ActivateWithProviderForTesting(&*F.Provider);
+	UFlockMultiplayerSession* Session = Hosted->Session;
+	if (!TestTrue(TEXT("host with settings"), Hosted->FiredText() == TEXT("success") && Session != nullptr && Session->GetMap() == TEXT("Dust")))
+	{
+		return false;
+	}
+	const FFlockFakeSessionServer::FSessionRef Served = Server.ById(Session->GetId()).ToSharedRef();
+	FNodes Updated;
+	Updated.Session(UFlockSessionAction::UpdateSession(nullptr, Session, FFlockMultiplayerSessionSettings().SetPublic(true)))->Activate();
+	TestTrue(TEXT("update"), Updated->FiredText() == TEXT("success") && Session->IsPublic());
+	Server.Joins(Served, Matchmaking::PlayerC);
+	FNodes Kicked;
+	Kicked.Session(UFlockSessionAction::KickFromSession(nullptr, Session, Matchmaking::PlayerC))->Activate();
+	TestTrue(TEXT("kick"), Kicked->FiredText() == TEXT("success") && !Served->IsSeated(Matchmaking::PlayerC));
+	FNodes Coded;
+	Coded.Session(UFlockSessionAction::NewSessionJoinCode(nullptr, Session))->Activate();
+	TestTrue(TEXT("a new join code"), Coded->FiredText() == TEXT("success") && Session->GetJoinCode() == Served->Code);
+	Served->MatchId = TEXT("01MATCH");
+	Served->MatchPlayers = 2;
+	FNodes Refilled;
+	Refilled.Session(UFlockSessionAction::FindReplacementPlayers(nullptr, Session, 90))->Activate();
+	TestTrue(TEXT("find replacement players"), Refilled->FiredText() == TEXT("success") && Session->GetReplacementSearch().Status == TEXT("open")
+		&& Server.RequestsTo(FFlockFakeSessionServer::ERoute::FindReplacements).Last().JsonBody == TEXT("{\"time_limit_seconds\":90}"));
+	FNodes Stopped;
+	Stopped.Session(UFlockSessionAction::StopFindingReplacementPlayers(nullptr, Session))->Activate();
+	TestTrue(TEXT("stop finding them"), Stopped->FiredText() == TEXT("success") && Session->GetReplacementSearch().Status == TEXT("cancelled"));
+	FNodes NoSession;
+	NoSession.Session(UFlockSessionAction::UpdateSession(nullptr, nullptr, FFlockMultiplayerSessionSettings().SetPublic(true)))->Activate();
+	TestTrue(TEXT("no session given: failure"), NoSession->FiredText() == TEXT("failure") && NoSession->Error.Type == EFlockErrorType::Validation);
+
+	F.PartyOf(Matchmaking::PlayerA, { Matchmaking::PlayerB });
+	UFlockParty* Party = F.MyParty(*this);
+	FNodes ForParty;
+	ForParty.Session(UFlockSessionAction::PartyHostSession(nullptr, Party, FFlockMultiplayerSessionSettings()))->Activate();
+	TestTrue(TEXT("party host"), ForParty->FiredText() == TEXT("success") && ForParty->Session == F.HeldSession() && ForParty->Session->GetPlayers().Num() == 2);
+	FNodes NoParty;
+	NoParty.Session(UFlockSessionAction::PartyHostSession(nullptr, nullptr, FFlockMultiplayerSessionSettings()))->Activate();
+	TestTrue(TEXT("no party given: failure, with the fix"), NoParty->FiredText() == TEXT("failure") && NoParty->Error.Hint == FFlockErrorHints::PassAHeldParty());
+
+	FNodes Queues;
+	UFlockGetMatchmakingQueuesAction* Ask = Queues.Keep(UFlockGetMatchmakingQueuesAction::GetMatchmakingQueues(nullptr));
+	Ask->OnSuccess.AddDynamic(Queues.Listener.Get(), &UFlockMultiplayerNodeTestListener::QueuesListed);
+	Ask->OnFailure.AddDynamic(Queues.Listener.Get(), &UFlockMultiplayerNodeTestListener::QueuesNotListed);
+	Ask->ActivateWithProviderForTesting(&*F.Provider);
+	TestTrue(TEXT("the queues"), Queues->FiredText() == TEXT("success") && Queues->Queues.Num() == 2 && Queues->Queues[0].Name == Matchmaking::FServer::Duel);
 	return true;
 }
 

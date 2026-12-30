@@ -58,6 +58,20 @@ namespace
 			TEXT(R"BODY({"detail":{"code":"multiplayer.invalid_join_token","message":"Join token is not valid"}})BODY") },
 		{ 500, EFlockErrorType::Network, TEXT("multiplayer.join_code_unavailable"), EFlockErrorCode::MultiplayerJoinCodeUnavailable,
 			TEXT(R"BODY({"detail":{"code":"multiplayer.join_code_unavailable","message":"Could not allocate a join code, try again"}})BODY") },
+		{ 400, EFlockErrorType::Validation, TEXT("multiplayer.cannot_kick_host"), EFlockErrorCode::MultiplayerCannotKickHost,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.cannot_kick_host","message":"The host cannot be kicked; leave or hand over hosting instead"}})BODY") },
+		{ 403, EFlockErrorType::Auth, TEXT("multiplayer.kicked"), EFlockErrorCode::MultiplayerKicked,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.kicked","message":"You were removed from this session and cannot rejoin it"}})BODY") },
+		{ 409, EFlockErrorType::Network, TEXT("multiplayer.max_players_below_seated"), EFlockErrorCode::MultiplayerMaxPlayersBelowSeated,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.max_players_below_seated","message":"max_players cannot go below the number of players seated"}})BODY") },
+		{ 409, EFlockErrorType::Network, TEXT("multiplayer.session_closed"), EFlockErrorCode::MultiplayerSessionClosed,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.session_closed","message":"This session is not accepting players"}})BODY") },
+		{ 404, EFlockErrorType::Network, TEXT("multiplayer.backfill_not_found"), EFlockErrorCode::MultiplayerBackfillNotFound,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.backfill_not_found","message":"No backfill request is open for this session"}})BODY") },
+		{ 409, EFlockErrorType::Network, TEXT("multiplayer.backfill_unavailable"), EFlockErrorCode::MultiplayerBackfillUnavailable,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.backfill_unavailable","message":"Only a session formed by a matchmaking queue can be backfilled"}})BODY") },
+		{ 409, EFlockErrorType::Network, TEXT("multiplayer.no_open_seats"), EFlockErrorCode::MultiplayerNoOpenSeats,
+			TEXT(R"BODY({"detail":{"code":"multiplayer.no_open_seats","message":"The session already holds 4 of the queue's 4 players"}})BODY") },
 		{ 429, EFlockErrorType::Network, TEXT("multiplayer.mint_rate_limited"), EFlockErrorCode::MultiplayerMintRateLimited,
 			TEXT(R"BODY({"detail":{"code":"multiplayer.mint_rate_limited","message":"This player has requested relay credentials too frequently"}})BODY") },
 		{ 404, EFlockErrorType::Network, TEXT("multiplayer.not_a_participant"), EFlockErrorCode::MultiplayerNotAParticipant,
@@ -104,8 +118,8 @@ bool FFlockMultiplayerRefusalsParseTest::RunTest(const FString& Parameters)
 	const TSharedRef<FFlockFakeTransport> Fake = MakeShared<FFlockFakeTransport>();
 	const TSharedRef<FFlockHttpClient> Client = MakeShared<FFlockHttpClient>(Fake, MakeShared<FFlockNullLogger>());
 
-	TestEqual(TEXT("one row for each of the 30 multiplayer codes, and a second for a party too large for a team"),
-		static_cast<int32>(UE_ARRAY_COUNT(MultiplayerRefusals)), 31);
+	TestEqual(TEXT("one row for each of the 37 multiplayer codes, and a second for a party too large for a team"),
+		static_cast<int32>(UE_ARRAY_COUNT(MultiplayerRefusals)), 38);
 
 	for (const FMultiplayerRefusal& Refusal : MultiplayerRefusals)
 	{

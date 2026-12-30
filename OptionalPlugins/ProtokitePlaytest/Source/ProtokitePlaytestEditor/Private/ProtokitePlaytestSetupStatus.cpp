@@ -3,6 +3,7 @@
 #include "ProtokitePlaytestSetupStatus.h"
 
 #include "Config/FlockConfig.h"
+#include "ProtokitePlaytestIdLookup.h"
 #include "ProtokitePlaytestSettings.h"
 #include "ProtokitePlaytestStatus.h"
 
@@ -17,11 +18,41 @@ FProtokitePlaytestSetupInput FProtokitePlaytestSetupInput::FromProjectSettings()
 	Input.bPlaytestingEnabled = Playtest->bPlaytestingEnabled;
 	Input.ProtokiteApiUrl = Playtest->ProtokiteApiUrl;
 	Input.bAskThePlayerForPlaytestConsent = Playtest->bAskThePlayerForPlaytestConsent;
+	Input.PlaytestId = Playtest->PlaytestId;
+	Input.PlaytestVersionId = Playtest->GetPlaytestVersionId();
+	Input.bPlaytestIdResolvedWithTheseFlockSettings = !FProtokitePlaytestIdLookup::NeedsResolving(*Playtest, *Flock);
 	Input.FlockGameVersion = Flock->GameVersion;
 	Input.bFlockAnalyticsEnabled = Flock->bAnalyticsEnabled;
 	Input.bFlockAnalyticsAutoStartSession = Flock->bAnalyticsAutoStartSession;
 	Input.bFlockAnalyticsRequireExplicitConsent = Flock->bAnalyticsRequireExplicitConsent;
 	return Input;
+}
+
+TOptional<FProtokitePlaytestSetupFinding> FProtokitePlaytestSetupStatus::FindWhatIsWrongWithPlaytestId(const FProtokitePlaytestSetupInput& Input)
+{
+	if (Input.PlaytestId.TrimStartAndEnd().IsEmpty() || (!Input.PlaytestVersionId.IsEmpty() && Input.bPlaytestIdResolvedWithTheseFlockSettings))
+	{
+		return TOptional<FProtokitePlaytestSetupFinding>();
+	}
+	FProtokitePlaytestSetupFinding Finding;
+	Finding.Fix = EProtokitePlaytestSetupFix::OpenPlaytestSettings;
+	if (Input.PlaytestVersionId.IsEmpty())
+	{
+		Finding.Id = TEXT("Playtest.PlaytestIdNotResolved");
+		Finding.Severity = EProtokitePlaytestSetupSeverity::StopsPlaytesting;
+		Finding.Title = LOCTEXT("PlaytestIdNotResolved", "Playtest ID is not resolved to a playtest");
+		Finding.Detail = FText::Format(LOCTEXT("PlaytestIdNotResolvedDetail", "Playtest ID is '{0}', and the editor has not found that playtest through Flock, so a build joins no playtest, not even the game's newest. The log says what Flock answered. Copy the ID again from the playtest's page in Protokite, check the Flock SDK's API URL and API Key, and open the project while Flock can be reached; or empty Playtest ID, with an ordinary Game Version, to join the game's newest playtest."),
+			FText::FromString(Input.PlaytestId));
+	}
+	else
+	{
+		Finding.Id = TEXT("Playtest.PlaytestIdResolvedForAnotherGame");
+		Finding.Severity = EProtokitePlaytestSetupSeverity::Warning;
+		Finding.Title = LOCTEXT("PlaytestIdForAnotherGame", "Playtest ID was resolved with other Flock SDK settings");
+		Finding.Detail = FText::Format(LOCTEXT("PlaytestIdForAnotherGameDetail", "Playtest ID '{0}' was found with another API URL or API Key than the Flock SDK has now, and another game or server does not have that playtest. The editor looks for it again when it can reach Flock, and the log says what Flock answered."),
+			FText::FromString(Input.PlaytestId));
+	}
+	return Finding;
 }
 
 TArray<FProtokitePlaytestSetupFinding> FProtokitePlaytestSetupStatus::Evaluate(const FProtokitePlaytestSetupInput& Input)
@@ -59,16 +90,27 @@ TArray<FProtokitePlaytestSetupFinding> FProtokitePlaytestSetupStatus::Evaluate(c
 		Findings.Add(Finding);
 	}
 
-	// An empty Game Version is the Flock SDK's own finding, and it stops the SDK starting at all, so it is not repeated.
-	if (!Input.FlockGameVersion.IsEmpty() && !Input.FlockGameVersion.StartsWith(PlaytestVersionPrefix, ESearchCase::CaseSensitive))
+	// Which playtest a build joins: the one Playtest ID names, whatever Game Version says; then a Game Version that is a
+	// playtest's own name; then the newest. An empty Game Version is the Flock SDK's own finding, so it is not repeated.
+	if (const TOptional<FProtokitePlaytestSetupFinding> PlaytestId = FindWhatIsWrongWithPlaytestId(Input))
 	{
+		Findings.Add(PlaytestId.GetValue());
+	}
+	else if (Input.PlaytestId.TrimStartAndEnd().IsEmpty() && !Input.FlockGameVersion.IsEmpty()
+		&& !UProtokitePlaytestSettings::IsAPlaytestVersionName(Input.FlockGameVersion))
+	{
+		// Meant as a playtest's name and not one letter for letter: the build joins the newest playtest instead of that one.
+		const bool bMeantAsAPlaytests = Input.FlockGameVersion.TrimStart().StartsWith(PlaytestVersionPrefix, ESearchCase::IgnoreCase);
 		FProtokitePlaytestSetupFinding Finding;
-		Finding.Id = TEXT("Playtest.NotAPlaytestVersion");
-		Finding.Severity = EProtokitePlaytestSetupSeverity::Warning;
-		Finding.Title = LOCTEXT("NotPlaytestVersion", "Game Version is not a playtest's version");
-		Finding.Detail = FText::Format(LOCTEXT("NotPlaytestVersionDetail", "The Flock SDK's Game Version is '{0}'. Protokite links a playtest to a version it names {1} followed by the test's id, and a build carrying any other version finds no playtest. Protokite's test page shows that version's ID: set Game Version to its name, {1}<test id>, and the Flock SDK resolves the ID itself. An ID written straight into the settings file is replaced whenever the Flock SDK resolves Game Version again."),
-			FText::FromString(Input.FlockGameVersion), FText::FromString(PlaytestVersionPrefix));
-		Finding.Fix = EProtokitePlaytestSetupFix::OpenFlockSettings;
+		Finding.Id = bMeantAsAPlaytests ? FName(TEXT("Playtest.NotAPlaytestVersion")) : FName(TEXT("Playtest.JoinsTheNewestPlaytest"));
+		Finding.Severity = bMeantAsAPlaytests ? EProtokitePlaytestSetupSeverity::Warning : EProtokitePlaytestSetupSeverity::Info;
+		Finding.Title = bMeantAsAPlaytests ? LOCTEXT("NotPlaytestVersion", "Game Version is not a playtest's name, letter for letter")
+			: LOCTEXT("JoinsTheNewest", "Builds join the game's newest playtest");
+		Finding.Detail = bMeantAsAPlaytests
+			? FText::Format(LOCTEXT("NotPlaytestVersionDetail", "The Flock SDK's Game Version is '{0}'. Protokite names a playtest's version {1}<test id>, with {1} in small letters and nothing before it, so this one names no playtest and a build joins the game's newest instead. Paste the ID from the playtest's page in Protokite into Playtest ID, and set Game Version back to the game's own version."),
+				FText::FromString(Input.FlockGameVersion), FText::FromString(PlaytestVersionPrefix))
+			: LOCTEXT("JoinsTheNewestDetail", "Playtest ID is empty, so a build joins whichever of the game's playtests is newest when it starts. To keep a build on one playtest, paste the ID from its page in Protokite into Playtest ID. Game Version stays the game's own either way.");
+		Finding.Fix = EProtokitePlaytestSetupFix::OpenPlaytestSettings;
 		Findings.Add(Finding);
 	}
 

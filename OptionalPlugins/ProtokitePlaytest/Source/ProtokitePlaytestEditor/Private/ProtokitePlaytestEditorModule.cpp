@@ -2,7 +2,9 @@
 
 #include "Config/FlockConfig.h"
 #include "Editor.h"
+#include "ProtokitePlaytestEditorLog.h"
 #include "ProtokitePlaytestFormLogos.h"
+#include "ProtokitePlaytestIdLookup.h"
 #include "ProtokitePlaytestSettings.h"
 #include "ProtokitePlaytestSetupStatus.h"
 #include "ISettingsModule.h"
@@ -10,8 +12,10 @@
 #include "Logging/TokenizedMessage.h"
 #include "Misc/App.h"
 #include "Modules/ModuleManager.h"
+#include "UObject/UObjectGlobals.h"
+#include "UObject/UnrealType.h"
 
-DEFINE_LOG_CATEGORY_STATIC(LogProtokitePlaytestEditor, Log, All);
+DEFINE_LOG_CATEGORY(LogProtokitePlaytestEditor);
 
 #define LOCTEXT_NAMESPACE "ProtokitePlaytestEditor"
 
@@ -99,27 +103,91 @@ namespace
 	}
 }
 
+namespace
+{
+	/** Finds the playtest Playtest ID names, when it is set and not found yet with these Flock SDK settings. */
+	void ResolvePlaytestIdIfNeeded()
+	{
+		if (!FApp::IsUnattended() && !IsRunningCommandlet()
+			&& FProtokitePlaytestIdLookup::NeedsResolving(*GetDefault<UProtokitePlaytestSettings>(), *GetDefault<UFlockConfig>()))
+		{
+			FProtokitePlaytestIdLookup::ResolveTheProjects();
+		}
+	}
+
+	void HandleSettingChanged(UObject* Object, FPropertyChangedEvent& Change)
+	{
+		// Not while a value is still being dragged or typed: only once it is set.
+		if (Object == nullptr || (Change.ChangeType & EPropertyChangeType::Interactive) != 0)
+		{
+			return;
+		}
+		const FName Changed = Change.GetMemberPropertyName();
+		const bool bPlaytestId = Object->IsA<UProtokitePlaytestSettings>() && Changed == GET_MEMBER_NAME_CHECKED(UProtokitePlaytestSettings, PlaytestId);
+		const bool bWhereItIsLookedUp = Object->IsA<UFlockConfig>()
+			&& (Changed == GET_MEMBER_NAME_CHECKED(UFlockConfig, ApiUrl) || Changed == GET_MEMBER_NAME_CHECKED(UFlockConfig, ApiKey));
+		if (bPlaytestId || bWhereItIsLookedUp)
+		{
+			ResolvePlaytestIdIfNeeded();
+		}
+	}
+
+	/**
+	 * Says in the packaging log that the build joins no playtest, or another game's. Never stops the build, and said whatever
+	 * Enable Playtesting is: an ID that was typed was meant.
+	 */
+	void WarnWhilePackagingAboutPlaytestId()
+	{
+		if (!IsRunningCookCommandlet())
+		{
+			return;
+		}
+		if (const TOptional<FProtokitePlaytestSetupFinding> Finding = FProtokitePlaytestSetupStatus::FindWhatIsWrongWithPlaytestId(FProtokitePlaytestSetupInput::FromProjectSettings()))
+		{
+			UE_LOG(LogProtokitePlaytestEditor, Warning, TEXT("%s. %s"), *Finding->Title.ToString(), *Finding->Detail.ToString());
+		}
+	}
+}
+
 /**
- * The playtest plugin's editor half: it says what in the project's settings stands in a playtest's way, and records the
- * feedback form's images for packaging.
+ * The playtest plugin's editor half: it finds the playtest Playtest ID names, says what in the project's settings stands in
+ * a playtest's way, and records the feedback form's images for packaging.
  */
 class FProtokitePlaytestEditorModule : public IModuleInterface
 {
 public:
 	virtual void StartupModule() override
 	{
-		PlayStartedHandle = FEditorDelegates::PostPIEStarted.AddStatic(&SayWhatStandsInThePlaytestsWay);
+		PlayStartedHandle = FEditorDelegates::PostPIEStarted.AddLambda([](const bool bIsSimulating)
+		{
+			SayWhatStandsInThePlaytestsWay(bIsSimulating);
+			ResolvePlaytestIdIfNeeded();
+		});
+		EditorInitializedHandle = FEditorDelegates::OnEditorInitialized.AddLambda([](double) { ResolvePlaytestIdIfNeeded(); });
+		// Each settings object's own event: a settings page raises no other.
+		PlaytestSettingChangedHandle = GetMutableDefault<UProtokitePlaytestSettings>()->OnSettingChanged().AddStatic(&HandleSettingChanged);
+		FlockSettingChangedHandle = GetMutableDefault<UFlockConfig>()->OnSettingChanged().AddStatic(&HandleSettingChanged);
 		RecordTheFeedbackFormsImagesForPackaging();
+		WarnWhilePackagingAboutPlaytestId();
 	}
 
 	virtual void ShutdownModule() override
 	{
 		FEditorDelegates::PostPIEStarted.Remove(PlayStartedHandle);
 		PlayStartedHandle.Reset();
+		FEditorDelegates::OnEditorInitialized.Remove(EditorInitializedHandle);
+		if (UObjectInitialized())
+		{
+			GetMutableDefault<UProtokitePlaytestSettings>()->OnSettingChanged().Remove(PlaytestSettingChangedHandle);
+			GetMutableDefault<UFlockConfig>()->OnSettingChanged().Remove(FlockSettingChangedHandle);
+		}
 	}
 
 private:
 	FDelegateHandle PlayStartedHandle;
+	FDelegateHandle EditorInitializedHandle;
+	FDelegateHandle PlaytestSettingChangedHandle;
+	FDelegateHandle FlockSettingChangedHandle;
 };
 
 IMPLEMENT_MODULE(FProtokitePlaytestEditorModule, ProtokitePlaytestEditor)

@@ -349,14 +349,58 @@ protected:
 	 */
 	const TSharedPtr<FFlockSnapshotStore>& GetSnapshotStore() const { return SnapshotStore; }
 
-	/** Drops a whole category's snapshots (e.g. on a provider ClearCache). No-op without a store. */
+	/** Drops a whole category's snapshots (on a provider's ClearCache): an answer already on its way is then kept nowhere. */
 	void DeleteSnapshotCategory(const FString& Category)
 	{
+		KeptAnswers->bHoldsOfflineAnswer = false;
+		DeleteSnapshotScope(GetSnapshotScope(Category));
+	}
+
+	/** The same for one scope within a category, as a player's own; what is in memory is left alone. */
+	void DeleteSnapshotScope(const FString& Scope)
+	{
+		++KeptAnswers->Clears;
 		if (SnapshotStore.IsValid())
 		{
-			SnapshotStore->DeleteScope(GetSnapshotScope(Category));
+			SnapshotStore->DeleteScope(Scope);
 		}
 	}
+
+	/** Counts the clears. A read whose answer is kept without FetchWithSnapshot keeps it only when this has not moved since it was sent. */
+	int32 GetClears() const { return KeptAnswers->Clears; }
+
+	/**
+	 * Called at the top of every read that looks in memory: what the device's copy answered while the server could not be
+	 * reached is forgotten once the server answers again, so it is asked. Until it does memory goes on answering, and the
+	 * request that found no server is sent again now and then to find out.
+	 */
+	void ForgetAnswersReadOffline()
+	{
+		if (!KeptAnswers->bHoldsOfflineAnswer || !IsServerReachable())
+		{
+			return;
+		}
+		if (Client->IsWaitingToReachServer() && KeptAnswers->AskAgain && !KeptAnswers->bAskingAgain)
+		{
+			KeptAnswers->bAskingAgain = true;
+			KeptAnswers->AskAgain([Weak = TWeakPtr<FKeptAnswers>(KeptAnswers)]()
+			{
+				if (const TSharedPtr<FKeptAnswers> Kept = Weak.Pin())
+				{
+					Kept->bAskingAgain = false;
+				}
+			});
+		}
+		if (!Client->IsWaitingToReachServer())
+		{
+			KeptAnswers->bHoldsOfflineAnswer = false;
+			KeptAnswers->AskAgain = nullptr;
+			ForgetWhatIsInMemory();
+		}
+	}
+
+	/** Forgets the answers a fetch's Keep put in memory, never the device's copies. A provider that passes a Keep overrides it. */
+	virtual void ForgetWhatIsInMemory() {}
 
 	/**
 	 * Runs Operation and snapshots its success under "<version>/<Category>"/Key, serving the cached value
@@ -364,23 +408,28 @@ protected:
 	 * -> one attempt then cache on a non-permanent failure; no cache -> full retry budget, failure
 	 * propagates. A permanent failure (a 4xx that is an authoritative answer, e.g. a deleted config)
 	 * propagates even with a cache. Without a store this is a plain Execute.
+	 *
+	 * Keep, called before OnComplete, puts an answer in the provider's memory: the server's, unless the cache was cleared while
+	 * it was on its way (it is then not snapshotted either), and the device's copy only while the server cannot be reached.
 	 */
 	template <typename T>
 	FFlockRequestHandle FetchWithSnapshot(const FString& Category, const FString& Key,
-		FFlockRetryHandler::FOperation<T> Operation, const FString& Context, TFunction<void(TFlockResult<T>)> OnComplete)
+		FFlockRetryHandler::FOperation<T> Operation, const FString& Context, TFunction<void(TFlockResult<T>)> OnComplete,
+		TFunction<void(const T&)> Keep = nullptr)
 	{
-		return FetchAtScope<T>(GetSnapshotScope(Category), Key, MoveTemp(Operation), Context, MoveTemp(OnComplete));
+		return FetchAtScope<T>(GetSnapshotScope(Category), Key, MoveTemp(Operation), Context, MoveTemp(OnComplete), MoveTemp(Keep));
 	}
 
 	/** FetchWithSnapshot for a list result (TArray<T>). Same policy; array (de)serialization for the cache. */
 	template <typename T>
 	FFlockRequestHandle FetchListWithSnapshot(const FString& Category, const FString& Key,
-		FFlockRetryHandler::FOperation<TArray<T>> Operation, const FString& Context, TFunction<void(TFlockResult<TArray<T>>)> OnComplete)
+		FFlockRetryHandler::FOperation<TArray<T>> Operation, const FString& Context, TFunction<void(TFlockResult<TArray<T>>)> OnComplete,
+		TFunction<void(const TArray<T>&)> Keep = nullptr)
 	{
 		return FetchSnapshotCore<TArray<T>>(GetSnapshotScope(Category), Key, MoveTemp(Operation), Context,
 			[](const TArray<T>& Value, FString& Out) { return FFlockJsonUtils::ArrayToPlainJson(Value, Out); },
 			[](const FString& In, TArray<T>& Out) { return FFlockJsonUtils::ArrayFromPlainJson(In, Out); },
-			MoveTemp(OnComplete));
+			MoveTemp(OnComplete), MoveTemp(Keep));
 	}
 
 	/**
@@ -389,12 +438,13 @@ protected:
 	 */
 	template <typename T>
 	FFlockRequestHandle FetchAtScope(const FString& Scope, const FString& Key,
-		FFlockRetryHandler::FOperation<T> Operation, const FString& Context, TFunction<void(TFlockResult<T>)> OnComplete)
+		FFlockRetryHandler::FOperation<T> Operation, const FString& Context, TFunction<void(TFlockResult<T>)> OnComplete,
+		TFunction<void(const T&)> Keep = nullptr)
 	{
 		return FetchSnapshotCore<T>(Scope, Key, MoveTemp(Operation), Context,
 			[](const T& Value, FString& Out) { return FFlockJsonUtils::StructToPlainJson(Value, Out); },
 			[](const FString& In, T& Out) { return FFlockJsonUtils::PlainJsonToStruct(In, Out); },
-			MoveTemp(OnComplete));
+			MoveTemp(OnComplete), MoveTemp(Keep));
 	}
 
 	/** True when the server is considered reachable (default: always). */
@@ -426,6 +476,17 @@ protected:
 	FFlockRetryHandler RetryHandler;
 
 private:
+	/** What the answers in this provider's memory rest on, shared so an answer landing after the provider is gone is safe. */
+	struct FKeptAnswers
+	{
+		int32 Clears = 0;
+		/** Memory holds an answer the device's copy gave while the server could not be reached. */
+		bool bHoldsOfflineAnswer = false;
+		/** Sends once more the request whose answer came from the device's copy, and calls back when it is over. */
+		TFunction<void(TFunction<void()>)> AskAgain;
+		bool bAskingAgain = false;
+	};
+
 	/**
 	 * The one place the three-branch snapshot policy lives; the public fetches are thin type wrappers that
 	 * supply the (de)serialization for a single struct or a list. Serialize/Deserialize round-trip the
@@ -435,9 +496,11 @@ private:
 	FFlockRequestHandle FetchSnapshotCore(const FString& Scope, const FString& Key,
 		FFlockRetryHandler::FOperation<TValue> Operation, const FString& Context,
 		TFunction<bool(const TValue&, FString&)> Serialize, TFunction<bool(const FString&, TValue&)> Deserialize,
-		TFunction<void(TFlockResult<TValue>)> OnComplete)
+		TFunction<void(TFlockResult<TValue>)> OnComplete, TFunction<void(const TValue&)> Keep)
 	{
 		const TSharedPtr<FFlockSnapshotStore> Store = SnapshotStore;
+		const TSharedRef<FKeptAnswers> Kept = KeptAnswers;
+		const int32 ClearsWhenSent = Kept->Clears;
 		// An empty scope is treated as "no cache", never as a location. SanitizeScope culls empty segments and
 		// falls back to Sanitize(""), which is "_", so an empty scope would otherwise resolve to <Root>/_/ —
 		// outside any game-version directory, shared by every caller that got there, and unreachable by the
@@ -445,8 +508,32 @@ private:
 		// empty when no player is signed in, and this is what makes that safe rather than merely intended.
 		if (!Store.IsValid() || Scope.IsEmpty())
 		{
-			return Execute<TValue>(MoveTemp(Operation), MoveTemp(OnComplete), Context);
+			return Execute<TValue>(MoveTemp(Operation),
+				[OnComplete, Keep, Kept, ClearsWhenSent](TFlockResult<TValue> Result)
+				{
+					if (Result.bSuccess && Keep && Kept->Clears == ClearsWhenSent)
+					{
+						Keep(Result.Value);
+					}
+					if (OnComplete)
+					{
+						OnComplete(Result);
+					}
+				},
+				Context);
 		}
+
+		// The device's copy is kept only while the server cannot be reached, and marked, so it is forgotten once it can be.
+		const TFunction<bool()> Reachable = ReachabilityProbe;
+		const TFunction<void(const TValue&)> KeepOffline = [Keep, Kept, ClearsWhenSent, Reachable, Operation](const TValue& Value)
+		{
+			if (Keep && Kept->Clears == ClearsWhenSent && Reachable && !Reachable())
+			{
+				Keep(Value);
+				Kept->bHoldsOfflineAnswer = true;
+				Kept->AskAgain = [Operation](TFunction<void()> Done) { Operation([Done](TFlockResult<TValue>) { Done(); }); };
+			}
+		};
 
 		FString Cached;
 		const bool bHasCache = Store->TryRead(Scope, Key, Cached);
@@ -458,6 +545,7 @@ private:
 			if (Deserialize(Cached, Value))
 			{
 				Logger->LogWarning(FString::Printf(TEXT("%s: serving cached snapshot (no connectivity)"), *Context));
+				KeepOffline(Value);
 				if (OnComplete)
 				{
 					OnComplete(TFlockResult<TValue>::Ok(Value));
@@ -471,14 +559,23 @@ private:
 		const int32 RetryBudget = bHasCache ? 0 : -1;
 		const TSharedRef<IFlockLogger> Log = Logger;
 		return Execute<TValue>(MoveTemp(Operation),
-			[OnComplete, Store, Scope, Key, Serialize, Deserialize, Cached, bHasCache, Context, Log](TFlockResult<TValue> Result)
+			[OnComplete, Keep, KeepOffline, Kept, ClearsWhenSent, Store, Scope, Key, Serialize, Deserialize, Cached, bHasCache, Context, Log](
+				TFlockResult<TValue> Result)
 			{
 				if (Result.bSuccess)
 				{
-					FString Payload;
-					if (Serialize(Result.Value, Payload))
+					// Answered across a clear: it may be older than what made the clear, so its caller hears it and nothing keeps it.
+					if (Kept->Clears == ClearsWhenSent)
 					{
-						Store->Write(Scope, Key, Payload);
+						FString Payload;
+						if (Serialize(Result.Value, Payload))
+						{
+							Store->Write(Scope, Key, Payload);
+						}
+						if (Keep)
+						{
+							Keep(Result.Value);
+						}
 					}
 					if (OnComplete)
 					{
@@ -498,6 +595,7 @@ private:
 					if (Deserialize(Cached, Value))
 					{
 						Log->LogWarning(FString::Printf(TEXT("%s: serving cached snapshot (couldn't reach server)"), *Context));
+						KeepOffline(Value);
 						if (OnComplete)
 						{
 							OnComplete(TFlockResult<TValue>::Ok(Value));
@@ -517,6 +615,7 @@ private:
 	TSharedPtr<FFlockSnapshotStore> SnapshotStore;
 	FString GameVersionId;
 	TFunction<bool()> ReachabilityProbe;
+	const TSharedRef<FKeptAnswers> KeptAnswers = MakeShared<FKeptAnswers>();
 };
 
 /**
@@ -546,7 +645,7 @@ struct FLOCK_API FFlockCallOriginScope
 
 /**
  * Marks the calls dispatched while it is open as asking for a refusal with this server code (FFlockExpectedAnswer), then
- * restores the previous one. Only the store setup check opens one, around its made-up receipt.
+ * restores the previous one. The store setup check opens one around its made-up receipt, and the playtest plugin around its lookup by name.
  */
 struct FLOCK_API FFlockExpectedAnswerScope
 {

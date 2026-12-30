@@ -168,9 +168,9 @@ public:
 	bool bAnalyticsRequireExplicitConsent = false;
 
 	/**
-	 * The platform name sent when a session starts. Leave empty to send the engine's platform name (Windows,
-	 * Android and so on). Set it when the store matters more than the operating system, for example steam for a
-	 * Steam build. A value that starts or ends with a space is not used, and the engine's platform name is sent.
+	 * The platform name sent when a session starts, and as flock_platform on every event. Leave empty to send the
+	 * engine's platform name (Windows, Android; events send windows, android). Set it when the store matters more than
+	 * the operating system, for example steam for a Steam build. A value that starts or ends with a space is not used.
 	 */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Analytics", meta = (DisplayName = "Session Platform"))
 	FString AnalyticsSessionPlatform;

@@ -82,8 +82,8 @@ Removing the binding in `EndPlay` is tidy rather than required: a destroyed hand
   `OnSessionRegistered` follows once the server has answered, with the local id and the server's id, which is
   the one every other record of the session is filed under. It fires once per session, never for a session
   that ended before the server answered, and it is not replayed: if you bind after a session registered, read
-  `GetAnalyticsSessionId()` instead. With **Analytics Heartbeat Interval** at 0, a start call that failed is not
-  retried while the session runs, so it does not fire for that session.
+  `GetAnalyticsSessionId()` instead. A start call that failed is sent again at a heartbeat, or with a flush when
+  **Analytics Heartbeat Interval** is 0; with the flush interval at 0 too, it does not fire for that session.
 - **The notification events are fetch-derived, not pushed.** There is no realtime channel and the SDK
   never polls, so `OnNotificationReceived` means *first seen by a read* — it rides the inbox and summary
   calls your game already makes and adds no traffic of its own. The first read for a player is silent, so

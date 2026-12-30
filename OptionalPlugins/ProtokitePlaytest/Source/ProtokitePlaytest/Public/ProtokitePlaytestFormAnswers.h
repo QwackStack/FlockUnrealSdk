@@ -8,6 +8,20 @@
 #include "ProtokitePlaytestSettings.h"
 #include "ProtokitePlaytestFormAnswers.generated.h"
 
+/** What is wrong with an answer, the same in every Text Language. */
+UENUM(BlueprintType)
+enum class EProtokitePlaytestFormProblemKind : uint8
+{
+	/** The question needs an answer and has none. */
+	AnswerNeeded,
+
+	/** The rating is not one of the scale's. */
+	RatingOutOfRange,
+
+	/** The chosen answer is not one of the question's options. */
+	NotAnOption,
+};
+
 /** Something wrong with an answer, named so the form can point at the question it belongs to. */
 USTRUCT(BlueprintType)
 struct PROTOKITEPLAYTEST_API FProtokitePlaytestFormProblem
@@ -21,6 +35,10 @@ struct PROTOKITEPLAYTEST_API FProtokitePlaytestFormProblem
 	/** What to tell the player, in their own terms and in the language Text Language picks. */
 	UPROPERTY(BlueprintReadOnly, Category = "Protokite|Playtest")
 	FString Message;
+
+	/** What is wrong. Decide by this, never by Message, whose words change with Text Language. */
+	UPROPERTY(BlueprintReadOnly, Category = "Protokite|Playtest")
+	EProtokitePlaytestFormProblemKind Kind = EProtokitePlaytestFormProblemKind::AnswerNeeded;
 };
 
 /** One question's answer. Which member counts is decided by the question's kind, never by the answer itself. */

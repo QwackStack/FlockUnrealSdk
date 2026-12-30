@@ -50,23 +50,14 @@ public:
 		const TSharedRef<IFlockFileUploader>& InUploader, const TSharedRef<IFlockLogger>& InLogger);
 
 	/**
-	 * The headers one recording's upload is asked for with: this launch's own API key, and the Game Version ID the
-	 * **session** started with rather than this launch's.
-	 *
-	 * Pure so the swap is testable. Protokite finds a session's playtest from the version id, so sending this launch's
-	 * would resolve a recording to the wrong playtest -- and every test run from a single launch, where the two ids
-	 * happen to be equal, would pass anyway.
-	 */
-	static TMap<FString, FString> MakeUploadHeaders(const TMap<FString, FString>& LaunchHeaders,
-		const FString& SessionGameVersionId);
-
-	/**
 	 * Uploads one finished recording whose run this already holds, then deletes it on success.
 	 *
-	 * The run is kept alive until OnDone, so the caller may let go of its own reference.
+	 * The run is kept alive until OnDone, so the caller may let go of its own reference. MayBeSent, when given, is asked before
+	 * every link and every send, the second attempt's included; false ends the upload with nothing more sent.
 	 */
 	void UploadOne(const TSharedRef<FProtokitePlaytestRecordingRun>& Run, const FProtokitePlaytestRecordingSession& Session,
-		const TMap<FString, FString>& LaunchHeaders, TFunction<void(FProtokitePlaytestRecordingUploadOutcome)> OnDone);
+		const TMap<FString, FString>& LaunchHeaders, TFunction<void(FProtokitePlaytestRecordingUploadOutcome)> OnDone,
+		TFunction<bool()> MayBeSent = nullptr);
 
 	/**
 	 * Takes hold of every recording an earlier launch left waiting and uploads them one after another, never at the
@@ -74,12 +65,14 @@ public:
 	 * later launch rather than half-sending all of them.
 	 *
 	 * A run another launch still holds is skipped, not waited for. OnEachStarted and OnEachFinished, when given, hear each
-	 * recording's upload begin and end, with the Protokite session it goes to.
+	 * recording's upload begin and end, with the Protokite session it goes to. MayBeSent is asked as in UploadOne, and before
+	 * each recording is taken hold of; one it refuses is left where it is.
 	 */
 	void UploadEveryOneWaiting(const FString& RecordingsFolder, const TMap<FString, FString>& LaunchHeaders,
 		TFunction<void(int32 UploadedCount, int32 LeftCount)> OnDone,
 		TFunction<void(const FString& PlaytestSessionId)> OnEachStarted = nullptr,
-		TFunction<void(const FString& PlaytestSessionId, const FProtokitePlaytestRecordingUploadOutcome& Outcome)> OnEachFinished = nullptr);
+		TFunction<void(const FString& PlaytestSessionId, const FProtokitePlaytestRecordingUploadOutcome& Outcome)> OnEachFinished = nullptr,
+		TFunction<bool()> MayBeSent = nullptr);
 
 	/** How long a single recording may take to send. Zero means no limit, which is the default for a whole recording. */
 	float UploadTimeoutSeconds = 0.f;
@@ -87,7 +80,7 @@ public:
 private:
 	void AskForLinkAndSend(const TSharedRef<FProtokitePlaytestRecordingRun>& Run, const FProtokitePlaytestRecordingSession& Session,
 		const TMap<FString, FString>& UploadHeaders, int32 AttemptsSoFar,
-		TFunction<void(FProtokitePlaytestRecordingUploadOutcome)> OnDone);
+		TFunction<void(FProtokitePlaytestRecordingUploadOutcome)> OnDone, TFunction<bool()> MayBeSent);
 
 	/** One retry, with a link of its own, when a fresh link can help. A second failure leaves the recording for a later launch. */
 	static constexpr int32 MaxAttempts = 2;

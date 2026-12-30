@@ -244,6 +244,85 @@ void UFlockMarkAllNotificationsReadAction::Complete(const TFlockResult<FFlockMar
 	SetReadyToDestroy();
 }
 
+// Preferences
+
+UFlockGetNotificationPreferencesAction* UFlockGetNotificationPreferencesAction::GetPreferences(UObject* WorldContextObject)
+{
+	UFlockGetNotificationPreferencesAction* Action = NewObject<UFlockGetNotificationPreferencesAction>();
+	Action->WorldContextObject = WorldContextObject;
+	return Action;
+}
+
+void UFlockGetNotificationPreferencesAction::Activate()
+{
+	FFlockError Error;
+	FFlockNotificationProvider* Provider = ResolveNotifications(WorldContextObject, Error);
+	if (!Provider)
+	{
+		Complete(TFlockResult<FFlockNotificationPreferences>::Fail(Error));
+		return;
+	}
+
+	TWeakObjectPtr<UFlockGetNotificationPreferencesAction> WeakThis(this);
+	const FFlockCallOriginScope OriginScope(FlockBlueprintCallOrigin::Of(WorldContextObject));
+	Provider->GetPreferences([WeakThis](TFlockResult<FFlockNotificationPreferences> Result)
+	{
+		if (UFlockGetNotificationPreferencesAction* Self = WeakThis.Get())
+		{
+			Self->Complete(Result);
+		}
+	});
+}
+
+void UFlockGetNotificationPreferencesAction::Complete(const TFlockResult<FFlockNotificationPreferences>& Result)
+{
+	(Result.bSuccess ? OnSuccess : OnFailure).Broadcast(Result.Value, Result.Error);
+	SetReadyToDestroy();
+}
+
+UFlockUpdateNotificationPreferencesAction* UFlockUpdateNotificationPreferencesAction::UpdatePreferences(UObject* WorldContextObject, bool bChangePush, bool bPushEnabled,
+	bool bChangeEmail, bool bEmailEnabled)
+{
+	UFlockUpdateNotificationPreferencesAction* Action = NewObject<UFlockUpdateNotificationPreferencesAction>();
+	Action->WorldContextObject = WorldContextObject;
+	if (bChangePush)
+	{
+		Action->PushEnabled = bPushEnabled;
+	}
+	if (bChangeEmail)
+	{
+		Action->EmailEnabled = bEmailEnabled;
+	}
+	return Action;
+}
+
+void UFlockUpdateNotificationPreferencesAction::Activate()
+{
+	FFlockError Error;
+	FFlockNotificationProvider* Provider = ResolveNotifications(WorldContextObject, Error);
+	if (!Provider)
+	{
+		Complete(TFlockResult<FFlockNotificationPreferences>::Fail(Error));
+		return;
+	}
+
+	TWeakObjectPtr<UFlockUpdateNotificationPreferencesAction> WeakThis(this);
+	const FFlockCallOriginScope OriginScope(FlockBlueprintCallOrigin::Of(WorldContextObject));
+	Provider->UpdatePreferences(PushEnabled, EmailEnabled, [WeakThis](TFlockResult<FFlockNotificationPreferences> Result)
+	{
+		if (UFlockUpdateNotificationPreferencesAction* Self = WeakThis.Get())
+		{
+			Self->Complete(Result);
+		}
+	});
+}
+
+void UFlockUpdateNotificationPreferencesAction::Complete(const TFlockResult<FFlockNotificationPreferences>& Result)
+{
+	(Result.bSuccess ? OnSuccess : OnFailure).Broadcast(Result.Value, Result.Error);
+	SetReadyToDestroy();
+}
+
 // Get Templates
 
 UFlockGetNotificationTemplatesAction* UFlockGetNotificationTemplatesAction::GetTemplates(UObject* WorldContextObject)

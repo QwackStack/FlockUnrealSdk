@@ -921,6 +921,16 @@ bool FProtokitePlaytestVideoSubsystemTestRecordingStopsAfterItsSecondsTest::RunT
 	TestFalse(TEXT("No length is refused"), Fixture.Playtest->StartTestVideoRecording(0.0));
 	TestTrue(TEXT("A test video starts with playtesting off"), Fixture.Playtest->StartTestVideoRecording(2.0));
 	TestTrue(TEXT("Recording"), Fixture.Playtest->IsRecordingVideo());
+	const TArray<FString> Recording = RecordingFilesIn(RecordingsFolder(Fixture));
+	if (TestEqual(TEXT("One file while recording"), Recording.Num(), 1))
+	{
+		// Two seconds at 2000 kbps, and room for a detailed first picture: another copy of the game sees the rest of the budget as free.
+		FString Reserved;
+		FFileHelper::LoadFileToString(Reserved, *FPaths::Combine(FPaths::GetPath(Recording[0]), FProtokitePlaytestRecordingsFolder::ReservedBytesFileName));
+		const int64 Bytes = FCString::Atoi64(*Reserved);
+		TestTrue(FString::Printf(TEXT("It reserves what two seconds need, not a whole recording's size limit (%lld bytes)"), Bytes),
+			Bytes > 2 * 1024 * 1024 && Bytes < 4 * 1024 * 1024);
+	}
 	PlayVideoFrames(Fixture, 3.0);
 	TestFalse(TEXT("It stopped after two seconds"), Fixture.Playtest->IsRecordingVideo());
 
@@ -936,6 +946,85 @@ bool FProtokitePlaytestVideoSubsystemTestRecordingStopsAfterItsSecondsTest::RunT
 	}
 	TestFalse(TEXT("A second test video is refused this launch"), Fixture.Playtest->StartTestVideoRecording(2.0));
 	TestEqual(TEXT("One frame source"), Log->SourcesCreated, 1);
+	return true;
+}
+
+/**
+ * Two copies of the game starting together must not both take the budget's last room: the second waits while the first
+ * measures and reserves, then sees what the first reserved.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestVideoSubsystemOneGameMakesRoomAtATimeTest,
+	"Protokite.Playtest.Video.Recordings.OneCopyOfTheGameMakesRoomAtATime",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestVideoSubsystemOneGameMakesRoomAtATimeTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedVideoSettings Video;
+	{
+		FPlaytestFixture Fixture;
+		UseTestVideoFrames(Fixture);
+		TUniquePtr<IFileHandle> OtherCopy = FProtokitePlaytestRecordingsFolder::HoldWhileMakingRoom(RecordingsFolder(Fixture));
+		TestTrue(TEXT("Precondition: another copy is making room"), OtherCopy.IsValid());
+		TestFalse(TEXT("One at a time"), FProtokitePlaytestRecordingsFolder::HoldWhileMakingRoom(RecordingsFolder(Fixture)).IsValid());
+		StartWithVideo(Fixture, /*bVideoRecording*/ true);
+		PlayVideoFrames(Fixture, 0.1);
+		TestFalse(TEXT("This one waits"), Fixture.Playtest->IsRecordingVideo());
+		TestEqual(TEXT("And reserves nothing meanwhile"), RecordingFilesIn(RecordingsFolder(Fixture)).Num(), 0);
+
+		OtherCopy.Reset();
+		PlayVideoFrames(Fixture, 0.1);
+		TestTrue(TEXT("Once the other copy is done, this one records"), Fixture.Playtest->IsRecordingVideo());
+		TestTrue(TEXT("And has let go, for the next copy"), FProtokitePlaytestRecordingsFolder::HoldWhileMakingRoom(RecordingsFolder(Fixture)).IsValid());
+	}
+	{
+		// Counter-case: a copy that hangs with the folder held does not cost this one its recording.
+		FPlaytestFixture Fixture;
+		UseTestVideoFrames(Fixture);
+		const TSharedRef<double> Now = MakeShared<double>(1000.0);
+		Fixture.Playtest->SetSessionClockForTesting([Now]() { return *Now; });
+		const TUniquePtr<IFileHandle> HungCopy = FProtokitePlaytestRecordingsFolder::HoldWhileMakingRoom(RecordingsFolder(Fixture));
+		StartWithVideo(Fixture, /*bVideoRecording*/ true);
+		PlayVideoFrames(Fixture, 0.1);
+		TestFalse(TEXT("It waits at first"), Fixture.Playtest->IsRecordingVideo());
+		*Now += 6.0;
+		PlayVideoFrames(Fixture, 0.1);
+		TestTrue(TEXT("Not for longer than five seconds"), Fixture.Playtest->IsRecordingVideo());
+	}
+	return true;
+}
+
+/**
+ * A test video recorded before the player answers leaves the playtest's own recording as it would have been: not cut at the
+ * test's length, and stopped by a player who takes the screen back.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestVideoSubsystemPlaytestAfterATestVideoTest,
+	"Protokite.Playtest.Video.Subsystem.ATestVideoChangesNothingForThePlaytestsRecording",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestVideoSubsystemPlaytestAfterATestVideoTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(true, UsableUrl);
+	FScopedVideoSettings Video;
+	FPlaytestFixture Fixture(true, true, EProtokitePlaytestConsentChoice::NotAnswered);
+	const TSharedRef<FVideoSourceLog> Log = UseTestVideoFrames(Fixture);
+	Fixture.AnswerConfig(FProtokitePlaytestFakeTransport::Status(200, ConfigBody(GameVersionId, false, /*bVideoRecording*/ true)));
+	Fixture.StartFlock();
+	TestTrue(TEXT("Precondition: a test video starts before the player answers"), Fixture.Playtest->StartTestVideoRecording(0.5));
+	PlayVideoFrames(Fixture, 0.25);
+
+	Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::VideoAndPlayData);
+	TestTrue(TEXT("The answer does not stop the test video"), Fixture.Playtest->IsRecordingVideo());
+	PlayVideoFrames(Fixture, 0.5);
+	WaitForTheFile(Fixture);
+	PlayVideoFrames(Fixture, 0.25);
+	TestEqual(TEXT("Precondition: the playtest's recording followed the test video"), Log->SourcesCreated, 2);
+
+	PlayVideoFrames(Fixture, 1.0);
+	TestTrue(TEXT("It is not cut at the test video's length"), Fixture.Playtest->IsRecordingVideo());
+
+	Fixture.Playtest->SetPlaytestConsent(EProtokitePlaytestConsentChoice::Nothing);
+	TestFalse(TEXT("And a player who says no stops it"), Fixture.Playtest->IsRecordingVideo());
 	return true;
 }
 

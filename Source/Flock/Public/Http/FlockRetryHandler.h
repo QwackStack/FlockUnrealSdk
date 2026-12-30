@@ -14,7 +14,8 @@
  * "operation factory" (start one attempt, call back with the result) and, on a retryable failure,
  * schedules the next attempt via FTSTicker (game-thread, works in-editor — no UWorld needed).
  *
- * Classification: never retry Cancelled/Auth/Validation/Serialization; never retry
+ * Classification: never retry Cancelled/Auth/Validation, nor Serialization unless the answer had nothing in it and the caller is
+ * idempotent; never retry
  * permanent 4xx (except 408/429); non-idempotent callers retry only provably-not-processed failures
  * (408/429); never retry a failure that stays until someone fixes a setting (the game's payment keys unreadable, the
  * Flock server unable to confirm payments); delay = Retry-After hint (bounded by MaxDelay) else jittered backoff; after MaxRetries the
