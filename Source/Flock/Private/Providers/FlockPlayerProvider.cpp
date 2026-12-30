@@ -32,6 +32,7 @@ void FFlockPlayerProvider::GetDataById(const FString& PlayerDataId, TFunction<vo
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	const FString Url = MakeUrl(FlockEndpoints::PlayerDataById(PlayerDataId));
+	const TWeakPtr<FFlockPlayerProvider> WeakSelf = AsShared();
 
 	// Enveloped ({error,response,result}); never cached — a direct row read is always fresh. Sent only while the sign-in
 	// current now lasts, the token read on each attempt.
@@ -40,7 +41,19 @@ void FFlockPlayerProvider::GetDataById(const FString& PlayerDataId, TFunction<vo
 		{
 			return ClientRef->Get<FFlockPlayerData>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		}),
-		MoveTemp(OnComplete), TEXT("Fetch player data"));
+		[WeakSelf, OnComplete = MoveTemp(OnComplete)](TFlockResult<FFlockPlayerData> Result)
+		{
+			const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin();
+			if (Self.IsValid() && Result.bSuccess)
+			{
+				Self->RememberWhatWasRead(Result.Value);
+			}
+			if (OnComplete)
+			{
+				OnComplete(MoveTemp(Result));
+			}
+		},
+		TEXT("Fetch player data"));
 }
 
 void FFlockPlayerProvider::GetAllData(const FString& PlayerId, int32 Page, int32 Limit,
@@ -61,6 +74,7 @@ void FFlockPlayerProvider::ReadDataPage(const FString& PlayerId, int32 SignInNum
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 	const FString Url = MakeUrl(Path);
+	const TWeakPtr<FFlockPlayerProvider> WeakSelf = AsShared();
 
 	// Bare paginated ({items,total,page,limit}); never cached. GetPaged returns the template page — copy it
 	// into the concrete, Blueprint-able page struct. Sent only while SignInNumber lasts, the token read on each attempt.
@@ -83,7 +97,21 @@ void FFlockPlayerProvider::ReadDataPage(const FString& PlayerId, int32 SignInNum
 					OnAttempt(TFlockResult<FFlockPlayerDataPage>::Ok(Page));
 				});
 		}),
-		MoveTemp(OnComplete), TEXT("Fetch player data list"));
+		[WeakSelf, OnComplete = MoveTemp(OnComplete)](TFlockResult<FFlockPlayerDataPage> Result)
+		{
+			if (const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin())
+			{
+				for (const FFlockPlayerData& Row : Result.Value.Items)
+				{
+					Self->RememberWhatWasRead(Row);
+				}
+			}
+			if (OnComplete)
+			{
+				OnComplete(MoveTemp(Result));
+			}
+		},
+		TEXT("Fetch player data list"));
 }
 
 void FFlockPlayerProvider::GetMyData(int32 Page, int32 Limit,
@@ -396,13 +424,29 @@ void FFlockPlayerProvider::GetTemplatePlayerData(const FString& PlayerTemplateId
 	const FString Url = MakeUrl(FlockEndpoints::PlayerTemplateData(PlayerTemplateId));
 	const TSharedRef<FFlockAuthSession> SessionRef = Session;
 
+	const TWeakPtr<FFlockPlayerProvider> WeakSelf = AsShared();
+
 	// Enveloped list; never cached (a template's rows change as players play).
 	Execute<TArray<FFlockPlayerData>>(
 		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<TArray<FFlockPlayerData>>)> OnAttempt)
 		{
 			return ClientRef->GetList<FFlockPlayerData>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
 		},
-		MoveTemp(OnComplete), TEXT("Fetch player data for template"));
+		[WeakSelf, OnComplete = MoveTemp(OnComplete)](TFlockResult<TArray<FFlockPlayerData>> Result)
+		{
+			if (const TSharedPtr<FFlockPlayerProvider> Self = WeakSelf.Pin())
+			{
+				for (const FFlockPlayerData& Row : Result.Value)
+				{
+					Self->RememberWhatWasRead(Row);
+				}
+			}
+			if (OnComplete)
+			{
+				OnComplete(MoveTemp(Result));
+			}
+		},
+		TEXT("Fetch player data for template"));
 }
 
 // ─────────────────────────────────────── Bans ──────────────────────────────────
@@ -445,12 +489,27 @@ void FFlockPlayerProvider::GetBan(const FString& PlayerId, TFunction<void(TFlock
 
 // ────────────────────────── Game-commands write-through seam ───────────────────
 
+namespace
+{
+	/**
+	 * Two money answers can arrive in the opposite order to the one the server wrote them in: the older never replaces the newer.
+	 * False when there is none to replace, or a time cannot be read.
+	 */
+	bool IsOlderThan(const FFlockPlayerData& Row, const FFlockPlayerData* Kept)
+	{
+		FDateTime KeptAt;
+		FDateTime RowAt;
+		return Kept && FDateTime::ParseIso8601(*Kept->UpdatedAt, KeptAt) && FDateTime::ParseIso8601(*Row.UpdatedAt, RowAt) && RowAt < KeptAt;
+	}
+}
+
 void FFlockPlayerProvider::ApplyServerPlayerData(const FFlockPlayerData& Row)
 {
 	if (Row.PlayerId.IsEmpty())
 	{
 		return;
 	}
+	RememberWhatWasRead(Row);
 	// Newer than any read of player data already on its way: that read is not kept, and a read from now on is sent afresh.
 	DropReadsOnTheirWay(Row.PlayerId);
 	if (Row.Id.IsEmpty() || Row.PlayerTemplateId.IsEmpty())
@@ -461,16 +520,9 @@ void FFlockPlayerProvider::ApplyServerPlayerData(const FFlockPlayerData& Row)
 	// off a single row, and every other template would then read as absent without a refetch.
 	if (TMap<FString, FFlockPlayerData>* Rows = PlayerDataByPlayer.Find(Row.PlayerId))
 	{
-		// Two money answers can arrive in the opposite order to the one the server wrote them in: the older never replaces
-		// the newer. A row whose time cannot be read replaces the cached one, as before.
-		if (const FFlockPlayerData* Cached = Rows->Find(Row.PlayerTemplateId))
+		if (IsOlderThan(Row, Rows->Find(Row.PlayerTemplateId)))
 		{
-			FDateTime CachedAt;
-			FDateTime RowAt;
-			if (FDateTime::ParseIso8601(*Cached->UpdatedAt, CachedAt) && FDateTime::ParseIso8601(*Row.UpdatedAt, RowAt) && RowAt < CachedAt)
-			{
-				return;
-			}
+			return;
 		}
 		// A refusal describes the one write it came back with, never the row a later read finds.
 		FFlockPlayerData Kept = Row;
@@ -497,6 +549,44 @@ bool FFlockPlayerProvider::TryGetCachedRow(const FString& PlayerDataId, FFlockPl
 		}
 	}
 	return false;
+}
+
+bool FFlockPlayerProvider::TryGetLastReadData(const FString& PlayerDataId, FFlockStructuredData& OutData) const
+{
+	const FFlockPlayerData* Row = LastReadSignIn == Session->GetSignInNumber() ? LastReadRows.Find(PlayerDataId) : nullptr;
+	if (!Row)
+	{
+		return false;
+	}
+	OutData = Row->Data;
+	return true;
+}
+
+void FFlockPlayerProvider::RememberWhatWasRead(const FFlockPlayerData& Row)
+{
+	const FString PlayerId = Session->GetPlayerId();
+	if (Row.Id.IsEmpty() || PlayerId.IsEmpty() || !Row.PlayerId.Equals(PlayerId, ESearchCase::CaseSensitive))
+	{
+		return;
+	}
+	if (LastReadSignIn != Session->GetSignInNumber())
+	{
+		LastReadSignIn = Session->GetSignInNumber();
+		LastReadRows.Reset();
+	}
+	if (!IsOlderThan(Row, LastReadRows.Find(Row.Id)))
+	{
+		LastReadRows.Add(Row.Id, Row);
+	}
+}
+
+void FFlockPlayerProvider::RememberWhatWasWritten(const FString& PlayerDataId, const TSharedRef<FJsonObject>& Fields)
+{
+	FFlockPlayerData* Row = LastReadSignIn == Session->GetSignInNumber() ? LastReadRows.Find(PlayerDataId) : nullptr;
+	if (Row && Fields->Values.Num() > 0)
+	{
+		Row->Data.OverlayFields(Fields);
+	}
 }
 
 void FFlockPlayerProvider::EvictPlayerCacheByRow(const FString& PlayerDataId)

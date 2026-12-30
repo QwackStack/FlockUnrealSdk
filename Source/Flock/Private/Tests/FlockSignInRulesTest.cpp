@@ -518,6 +518,7 @@ bool FFlockSignInOptedInCallsTest::RunTest(const FString& Parameters)
 	const FCalls Files[] = {
 		{ TEXT("Providers/FlockNotificationProvider.cpp"), TEXT("FFlockNotificationProvider"),
 			{ TEXT("GetNotifications"), TEXT("GetUnreadCount"), TEXT("GetSummary"), TEXT("MarkRead"), TEXT("MarkAllRead"),
+			  TEXT("GetPreferences"), TEXT("UpdatePreferences"),
 			  TEXT("ScheduleInternal"), TEXT("CancelScheduled"), TEXT("GetScheduled"), TEXT("RegisterDeviceToken"), TEXT("UnregisterDeviceToken") },
 			{ TEXT("GetTemplates") } },
 		{ TEXT("Providers/FlockLeaderboardProvider.cpp"), TEXT("FFlockLeaderboardProvider"),
@@ -589,7 +590,7 @@ bool FFlockSignInOptedInCallsTest::RunTest(const FString& Parameters)
 			}
 		}
 	}
-	TestEqual(TEXT("every call that acts for the player was checked"), Checked, 33);
+	TestEqual(TEXT("every call that acts for the player was checked"), Checked, 35);
 	return true;
 }
 

@@ -19,14 +19,53 @@ namespace
 		return Out;
 	}
 
+	FString SerializeWireNode(const TSharedPtr<FJsonValue>& Data)
+	{
+		const TSharedRef<FJsonObject> Wire = MakeShared<FJsonObject>();
+		Wire->SetField(TEXT("data"), Data);
+		return SerializeObject(Wire);
+	}
+
+	/**
+	 * Existing with Fields laid over it, in a fresh object: copies of a handle share its parse, so changing that would leak into
+	 * them. The caller may type the dashboard's snake_case name or the flattened Pascal one, and both land on the same field.
+	 */
+	TSharedRef<FJsonObject> Overlaid(const TSharedPtr<FJsonObject>& Existing, const TSharedRef<FJsonObject>& Fields)
+	{
+		TSharedRef<FJsonObject> Merged = MakeShared<FJsonObject>();
+		if (Existing.IsValid())
+		{
+			Merged->Values = Existing->Values;
+		}
+		for (const auto& Pair : Fields->Values)
+		{
+			FString TargetKey(*Pair.Key);
+			if (!Merged->HasField(TargetKey))
+			{
+				const FString PascalKey = FFlockJsonUtils::SnakeToPascal(TargetKey);
+				for (const FString& Key : FFlockJsonUtils::GetFieldNames(Merged))
+				{
+					if (FFlockJsonUtils::SnakeToPascal(Key).Equals(PascalKey, ESearchCase::IgnoreCase))
+					{
+						TargetKey = Key;
+						break;
+					}
+				}
+			}
+			Merged->SetField(TargetKey, Pair.Value);
+		}
+		return Merged;
+	}
+
 	// Forward declaration — the flatten is mutually recursive across the three container node types.
-	TSharedPtr<FJsonValue> FlattenField(const TSharedPtr<FJsonObject>& Field);
+	TSharedPtr<FJsonValue> FlattenField(const TSharedPtr<FJsonObject>& Field, bool bKeepNames);
 
 	/**
 	 * Collapses a list[DataField] into a flat object. Keys are the children's field_name, snake->Pascal
 	 * cased: these are field names (an object body or the top level), so a reflected/codegen USTRUCT binds.
+	 * bKeepNames leaves them as the server has them, for a value that goes back to it.
 	 */
-	TSharedRef<FJsonObject> FlattenFieldList(const TArray<TSharedPtr<FJsonValue>>& Fields)
+	TSharedRef<FJsonObject> FlattenFieldList(const TArray<TSharedPtr<FJsonValue>>& Fields, bool bKeepNames)
 	{
 		TSharedRef<FJsonObject> Object = MakeShared<FJsonObject>();
 		for (const TSharedPtr<FJsonValue>& Element : Fields)
@@ -41,13 +80,13 @@ namespace
 			{
 				continue;
 			}
-			Object->SetField(FFlockJsonUtils::SnakeToPascal(FieldName), FlattenField(Field));
+			Object->SetField(bKeepNames ? FieldName : FFlockJsonUtils::SnakeToPascal(FieldName), FlattenField(Field, bKeepNames));
 		}
 		return Object;
 	}
 
 	/** Collapses one DataField {type, field_name, type_name, value} to its plain JSON value. */
-	TSharedPtr<FJsonValue> FlattenField(const TSharedPtr<FJsonObject>& Field)
+	TSharedPtr<FJsonValue> FlattenField(const TSharedPtr<FJsonObject>& Field, bool bKeepNames)
 	{
 		const TSharedPtr<FJsonValue> Value = Field->TryGetField(TEXT("value"));
 		if (!Value.IsValid() || Value->Type == EJson::Null)
@@ -62,7 +101,7 @@ namespace
 
 		if (Type == TEXT("object") && Value->Type == EJson::Array)
 		{
-			return MakeShared<FJsonValueObject>(FlattenFieldList(Value->AsArray()));
+			return MakeShared<FJsonValueObject>(FlattenFieldList(Value->AsArray(), bKeepNames));
 		}
 		if ((Type == TEXT("list") || Type == TEXT("array")) && Value->Type == EJson::Array)
 		{
@@ -73,7 +112,7 @@ namespace
 				const TSharedPtr<FJsonObject> ItemField = FFlockJsonUtils::AsObjectOrNull(Element);
 				if (ItemField.IsValid())
 				{
-					Items.Add(FlattenField(ItemField));
+					Items.Add(FlattenField(ItemField, bKeepNames));
 				}
 			}
 			return MakeShared<FJsonValueArray>(Items);
@@ -87,7 +126,7 @@ namespace
 				const TSharedPtr<FJsonObject> EntryField = Pair.Value.IsValid() ? Pair.Value->AsObject() : nullptr;
 				if (EntryField.IsValid())
 				{
-					DictObject->SetField(FString(*Pair.Key), FlattenField(EntryField));
+					DictObject->SetField(FString(*Pair.Key), FlattenField(EntryField, bKeepNames));
 				}
 			}
 			return MakeShared<FJsonValueObject>(DictObject);
@@ -109,7 +148,7 @@ FFlockStructuredData FFlockStructuredData::FromWireData(const TSharedPtr<FJsonVa
 	if (DataValue->Type == EJson::Array)
 	{
 		// New form: list[DataField] — collapse it type-aware.
-		Result.FlatJson = SerializeObject(FlattenFieldList(DataValue->AsArray()));
+		Result.FlatJson = SerializeObject(FlattenFieldList(DataValue->AsArray(), /*bKeepNames*/ false));
 	}
 	else if (DataValue->Type == EJson::Object)
 	{
@@ -123,12 +162,29 @@ FFlockStructuredData FFlockStructuredData::FromWireData(const TSharedPtr<FJsonVa
 	// A scalar `data` is not a shape we can flatten — leave the handle empty.
 	if (bKeepWireNode && !Result.FlatJson.IsEmpty())
 	{
-		const TSharedRef<FJsonObject> Wire = MakeShared<FJsonObject>();
-		Wire->SetField(TEXT("data"), DataValue);
-		Result.WireJson = SerializeObject(Wire);
+		Result.WireJson = SerializeWireNode(DataValue);
 	}
 
 	return Result;
+}
+
+TSharedPtr<FJsonObject> FFlockStructuredData::WithTheServersNames() const
+{
+	TSharedPtr<FJsonObject> Wire;
+	const TArray<TSharedPtr<FJsonValue>>* Fields = nullptr;
+	const TSharedPtr<FJsonObject>* Object = nullptr;
+	if (FFlockJsonUtils::TryParseObject(WireJson, Wire) && Wire.IsValid())
+	{
+		if (Wire->TryGetArrayField(TEXT("data"), Fields))
+		{
+			return FlattenFieldList(*Fields, /*bKeepNames*/ true);
+		}
+		if (Wire->TryGetObjectField(TEXT("data"), Object))
+		{
+			return *Object;
+		}
+	}
+	return ResolveObject();
 }
 
 bool FFlockStructuredData::IsValid() const
@@ -138,33 +194,13 @@ bool FFlockStructuredData::IsValid() const
 
 void FFlockStructuredData::OverlayFields(const TSharedRef<FJsonObject>& Fields)
 {
-	// Fresh object rather than the cached parse: copies share that parse, so mutating it would leak this
-	// write into handles that were never overlaid.
-	TSharedRef<FJsonObject> Merged = MakeShared<FJsonObject>();
-	if (const TSharedPtr<FJsonObject> Existing = ResolveObject())
+	// The server's own node, when kept, gets the same fields, so it never says less than the flattened data and its names stay.
+	const TSharedPtr<FJsonObject> Named = WireJson.IsEmpty() ? nullptr : WithTheServersNames();
+	FlatJson = SerializeObject(Overlaid(ResolveObject(), Fields));
+	if (Named.IsValid())
 	{
-		Merged->Values = Existing->Values;
+		WireJson = SerializeWireNode(MakeShared<FJsonValueObject>(Overlaid(Named, Fields)));
 	}
-
-	for (const auto& Pair : Fields->Values)
-	{
-		// Exact-then-Pascal, matching ResolvePath: the caller may type either the dashboard's snake_case
-		// field name or the flattened Pascal one, and both must land on the same field.
-		FString TargetKey(*Pair.Key);
-		if (!Merged->HasField(TargetKey))
-		{
-			const FString PascalKey = FFlockJsonUtils::SnakeToPascal(TargetKey);
-			if (Merged->HasField(PascalKey))
-			{
-				TargetKey = PascalKey;
-			}
-		}
-		Merged->SetField(TargetKey, Pair.Value);
-	}
-
-	FlatJson = SerializeObject(Merged);
-	// The server's own node no longer matches what is held.
-	WireJson.Reset();
 	bParsed = false;
 	CachedObject.Reset();
 }

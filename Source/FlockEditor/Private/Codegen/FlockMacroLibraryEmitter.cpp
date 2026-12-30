@@ -7,6 +7,7 @@
 #include "Blueprint/FlockConfigAsyncActions.h"
 #include "Blueprint/FlockPlayerAsyncActions.h"
 #include "Blueprint/FlockShopAsyncActions.h"
+#include "Blueprint/FlockStructLibrary.h"
 #include "Codegen/FlockCodegenPaths.h"
 #include "Codegen/FlockGeneratedAssets.h"
 #include "EdGraph/EdGraph.h"
@@ -492,10 +493,9 @@ namespace
 	 * a free refresh — but it is one the caller did not ask for, and a graph that trusts it starts using
 	 * write responses to observe changes made elsewhere.
 	 */
-	bool AddTemplateSaveMacro(UBlueprint* Blueprint, const FString& MacroName, UFunction* WriteFunction,
-		UUserDefinedStruct* Struct, TArray<FString>& OutWarnings)
+	bool AddTemplateSaveMacro(UBlueprint* Blueprint, const FString& MacroName, UUserDefinedStruct* Struct, TArray<FString>& OutWarnings)
 	{
-		if (!WriteFunction || !Struct)
+		if (!Struct)
 		{
 			return false;
 		}
@@ -505,7 +505,8 @@ namespace
 			return false;
 		}
 
-		UK2Node_CallFunction* Write = M.CallNode(WriteFunction, 0);
+		UK2Node_CallFunction* Convert = M.CallNode(UFlockStructLibrary::StaticClass()->FindFunctionByName(
+			GET_FUNCTION_NAME_CHECKED(UFlockStructLibrary, StructToSaveData)), 0);
 		UK2Node_AsyncAction* Update = M.AsyncNode(
 			UFlockUpdatePlayerDataAction::StaticClass(), TEXT("UpdatePlayerData"), 1);
 
@@ -520,15 +521,10 @@ namespace
 			return M.Finish();
 		}
 
-		// The conversion has execution pins of its own (the wildcard struct-to-data call), so execution runs
-		// entry -> convert -> update. The update's own `Data` input is the command body, which is why both ends are
-		// named Data.
-		M.Connect(ExecIn, Write->FindPin(UEdGraphSchema_K2::PN_Execute, EGPD_Input), TEXT("entry -> convert"));
-		M.Connect(Write->FindPin(UEdGraphSchema_K2::PN_Then, EGPD_Output),
-			Update->FindPin(UEdGraphSchema_K2::PN_Execute, EGPD_Input), TEXT("convert -> update"));
-		M.Connect(StructIn, Write->FindPin(StructPin, EGPD_Input), TEXT("Struct -> convert"));
-		M.Connect(Write->FindPin(TEXT("Data"), EGPD_Output), Update->FindPin(TEXT("Data"), EGPD_Input),
-			TEXT("command body -> update"));
+		M.Connect(ExecIn, Update->FindPin(UEdGraphSchema_K2::PN_Execute, EGPD_Input), TEXT("entry -> update"));
+		M.Connect(StructIn, Convert->FindPin(TEXT("Struct"), EGPD_Input), TEXT("Struct -> convert"));
+		M.Connect(RowIdIn, Convert->FindPin(TEXT("PlayerDataId")), TEXT("RowId -> convert"));
+		M.Connect(Convert->GetReturnValuePin(), Update->FindPin(TEXT("Data"), EGPD_Input), TEXT("command body -> update"));
 		M.Connect(RowIdIn, Update->FindPin(TEXT("PlayerDataId")), TEXT("RowId -> update"));
 		M.Connect(Update->FindPin(OnSuccessPin, EGPD_Output), CompletedOut, TEXT("update success -> Completed"));
 		M.Connect(Update->FindPin(OnFailurePin, EGPD_Output), FailedOut, TEXT("update failure -> Failed"));
@@ -740,14 +736,12 @@ FFlockMacroLibraryEmitter::FEmitResult FFlockMacroLibraryEmitter::BuildLibrary(
 
 		// Save is emitted only where the write-side conversion exists. A template whose fields were all
 		// skipped has no update to build, and a Save that sends nothing is worse than no Save at all.
-		const FString* WriteName = Functions.WriteFunctionByEntityId.Find(Template.Id);
-		if (!WriteName)
+		if (!Functions.WriteFunctionByEntityId.Contains(Template.Id))
 		{
 			continue;
 		}
-		UFunction* WriteFunction = Generated->FindFunctionByName(FName(**WriteName));
 		const FString SaveName = ReserveName(MakeSaveMacroName(Template.Name), TEXT("Template"), UsedNames);
-		if (AddTemplateSaveMacro(Library, SaveName, WriteFunction, Struct, Result.Warnings))
+		if (AddTemplateSaveMacro(Library, SaveName, Struct, Result.Warnings))
 		{
 			++Result.MacroCount;
 		}

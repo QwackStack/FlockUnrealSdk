@@ -27,6 +27,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockUnreadCountPin, int32, Unread
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockNotificationSummaryPin, const FFlockNotificationSummary&, Summary, const FFlockError&, Error);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockNotificationPin, const FFlockNotification&, Notification, const FFlockError&, Error);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockMarkAllReadPin, const FFlockMarkAllReadResult&, Result, const FFlockError&, Error);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockNotificationPreferencesPin, const FFlockNotificationPreferences&, Preferences, const FFlockError&, Error);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockNotificationTemplatesPin, const TArray<FFlockNotificationTemplate>&, Templates, const FFlockError&, Error);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockNotificationTemplatePin, const FFlockNotificationTemplate&, Template, const FFlockError&, Error);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FFlockScheduledNotificationPin, const FFlockScheduledNotification&, Scheduled, const FFlockError&, Error);
@@ -174,6 +175,68 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UObject> WorldContextObject;
+};
+
+/** Reads whether push and email reach the player. Both are on until the player turns one off. */
+UCLASS()
+class FLOCK_API UFlockGetNotificationPreferencesAction : public UBlueprintAsyncActionBase
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(BlueprintAssignable)
+	FFlockNotificationPreferencesPin OnSuccess;
+
+	UPROPERTY(BlueprintAssignable)
+	FFlockNotificationPreferencesPin OnFailure;
+
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Get Notification Preferences"), Category = "Flock|Notifications")
+	static UFlockGetNotificationPreferencesAction* GetPreferences(UObject* WorldContextObject);
+
+	virtual void Activate() override;
+
+private:
+	void Complete(const TFlockResult<FFlockNotificationPreferences>& Result);
+
+	UPROPERTY()
+	TObjectPtr<UObject> WorldContextObject;
+};
+
+/** Turns push or email on or off for the player, on every device. Preferences holds both as they now are. */
+UCLASS()
+class FLOCK_API UFlockUpdateNotificationPreferencesAction : public UBlueprintAsyncActionBase
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY(BlueprintAssignable)
+	FFlockNotificationPreferencesPin OnSuccess;
+
+	UPROPERTY(BlueprintAssignable)
+	FFlockNotificationPreferencesPin OnFailure;
+
+	/**
+	 * Preferences holds both switches as they now are on success, and nothing to go by on failure.
+	 *
+	 * @param bChangePush Tick to change push to Push Enabled; unticked leaves it as it is.
+	 * @param bChangeEmail Tick to change email to Email Enabled; unticked leaves it as it is.
+	 */
+	UFUNCTION(BlueprintCallable, meta = (BlueprintInternalUseOnly = "true", WorldContext = "WorldContextObject",
+		DisplayName = "Flock Update Notification Preferences"), Category = "Flock|Notifications")
+	static UFlockUpdateNotificationPreferencesAction* UpdatePreferences(UObject* WorldContextObject, bool bChangePush, bool bPushEnabled,
+		bool bChangeEmail, bool bEmailEnabled);
+
+	virtual void Activate() override;
+
+private:
+	void Complete(const TFlockResult<FFlockNotificationPreferences>& Result);
+
+	UPROPERTY()
+	TObjectPtr<UObject> WorldContextObject;
+
+	TOptional<bool> PushEnabled;
+	TOptional<bool> EmailEnabled;
 };
 
 /** Every notification template this game can schedule against. Works signed out — the catalog is game-scoped. */

@@ -117,8 +117,8 @@ bool FFlockCppAccessorTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("and converts it to the wire id"), HasImpl(TEXT("FlockShopItemIdToWire(Item)")));
 
 	// No name map anywhere: members are named exactly as declared, at every depth.
-	TestTrue(TEXT("the write reflects the struct directly"),
-		HasImpl(TEXT("FFlockStructBinder::ToCommandData(FWalletTemplate::StaticStruct(), &Value)")));
+	TestTrue(TEXT("the write reflects the struct directly, and keeps what it could not read"),
+		HasImpl(TEXT("UFlockStructLibrary::MakeSaveData(WorldContextObject, RowId, FWalletTemplate::StaticStruct(), &Value)")));
 
 	// A call before the SDK is up must fail through the callback, not crash — these are static functions
 	// a designer can call from anywhere, including too early.

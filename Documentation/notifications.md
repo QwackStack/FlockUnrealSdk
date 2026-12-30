@@ -243,6 +243,28 @@ the cancel-all node rather than looping *Flock Cancel Scheduled Notification* ov
 fires every cancel in the same frame, and each one rewrites the stored pending list as it completes, so
 they race and the last writer restores entries the others removed. The node walks them sequentially.
 
+## What the player wants to get
+
+A player can turn push and email off, each on its own; the in-game inbox always gets every notification. Both are on until then,
+and the choice holds on every device. Change these only when the player does. Read them for your settings screen, and send the one
+the player changed:
+
+```cpp
+Notifications->GetPreferences([](TFlockResult<FFlockNotificationPreferences> Result)
+{
+    if (Result.bSuccess)
+    {
+        // Result.Value.PushEnabled and Result.Value.EmailEnabled, for the two switches
+    }
+});
+
+Notifications->UpdatePreferences(/*PushEnabled*/ false, /*EmailEnabled*/ TOptional<bool>(),   // email stays as it was
+    [](TFlockResult<FFlockNotificationPreferences> Result) { /* both, as they now are */ });
+```
+
+In Blueprint: **Flock Get Notification Preferences** and **Flock Update Notification Preferences**, where a ticked **Change Push** or
+**Change Email** says which one to change. Two quick changes are sent one after the other, so the last one is kept.
+
 ## The template catalog
 
 ```cpp
@@ -334,6 +356,7 @@ error):
 |---|---|
 | The inbox | `Flock Get Notifications`, `Flock Get Unread Notification Count`, `Flock Get Notification Summary`, `Flock Mark Notification Read`, `Flock Mark All Notifications Read` |
 | Scheduling | `Flock Schedule Notification`, `Flock Cancel Scheduled Notification`, `Flock Get Scheduled Notifications`, `Flock Cancel All Scheduled Notifications`, and `Flock Get Pending Schedules` (answers at once, from this install's own record) |
+| The player's choice | `Flock Get Notification Preferences`, `Flock Update Notification Preferences` |
 | Templates | `Flock Get Notification Templates`, `Flock Get Notification Template By Name` |
 | Push device tokens | `Flock Register Device Token`, `Flock Register Device Token For Platform`, `Flock Unregister Device Token` |
 

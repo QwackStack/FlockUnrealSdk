@@ -64,6 +64,18 @@ Two things about that middle node:
   optional: build a struct from scratch with *Make* instead and every field you didn't fill goes to the
   server as `0` or `""`, overwriting the row.
 
+One thing `Save` does for you: where the row holds a value the struct could not take (text where the template now says a number), a
+member you left as `Get` read it is sent as the row holds it, not as the `0`, false or empty read in its place. Fields inside an
+object or a dictionary are kept the same way. So is a field the row holds as null (not set yet, such as a
+locked achievement), and a decimal your struct rounds. A list is kept while you leave it as it was read; once you change it, it goes as your
+struct has it. A field inside an object that the template no longer has is left out, as the server refuses a row that has it. The server
+takes the save only once every field fits the template, and until then it fails with
+`GameCommandTemplateValidationFailed`, naming the field. A save made offline has already answered success, so it is dropped with an
+error in the log instead. Set that member to a value of the new type, and the save goes through. Setting it to exactly what it read
+as (mostly `0`, false or empty) looks the same as leaving it, so clear such a field with **Flock Update Player Data Field**.
+Building the chain by hand, use **Flock Struct To Save Data** in place of the write function: it needs the row's id, and works for
+a row read since the player signed in.
+
 Unreal shows Set-members pins unticked by default and gives no way to change that, which is worth knowing
 rather than working around — the tick is the difference between "don't change this" and "set this to
 nothing".

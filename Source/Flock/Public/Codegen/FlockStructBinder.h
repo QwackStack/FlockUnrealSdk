@@ -53,6 +53,12 @@ public:
 	static FFlockCommandData ToCommandData(const UStruct* Struct, const void* StructMemory,
 		const TMap<FString, FString>& DeclaredNameByMember);
 
+	/**
+	 * ToCommandData for saving back a row the struct was filled from. A value the struct could not take (text where its member is a
+	 * number) was lost in the reading, so a member the game left as it was read sends what the row holds. Stored is that row's data.
+	 */
+	static FFlockCommandData ToSaveData(const UStruct* Struct, const void* StructMemory, const FFlockStructuredData& Stored);
+
 	// ── The wire-name registry ────────────────────────────────────────────────
 	//
 	// Generated C++ members are PascalCase (`GameCurrencies`) while the server matches the template's

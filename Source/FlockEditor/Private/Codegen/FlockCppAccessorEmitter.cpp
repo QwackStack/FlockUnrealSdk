@@ -162,7 +162,7 @@ FFlockCppAccessorEmitter::FEmitResult FFlockCppAccessorEmitter::Emit(const FFloc
 			TEXT("\t\treturn;\n")
 			TEXT("\t}\n")
 			TEXT("\t// Written under the names the template declares, from this module's wire-name table.\n")
-			TEXT("\tconst FFlockCommandData Data = FFlockStructBinder::ToCommandData(%s::StaticStruct(), &Value);\n")
+			TEXT("\tconst FFlockCommandData Data = UFlockStructLibrary::MakeSaveData(WorldContextObject, RowId, %s::StaticStruct(), &Value);\n")
 			TEXT("\tProvider->UpdatePlayerData(RowId, Data, [OnDone](TFlockResult<FFlockPlayerData> R) { if (OnDone) { OnDone(R); } });\n")
 			TEXT("}\n\n"),
 			*SaveName, *StructName, *StructName);
@@ -339,6 +339,7 @@ FFlockCppAccessorEmitter::FEmitResult FFlockCppAccessorEmitter::Emit(const FFloc
 
 	FString Source = FFlockGeneratedFiles::Banner;
 	Source += FString::Printf(TEXT("\n#include \"%s.h\"\n\n"), *HeaderName);
+	Source += TEXT("#include \"Blueprint/FlockStructLibrary.h\"\n");
 	Source += TEXT("#include \"Codegen/FlockStructBinder.h\"\n");
 	Source += TEXT("#include \"FlockSubsystem.h\"\n");
 	Source += TEXT("#include \"Http/FlockErrorHints.h\"\n");

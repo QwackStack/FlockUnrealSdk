@@ -5,6 +5,7 @@
 #include "Http/FlockEndpoints.h"
 #include "Http/FlockJsonUtils.h"
 #include "Http/FlockSnapshotStore.h"
+#include "Multiplayer/FlockCallsInOrder.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
@@ -554,6 +555,77 @@ void FFlockNotificationProvider::MarkAllRead(TFunction<void(TFlockResult<FFlockM
 			}
 		},
 		TEXT("Mark all notifications read"));
+}
+
+void FFlockNotificationProvider::GetPreferences(TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnComplete)
+{
+	if (!RequireSignedIn<FFlockNotificationPreferences>(OnComplete))
+	{
+		return;
+	}
+	const TSharedRef<FFlockHttpClient> ClientRef = Client;
+	const TSharedRef<FFlockAuthSession> SessionRef = Session;
+	const FString Url = MakeUrl(FlockEndpoints::NotificationPreferences);
+	Execute<FFlockNotificationPreferences>(ForTheCurrentSignInOnly<FFlockNotificationPreferences>(
+		[ClientRef, SessionRef, Url](TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnAttempt)
+		{
+			return ClientRef->Get<FFlockNotificationPreferences>(Url, SessionRef->GetAuthHeaders(), MoveTemp(OnAttempt));
+		}),
+		MoveTemp(OnComplete), TEXT("Fetch notification preferences"));
+}
+
+void FFlockNotificationProvider::UpdatePreferences(TOptional<bool> PushEnabled, TOptional<bool> EmailEnabled,
+	TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnComplete)
+{
+	if (!RequireSignedIn<FFlockNotificationPreferences>(OnComplete))
+	{
+		return;
+	}
+	const TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+	if (PushEnabled.IsSet())
+	{
+		Body->SetBoolField(TEXT("push_enabled"), PushEnabled.GetValue());
+	}
+	if (EmailEnabled.IsSet())
+	{
+		Body->SetBoolField(TEXT("email_enabled"), EmailEnabled.GetValue());
+	}
+	if (Body->Values.Num() == 0)
+	{
+		if (OnComplete)
+		{
+			OnComplete(TFlockResult<FFlockNotificationPreferences>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Validation,
+				TEXT("Nothing to update: neither push nor email was given"), TEXT("Give the one the player changed, or both."))));
+		}
+		return;
+	}
+
+	const TSharedRef<FFlockHttpClient> ClientRef = Client;
+	const TSharedRef<FFlockAuthSession> SessionRef = Session;
+	const FString Url = MakeUrl(FlockEndpoints::NotificationPreferences);
+	const FString Json = SerializeObject(Body);
+	const FFlockRetryHandler::FOperation<FFlockNotificationPreferences> Send = ForTheCurrentSignInOnly<FFlockNotificationPreferences>(
+		[ClientRef, SessionRef, Url, Json](TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnAttempt)
+		{
+			return ClientRef->PutJson<FFlockNotificationPreferences>(Url, SessionRef->GetAuthHeaders(), Json, MoveTemp(OnAttempt));
+		});
+
+	if (!PreferenceChanges.IsValid() || PreferenceChangesSignIn != Session->GetSignInNumber())
+	{
+		PreferenceChanges = MakeShared<FFlockCallsInOrder>();
+		PreferenceChangesSignIn = Session->GetSignInNumber();
+	}
+	const TWeakPtr<FFlockNotificationProvider> WeakSelf = AsShared();
+	PreferenceChanges->Add<FFlockNotificationPreferences>([WeakSelf, Send](TFunction<void(TFlockResult<FFlockNotificationPreferences>)> OnAnswer)
+	{
+		const TSharedPtr<FFlockNotificationProvider> Self = WeakSelf.Pin();
+		if (!Self.IsValid())
+		{
+			OnAnswer(TFlockResult<FFlockNotificationPreferences>::Fail(FFlockError::Make(EFlockErrorType::Cancelled, TEXT("Flock was shut down"))));
+			return FFlockRequestHandle();
+		}
+		return Self->Execute<FFlockNotificationPreferences>(Send, MoveTemp(OnAnswer), TEXT("Update notification preferences"));
+	}, MoveTemp(OnComplete));
 }
 
 // Template catalog

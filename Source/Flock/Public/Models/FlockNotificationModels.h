@@ -129,6 +129,19 @@ struct FLOCK_API FFlockMarkAllReadResult
 	int32 Updated = 0;
 };
 
+/** Which channels reach the player outside the game. The in-game inbox gets every notification whatever these say. */
+USTRUCT(BlueprintType)
+struct FLOCK_API FFlockNotificationPreferences
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock")
+	bool PushEnabled = true;
+
+	UPROPERTY(BlueprintReadOnly, Category = "Flock")
+	bool EmailEnabled = true;
+};
+
 /** The unread-count route's payload. Reflection-parsed: `count` maps straight onto Count. */
 USTRUCT(BlueprintType)
 struct FLOCK_API FFlockUnreadCount

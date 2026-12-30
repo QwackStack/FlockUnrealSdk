@@ -17,6 +17,7 @@
 #include "Providers/FlockPlayerProvider.h"
 #include "Tests/Support/FlockFakeTransport.h"
 #include "Tests/Support/FlockMemoryTokenStore.h"
+#include "Tests/Support/FlockRecordingLogger.h"
 #include "Tests/Support/FlockTestRetries.h"
 #include "Tests/Support/FlockTestSafeIndex.h"
 
@@ -93,6 +94,7 @@ namespace FlockCommandProviderTestHelpers
 		TSharedPtr<FFlockSnapshotStore> Snapshot;
 		TSharedPtr<FFlockPlayerProvider> Players;
 		TSharedPtr<FFlockCommandProvider> Commands;
+		TSharedRef<FFlockRecordingLogger> CommandLog = MakeShared<FFlockRecordingLogger>();
 		bool bReachable = true;
 
 		explicit FFixture(const FFlockRetryPolicy& Policy = NoRetry(), const FString& ExistingDir = FString())
@@ -104,7 +106,7 @@ namespace FlockCommandProviderTestHelpers
 			Snapshot = MakeShared<FFlockSnapshotStore>(Dir, MakeShared<FFlockNullLogger>(), TEXT("9.9.9"));
 			Players = MakeShared<FFlockPlayerProvider>(Client, Policy, MakeShared<FFlockNullLogger>(),
 				Session, TEXT("http://x/v1"), Snapshot, TEXT("ver-1"));
-			Commands = MakeShared<FFlockCommandProvider>(Client, Policy, MakeShared<FFlockNullLogger>(),
+			Commands = MakeShared<FFlockCommandProvider>(Client, Policy, CommandLog,
 				Session, TEXT("http://x/v1"), Snapshot, TEXT("ver-1"));
 			Commands->SetPlayerProvider(Players);
 			Commands->SetReachabilityProbe([this]() { return bReachable; });
@@ -360,6 +362,240 @@ bool FFlockCommandOfflineQueueTest::RunTest(const FString& Parameters)
 	// The author typed "coins"; the flattened key is "Coins". The overlay resolves the two to one field.
 	TestEqual(TEXT("cached row overlaid in place"), Fx.CachedCoins(), 250);
 
+	Cleanup(Fx.Dir);
+	return true;
+}
+
+// ── The queue holds so many writes: past that the oldest goes, said once, and what is left is sent in order ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandQueueLimitTest, "Flock.Command.Provider.PastTheLimit_TheOldestWritesAreDropped_WithOneWarning",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockCommandQueueLimitTest::RunTest(const FString& Parameters)
+{
+	FFixture Fx;
+	TestEqual(TEXT("a thousand in a game"), Fx.Commands->GetMostWritesKeptForTesting(), 1000);
+	Fx.Commands->SetMostWritesKeptForTesting(5);
+	Fx.SignIn();
+	Fx.bReachable = false;
+	auto Save = [&Fx](int32 Coins) { Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), Coins), nullptr); };
+	auto Warnings = [&Fx]() { return Fx.CommandLog->Warnings.FilterByPredicate([](const FString& Line) { return Line.Contains(TEXT("the most the queue holds")); }).Num(); };
+	for (int32 Coins = 0; Coins < 5; ++Coins)
+	{
+		Save(Coins);
+	}
+	TestEqual(TEXT("control: a full queue drops nothing"), Warnings(), 0);
+	Save(5);
+	Save(6);
+	TestEqual(TEXT("no more than the limit"), Fx.Commands->GetPendingWriteCount(), 5);
+	TestEqual(TEXT("said once"), Warnings(), 1);
+
+	Fx.bReachable = true;
+	Fx.Fake->On(TEXT("game_command"), FFlockFakeTransport::Ok(PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 6)));
+	Fx.Commands->FlushPendingWrites(nullptr);
+	TestEqual(TEXT("each kept one is sent once"), Fx.Fake->Requests.Num(), 5);
+	TestTrue(TEXT("the two oldest are gone"), FlockTestAt(Fx.Fake->Requests, 0).JsonBody.Contains(TEXT("\"coins\":2")));
+	TestTrue(TEXT("the newest goes last"), Fx.Fake->LastRequest().JsonBody.Contains(TEXT("\"coins\":6")));
+	Cleanup(Fx.Dir);
+	return true;
+}
+
+// ── A queue saved by a build with no limit is brought down to it with the next write ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandQueueLimitLoadedTest, "Flock.Command.Provider.PastTheLimit_ALongerQueueFromBefore_IsBroughtDownToIt",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockCommandQueueLimitLoadedTest::RunTest(const FString& Parameters)
+{
+	const FString Dir = TempRoot();
+	{
+		FFixture Fx(NoRetry(), Dir);
+		Fx.SignIn();
+		Fx.bReachable = false;
+		for (int32 Coins = 0; Coins < 8; ++Coins)
+		{
+			Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), Coins), nullptr);
+		}
+	}
+	FFixture Fx(NoRetry(), Dir);
+	Fx.Commands->SetMostWritesKeptForTesting(5);
+	Fx.SignIn();
+	Fx.bReachable = false;
+	Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), 8), nullptr);
+	TestEqual(TEXT("down to the limit"), Fx.Commands->GetPendingWriteCount(), 5);
+	Fx.bReachable = true;
+	Fx.Fake->On(TEXT("game_command"), FFlockFakeTransport::Ok(PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 8)));
+	Fx.Commands->FlushPendingWrites(nullptr);
+	TestTrue(TEXT("the newest five are the ones kept"), Fx.Fake->Requests.Num() == 5 && FlockTestAt(Fx.Fake->Requests, 0).JsonBody.Contains(TEXT("\"coins\":4"))
+		&& Fx.Fake->LastRequest().JsonBody.Contains(TEXT("\"coins\":8")));
+	Cleanup(Dir);
+	return true;
+}
+
+// ── A dropped write's value stays while offline, where nothing could be read instead, and goes once the server answers ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandQueueLimitCacheTest, "Flock.Command.Provider.PastTheLimit_ADroppedWritesValue_IsForgottenOnceTheServerAnswers",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockCommandQueueLimitCacheTest::RunTest(const FString& Parameters)
+{
+	FFixture Fx;
+	Fx.Commands->SetMostWritesKeptForTesting(3);
+	Fx.SignIn();
+	Fx.PrimePlayerCache();
+	Fx.bReachable = false;
+	Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), 250), nullptr);
+	for (int32 Coins = 0; Coins < 3; ++Coins)
+	{
+		Fx.Commands->UpdatePlayerData(TEXT("pd-2"), FFlockCommandData().Set(TEXT("coins"), Coins), nullptr);
+	}
+	TestEqual(TEXT("control: kept while offline"), Fx.CachedCoins(), 250);
+
+	Fx.bReachable = true;
+	Fx.Fake->On(TEXT("game_command"), FFlockFakeTransport::Ok(PlayerDataObj(TEXT("pd-2"), TEXT("tmpl-2"), TEXT("player-a"), 2)));
+	Fx.Fake->bDeferred = true;
+	Fx.Commands->FlushPendingWrites(nullptr);
+	Fx.Fake->DeliverNext();
+	TestEqual(TEXT("control: one delivered, two wait"), Fx.Commands->GetPendingWriteCount(), 2);
+	TestEqual(TEXT("still kept, as forgetting it would forget what those two wrote"), Fx.CachedCoins(), 250);
+	while (Fx.Fake->DeliverNext())
+	{
+	}
+	TestEqual(TEXT("forgotten, so the next read asks the server"), Fx.CachedCoins(), -1);
+	// The game may still hold a struct read from it, whose save needs what the row held.
+	FFlockStructuredData Read;
+	int32 Coins = 0;
+	TestTrue(TEXT("what was read is remembered"), Fx.Players->TryGetLastReadData(TEXT("pd-1"), Read) && Read.TryGetInt(TEXT("coins"), Coins) && Coins == 250);
+	Fx.Players->ClearPlayerDataCache();
+	TestTrue(TEXT("past a money call's clearing too"), Fx.Players->TryGetLastReadData(TEXT("pd-1"), Read));
+	// In the SDK's own order: the rows are cleared while the player is still signed in.
+	Fx.Session->ClearTokens();
+	TestFalse(TEXT("never for nobody signed in"), Fx.Players->TryGetLastReadData(TEXT("pd-1"), Read));
+	Fx.SignIn();
+	TestFalse(TEXT("and gone with the sign-out"), Fx.Players->TryGetLastReadData(TEXT("pd-1"), Read));
+	Cleanup(Fx.Dir);
+	return true;
+}
+
+// ── A write the game cleared, or left behind at a sign-out, never reached the server: its value is not read back as the row's ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandClearedWriteCacheTest, "Flock.Command.Provider.PastTheLimit_ADroppedValue_IsForgottenWithTheQueue",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockCommandClearedWriteCacheTest::RunTest(const FString& Parameters)
+{
+	{
+		FFixture Fx;
+		Fx.SignIn();
+		Fx.PrimePlayerCache();
+		Fx.bReachable = false;
+		Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), 250), nullptr);
+		TestEqual(TEXT("control: the waiting write shows"), Fx.CachedCoins(), 250);
+		Fx.Commands->ClearPendingWrites();
+		TestEqual(TEXT("a write the game cleared does not"), Fx.CachedCoins(), -1);
+		Cleanup(Fx.Dir);
+	}
+	for (const bool bCleared : { true, false })
+	{
+		FFixture Fx;
+		Fx.Commands->SetMostWritesKeptForTesting(1);
+		Fx.SignIn();
+		Fx.PrimePlayerCache();
+		Fx.bReachable = false;
+		Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), 250), nullptr);
+		Fx.Commands->UpdatePlayerData(TEXT("pd-2"), FFlockCommandData().Set(TEXT("coins"), 1), nullptr);
+		TestEqual(TEXT("control: shown while another write waits"), Fx.CachedCoins(), 250);
+		auto Told = [&Fx]() { return Fx.CommandLog->Warnings.FilterByPredicate([](const FString& Line) { return Line.Contains(TEXT("the most the queue holds")); }).Num(); };
+		TestEqual(TEXT("control: told once"), Told(), 1);
+		if (bCleared)
+		{
+			Fx.Commands->ClearPendingWrites();
+		}
+		else
+		{
+			Fx.SignIn(TEXT("player-b"));
+			Fx.Commands->GetPendingWriteCount();
+		}
+		TestEqual(bCleared ? TEXT("forgotten with the queue") : TEXT("forgotten when another player signs in"), Fx.CachedCoins(), -1);
+		// Told again when the queue fills again.
+		Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), 2), nullptr);
+		Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), 3), nullptr);
+		TestEqual(TEXT("told again"), Told(), 2);
+		Cleanup(Fx.Dir);
+	}
+	return true;
+}
+
+// ── What a save is compared with: the newest read of the player's own row, with the writes still waiting laid over it ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandLastReadTest, "Flock.Command.Provider.TheLastReadOfARowIsWhatASaveIsComparedWith",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockCommandLastReadTest::RunTest(const FString& Parameters)
+{
+	auto At = [](const FString& Row, const TCHAR* Time) { return Row.Replace(TEXT("\"updated_at\":\"\""), *FString::Printf(TEXT("\"updated_at\":\"%s\""), Time)); };
+	FFixture Fx;
+	auto LastRead = [&Fx](const TCHAR* RowId)
+	{
+		FFlockStructuredData Data;
+		int32 Coins = 0;
+		return Fx.Players->TryGetLastReadData(RowId, Data) && Data.TryGetInt(TEXT("coins"), Coins) ? Coins : -1;
+	};
+	Fx.SignIn();
+	Fx.Fake->On(TEXT("player_data/pd-1"), FFlockFakeTransport::Ok(Enveloped(At(PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 7), TEXT("2026-01-02T00:00:00Z")))));
+	Fx.Fake->On(TEXT("player_template/tmpl-2"), FFlockFakeTransport::Ok(Enveloped(FString::Printf(TEXT("[%s,%s]"),
+		*PlayerDataObj(TEXT("pd-2"), TEXT("tmpl-2"), TEXT("player-a"), 9), *PlayerDataObj(TEXT("pd-3"), TEXT("tmpl-2"), TEXT("player-b"), 11)))));
+	Fx.Fake->On(TEXT("v1/player_data"), FFlockFakeTransport::Ok(OnePage(At(PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 100), TEXT("2026-01-01T00:00:00Z")))));
+	Fx.Players->GetMyDataByTemplate(TEXT("tmpl-1"), nullptr);
+	TestEqual(TEXT("control: the cached read"), LastRead(TEXT("pd-1")), 100);
+	Fx.Players->GetDataById(TEXT("pd-1"), nullptr);
+	TestEqual(TEXT("a newer read of the row alone"), LastRead(TEXT("pd-1")), 7);
+	Fx.Players->GetTemplatePlayerData(TEXT("tmpl-2"), nullptr);
+	TestEqual(TEXT("a row read with its template's"), LastRead(TEXT("pd-2")), 9);
+	TestEqual(TEXT("never another player's"), LastRead(TEXT("pd-3")), -1);
+
+	Fx.bReachable = false;
+	Fx.Commands->UpdatePlayerDataField(TEXT("pd-1"), TEXT("gems"), 3, nullptr);
+	TestEqual(TEXT("a write to another field leaves the newer read"), LastRead(TEXT("pd-1")), 7);
+	Fx.Commands->UpdatePlayerDataField(TEXT("pd-2"), TEXT("coins"), 10, nullptr);
+	TestEqual(TEXT("a waiting write to a row not in the cache"), LastRead(TEXT("pd-2")), 10);
+
+	// A read that arrives while that write waits brings the row without it.
+	Fx.Players->GetTemplatePlayerData(TEXT("tmpl-2"), nullptr);
+	TestEqual(TEXT("control: the read lacks it"), LastRead(TEXT("pd-2")), 9);
+	Fx.Commands->OverlayQueuedWrites(TEXT("pd-2"));
+	TestEqual(TEXT("laid over again for a save"), LastRead(TEXT("pd-2")), 10);
+
+	// Another player on the same provider reads player-a's row: it is not theirs to save.
+	Fx.SignIn(TEXT("player-b"));
+	Fx.bReachable = true;
+	Fx.Players->GetDataById(TEXT("pd-1"), nullptr);
+	TestEqual(TEXT("not once another player is signed in"), LastRead(TEXT("pd-1")), -1);
+	Cleanup(Fx.Dir);
+	return true;
+}
+
+// ── The write being sent may be on the server already, so it is never the one dropped ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockCommandQueueLimitSendingTest, "Flock.Command.Provider.PastTheLimit_TheWriteBeingSent_IsKept",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockCommandQueueLimitSendingTest::RunTest(const FString& Parameters)
+{
+	FFixture Fx;
+	Fx.Commands->SetMostWritesKeptForTesting(3);
+	Fx.SignIn();
+	Fx.bReachable = false;
+	for (int32 Coins = 0; Coins < 3; ++Coins)
+	{
+		Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), Coins), nullptr);
+	}
+	Fx.bReachable = true;
+	Fx.Fake->On(TEXT("game_command"), FFlockFakeTransport::Ok(PlayerDataObj(TEXT("pd-1"), TEXT("tmpl-1"), TEXT("player-a"), 3)));
+	Fx.Fake->bDeferred = true;
+	Fx.Commands->FlushPendingWrites(nullptr);
+	TestEqual(TEXT("control: the oldest is on its way"), Fx.Fake->Requests.Num(), 1);
+	Fx.Commands->UpdatePlayerData(TEXT("pd-1"), FFlockCommandData().Set(TEXT("coins"), 3), nullptr);
+	while (Fx.Fake->DeliverNext())
+	{
+	}
+	TestEqual(TEXT("each kept one is sent once"), Fx.Fake->Requests.Num(), 3);
+	TestTrue(TEXT("the next oldest went instead"), FlockTestAt(Fx.Fake->Requests, 1).JsonBody.Contains(TEXT("\"coins\":2")));
+	TestTrue(TEXT("and the new one is last"), Fx.Fake->LastRequest().JsonBody.Contains(TEXT("\"coins\":3")));
 	Cleanup(Fx.Dir);
 	return true;
 }

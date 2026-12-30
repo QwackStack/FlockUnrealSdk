@@ -115,6 +115,14 @@ public:
 		return SendWithBody<TResp, TBody>(TEXT("PUT"), Url, Headers, Body, EBodyReading::Envelope, MoveTemp(OnComplete));
 	}
 
+	/** Enveloped PUT with a caller-serialized JSON body, as PostJson. */
+	template <typename T>
+	FFlockRequestHandle PutJson(const FString& Url, const TMap<FString, FString>& Headers, const FString& JsonBody,
+		TFunction<void(TFlockResult<T>)> OnComplete)
+	{
+		return Send<T>(TEXT("PUT"), Url, Headers, JsonBody, /*bHasBody*/ true, EBodyReading::Envelope, MoveTemp(OnComplete));
+	}
+
 	template <typename TResp, typename TBody>
 	FFlockRequestHandle Patch(const FString& Url, const TMap<FString, FString>& Headers, const TBody& Body, TFunction<void(TFlockResult<TResp>)> OnComplete)
 	{

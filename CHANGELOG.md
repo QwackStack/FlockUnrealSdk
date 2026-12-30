@@ -30,6 +30,9 @@ matchmaking fill the seats of players who left.
 - Blueprint nodes for each: **Flock Host Session With Settings**, **Flock Browse Sessions**, **Flock Join Session By Id**, **Flock Quick Join Session**,
   **Flock Update Session**, **Flock Kick From Session**, **Flock New Session Join Code**, **Flock Party Host Session**, **Flock Get Matchmaking Queues**,
   **Flock Find Replacement Players** and **Flock Stop Finding Replacement Players**.
+- **Notification preferences:** the notification provider's `GetPreferences` and `UpdatePreferences` read and change whether push and email reach the player, on
+  every device. Nodes **Flock Get Notification Preferences** and **Flock Update Notification Preferences**.
+- Node **Flock Struct To Save Data**, and `UFlockStructLibrary::MakeSaveData` in C++: for a save chain built by hand, what the generated `Save` now does (under Fixed).
 - **Playtest ID** (Protokite Playtest settings): paste the ID from the playtest's page in Protokite, and the build joins that playtest while the
   Flock SDK keeps the game's own Game Version, with its templates, configs and shop. The editor finds the playtest through Flock
   and shows its **Playtest Version ID**. An ID that was not found leaves playtesting off with the new status
@@ -55,6 +58,10 @@ matchmaking fill the seats of players who left.
 
 ### Changed
 
+- **At most 1,000 of a player's saves wait offline**, achievement unlocks and single fields among them. Past that the oldest is dropped for each new one, with one
+  warning in the log. The queue grew without a limit, and each save wrote all of it to the device again. A longer queue left by an earlier version is cut to 1,000 at
+  the player's next save that waits. **What you need to do:** nothing, unless your game saves very often while offline: save less often, and save whole rows, as a later one then
+  carries what a dropped one held. An achievement unlock is not repeated by later saves.
 - **Changes to a party, a search or a session are heard within about two seconds**, where they waited for the next background read (up to 10 seconds
   for a party, 20 for a session). While one is held, the SDK keeps one request open that the server answers when something changed. The
   background reads go on as before, so a server without live updates changes nothing. A party is not read this way either with Party Refresh
@@ -126,6 +133,19 @@ matchmaking fill the seats of players who left.
 
 ### Fixed
 
+- **A generated `Save` wiped a field it could not read.** When a row's field was of another type than the template now says (text where the template says a
+  number), it read as another value, mostly `0`, false or empty, and saving any other change wrote that over the player's value. A field holding null became `0` or empty
+  the same way, after which a locked achievement could not be unlocked any more, and a decimal went back rounded. A field your game left as it was
+  read is sent back as the row holds it now. **What you need to do:** run Sync Schemas once, which writes the new `Save`. The server refuses the whole save while
+  a field's value does not fit the template: the save fails with `GameCommandTemplateValidationFailed`, naming the field, and the row stays as it was. A save made
+  offline has already answered success by then, so it is dropped with an error in the log, its other changes included. Set such a field to a value of its new type
+  and the save goes through; `UpdatePlayerData` clears it.
+- **A generated `Save` wiped a field whose shape the template does not say.** Such a field (an object with no fields declared, a list of lists) is an `FFlockJsonData`,
+  which `Get` left empty and `Save` sent back empty. `Get` fills it now, whatever it holds, and `Save` sends it back. **What you need to do:** nothing.
+- **Flock Data To Struct in a loop could give a row the last row's values.** Where a row lacks a field, the struct kept what the row before it had. It starts
+  empty for each row. **What you need to do:** nothing.
+- **An offline save that was refused, or dropped past the limit, no longer hides the other offline saves.** The cached rows were forgotten while others still waited, so a
+  read showed the server's older values. They are forgotten once no other save waits, once your game clears the queue, and when another player signs in.
 - **`FindMatch` answered `MatchmakingQueueNotFound` for a queue past the game's first 200.** Every page of the list is read now.
 - **Two changes to a session at once could leave the older one showing** in the game until the next heartbeat.
 - **Of two party updates made one right after the other, the server could keep the first.** Both were on their way at once and could arrive in either order.
@@ -145,7 +165,7 @@ matchmaking fill the seats of players who left.
 - **A failed direct path no longer drops packets for some seconds**: the player who gives it up tells the other, and both go back to the relay.
 - A wrong relay login at a relay that answers it as a bad request is reported as `relay_wrong_login`.
 - **A lost answer to a session's start could record the session several times.** The start is not sent again at once, and later tries wait longer each time, so
-  far fewer extra sessions are recorded. With Analytics Heartbeat Interval at 0, a start that failed is sent again with a flush; it was not sent again while the session ran.
+  far fewer extra sessions are recorded. The server still records one for each start that reaches it. With Analytics Heartbeat Interval at 0, a start that failed is sent again with a flush; it was not sent again while the session ran.
 - **A wrong API URL that answers 404 or 405 no longer empties the queues of analytics and player saves.** Session ends were dropped at once, and the rest at once or after
   50 tries.
 - **One event in conflict with the server no longer costs its whole batch.** The batch is split to find it. Events of one session refused that way are sent once

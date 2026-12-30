@@ -385,6 +385,7 @@ void FFlockCommandProvider::FlushNext(const TSharedRef<int32>& Delivered, TFunct
 				Self->PersistQueue();
 				// The server's row has only this write: the ones still queued behind it stay laid over it.
 				Self->OverlayQueuedWrites(Result.Value.Id);
+				Self->ForgetRowsOfDroppedWrites();
 				*Delivered += 1;
 				Self->FlushNextWhileSignedIn(Delivered, OnComplete);
 				return;
@@ -443,7 +444,8 @@ void FFlockCommandProvider::FlushNext(const TSharedRef<int32>& Delivered, TFunct
 			// Either way the server never accepted it, so the optimistic row it wrote has to go too.
 			Self->PendingWrites.RemoveAt(0);
 			Self->PersistQueue();
-			Self->EvictOptimisticRow(Head.PlayerDataId);
+			Self->bRowsHoldDroppedWrites = true;
+			Self->ForgetRowsOfDroppedWrites();
 			Self->FlushNextWhileSignedIn(Delivered, OnComplete);
 		});
 }
@@ -466,8 +468,10 @@ int32 FFlockCommandProvider::GetPendingWriteCount()
 void FFlockCommandProvider::ClearPendingWrites()
 {
 	EnsureQueueLoaded();
+	bRowsHoldDroppedWrites |= PendingWrites.Num() > 0;
 	PendingWrites.Reset();
 	PersistQueue();
+	ForgetRowsOfDroppedWrites();
 }
 
 void FFlockCommandProvider::TriggerFlush()
@@ -694,6 +698,7 @@ FFlockPlayerData FFlockCommandProvider::EnqueueWrite(const FString& Path, const 
 	Pending.Context = Context;
 	Pending.PlayerDataId = PlayerDataId;
 	PendingWrites.Add(Pending);
+	DropTheOldestPastTheLimit();
 	PersistQueue();
 
 	if (bReachable)
@@ -710,16 +715,53 @@ FFlockPlayerData FFlockCommandProvider::EnqueueWrite(const FString& Path, const 
 	// empty record; the authoritative values land when the queue replays.
 	FFlockPlayerData Row;
 	const TSharedPtr<FFlockPlayerProvider> Players = PlayerProvider.Pin();
-	if (!Players.IsValid() || !Players->TryGetCachedRow(PlayerDataId, Row))
+	if (!Players.IsValid())
 	{
 		return FFlockPlayerData();
 	}
-	if (!OptimisticFields.IsEmpty())
+	const bool bCached = Players->TryGetCachedRow(PlayerDataId, Row);
+	if (bCached && !OptimisticFields.IsEmpty())
 	{
 		Row.Data.OverlayFields(OptimisticFields.ToJsonObject());
 		Players->ApplyServerPlayerData(Row);
 	}
-	return Row;
+	Players->RememberWhatWasWritten(PlayerDataId, OptimisticFields.ToJsonObject());
+	return bCached ? Row : FFlockPlayerData();
+}
+
+void FFlockCommandProvider::DropTheOldestPastTheLimit()
+{
+	const int32 Dropped = PendingWrites.Num() - MostWritesKept;
+	if (Dropped <= 0)
+	{
+		return;
+	}
+	// The one a flush is sending may be on the server already, and its answer takes it off the queue: the next oldest goes instead.
+	const int32 BeingSent = bFlushInFlight && IsTheQueuesPlayer(FlushPlayerId) ? 1 : 0;
+	bRowsHoldDroppedWrites = true;
+	PendingWrites.RemoveAt(BeingSent, Dropped);
+	if (!bToldTheQueueIsFull)
+	{
+		bToldTheQueueIsFull = true;
+		Logger->LogWarning(FString::Printf(TEXT("%d of the player's saves wait to be sent, the most the queue holds, so the oldest is dropped for each new one until some are sent. Saving less often while offline keeps them all."),
+			MostWritesKept));
+	}
+}
+
+void FFlockCommandProvider::ForgetRowsOfDroppedWrites()
+{
+	// The writes still waiting show in the same rows, so this waits for the last of them.
+	const TSharedPtr<FFlockPlayerProvider> Players = PlayerProvider.Pin();
+	if (PendingWrites.Num() > 0)
+	{
+		return;
+	}
+	bToldTheQueueIsFull = false;
+	if (bRowsHoldDroppedWrites && Players.IsValid())
+	{
+		bRowsHoldDroppedWrites = false;
+		Players->ClearPlayerDataCache();
+	}
 }
 
 void FFlockCommandProvider::EnsureQueueLoaded()
@@ -735,6 +777,7 @@ void FFlockCommandProvider::EnsureQueueLoaded()
 	bQueueLoaded = true;
 	QueuePlayerId = PlayerId;
 	PendingWrites.Reset();
+	ForgetRowsOfDroppedWrites();
 
 	const TSharedPtr<FFlockSnapshotStore> Store = GetSnapshotStore();
 	FString Payload;
@@ -788,19 +831,6 @@ void FFlockCommandProvider::ApplyToPlayerCache(const FFlockPlayerData& Row)
 	}
 }
 
-void FFlockCommandProvider::EvictOptimisticRow(const FString& PlayerDataId)
-{
-	if (PlayerDataId.IsEmpty() || HasQueuedWriteTo(PlayerDataId))
-	{
-		return; // another queued write still overlays this row — its optimistic value must survive.
-	}
-	if (const TSharedPtr<FFlockPlayerProvider> Players = PlayerProvider.Pin())
-	{
-		Players->EvictPlayerCacheByRow(PlayerDataId);
-	}
-}
-
-
 bool FFlockCommandProvider::HasQueuedWriteTo(const FString& PlayerDataId) const
 {
 	return PendingWrites.ContainsByPredicate([&PlayerDataId](const FFlockPendingCommand& Pending) { return Pending.PlayerDataId == PlayerDataId; });
@@ -811,10 +841,12 @@ void FFlockCommandProvider::OverlayQueuedWrites(const FString& PlayerDataId)
 	const TSharedPtr<FFlockPlayerProvider> Players = PlayerProvider.Pin();
 	FFlockPlayerData Row;
 	EnsureQueueLoaded();
-	if (!Players.IsValid() || !HasQueuedWriteTo(PlayerDataId) || !Players->TryGetCachedRow(PlayerDataId, Row))
+	if (!Players.IsValid() || !HasQueuedWriteTo(PlayerDataId))
 	{
 		return;
 	}
+	// Gathered first and laid over once: a long queue to one row is laid over it again after every answer.
+	const TSharedRef<FJsonObject> Fields = MakeShared<FJsonObject>();
 	for (const FFlockPendingCommand& Pending : PendingWrites)
 	{
 		TSharedPtr<FJsonObject> Body;
@@ -827,16 +859,22 @@ void FFlockCommandProvider::OverlayQueuedWrites(const FString& PlayerDataId)
 		FString Key;
 		if (Body->TryGetObjectField(TEXT("data"), Data))
 		{
-			Row.Data.OverlayFields(Data->ToSharedRef());
+			for (const auto& Pair : (*Data)->Values)
+			{
+				Fields->SetField(FString(*Pair.Key), Pair.Value);
+			}
 		}
 		else if (Body->TryGetStringField(TEXT("key"), Key))
 		{
-			const TSharedRef<FJsonObject> Field = MakeShared<FJsonObject>();
-			Field->SetField(Key, Body->TryGetField(TEXT("value")));
-			Row.Data.OverlayFields(Field);
+			Fields->SetField(Key, Body->TryGetField(TEXT("value")));
 		}
 	}
-	Players->ApplyServerPlayerData(Row);
+	if (Players->TryGetCachedRow(PlayerDataId, Row))
+	{
+		Row.Data.OverlayFields(Fields);
+		Players->ApplyServerPlayerData(Row);
+	}
+	Players->RememberWhatWasWritten(PlayerDataId, Fields);
 }
 
 bool FFlockCommandProvider::FailIfSignInEnded(int32 SignInNumber, const TFunction<void(TFlockResult<FFlockPlayerData>)>& OnComplete) const

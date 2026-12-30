@@ -147,6 +147,7 @@ namespace FlockEndpoints
 	inline constexpr const TCHAR* NotificationUnreadCount = TEXT("notification/unread_count");
 	inline constexpr const TCHAR* NotificationSummary = TEXT("notification/summary");
 	inline constexpr const TCHAR* NotificationReadAll = TEXT("notification/read_all");
+	inline constexpr const TCHAR* NotificationPreferences = TEXT("notification/preferences");
 	inline FString NotificationRead(const FString& NotificationId) { return FString::Printf(TEXT("notification/%s/read"), *NotificationId); }
 	inline constexpr const TCHAR* NotificationSchedule = TEXT("notification/schedule");
 	inline FString NotificationScheduleById(const FString& ScheduledId) { return FString::Printf(TEXT("notification/schedule/%s"), *ScheduledId); }

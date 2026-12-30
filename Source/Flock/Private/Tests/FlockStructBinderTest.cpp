@@ -7,6 +7,7 @@
 
 #include "Blueprint/FlockStructLibrary.h"
 #include "Codegen/FlockStructBinder.h"
+#include "Http/FlockJsonUtils.h"
 #include "Models/FlockAnalyticsModels.h"
 #include "Models/FlockPlayerModels.h"
 #include "Models/FlockStructuredData.h"
@@ -126,6 +127,14 @@ bool FFlockBinderToCommandTest::RunTest(const FString& Parameters)
 	// Every member is written, so an update is a full statement of the struct rather than a diff.
 	TestEqual(TEXT("every member written"), Body.GetFieldNames().Num(), 12);
 
+	// A JSON handle goes as the JSON it holds; text that is not JSON is said, not sent.
+	FFlockShopItem Item;
+	Item.Data.Json = TEXT("[1,2]");
+	TestTrue(TEXT("a handle's JSON"), FFlockStructBinder::ToCommandData(FFlockShopItem::StaticStruct(), &Item).ToJsonString().Contains(TEXT("\"Data\":[1,2]"), ESearchCase::CaseSensitive));
+	AddExpectedMessagePlain(TEXT("holds text that is not JSON"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	Item.Data.Json = TEXT("{\"a\":");
+	TestTrue(TEXT("a handle set to broken text"), FFlockStructBinder::ToCommandData(FFlockShopItem::StaticStruct(), &Item).ToJsonString().Contains(TEXT("\"Data\":{}"), ESearchCase::CaseSensitive));
+
 	return true;
 }
 
@@ -172,6 +181,143 @@ bool FFlockBinderRoundTripTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("mutation carried"), Json.Contains(TEXT("\"ScreenWidth\":2560"), ESearchCase::CaseSensitive));
 	TestTrue(TEXT("untouched member carried"), Json.Contains(TEXT("\"Platform\":\"Windows\""), ESearchCase::CaseSensitive));
 
+	return true;
+}
+
+// ── A field the struct could not read is saved as the row holds it, not as the empty value read in its place ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockBinderKeepsUnreadTest, "Flock.Codegen.Binder.KeepsAValueItCouldNotRead",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockBinderKeepsUnreadTest::RunTest(const FString& Parameters)
+{
+	// The engine says so of each value it cannot put in a member, when the row is read and when it is saved.
+	AddExpectedMessagePlain(TEXT("Json"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 0);
+
+	// Reads a row holding one field, lets the game change the struct, and answers what the save sends for that field.
+	auto Saved = [](const TCHAR* Field, const TCHAR* Stored, TFunction<void(FFlockShopItem&)> Change)
+	{
+		const FFlockStructuredData Row = DataFrom(FString::Printf(TEXT("{\"%s\":%s}"), Field, Stored));
+		FFlockShopItem Item;
+		FFlockStructBinder::FillStruct(FFlockShopItem::StaticStruct(), &Item, Row);
+		Change(Item);
+		const TSharedRef<FJsonObject> All = FFlockStructBinder::ToSaveData(FFlockShopItem::StaticStruct(), &Item, Row).ToJsonObject();
+		return FFlockCommandData().Set(TEXT("v"), FFlockCommandValue::FromJsonValue(All->TryGetField(Field))).ToJsonString();
+	};
+	auto Expect = [this](const FString& Sent, const TCHAR* Value, const FString& What)
+	{
+		TestTrue(FString::Printf(TEXT("%s: %s"), *What, *Sent), Sent.Equals(FString::Printf(TEXT("{\"v\":%s}"), Value), ESearchCase::CaseSensitive));
+	};
+
+	struct FCase
+	{
+		const TCHAR* Field;
+		const TCHAR* Stored;
+		const TCHAR* Expected;
+	};
+	// Left as they were read: Price is a number, IsRealMoney a switch, Name a text, Rewards a list of structs, StoreProductIds a dictionary.
+	const FCase Untouched[] = {
+		{ TEXT("Price"), TEXT("\"gold\""), TEXT("\"gold\"") },
+		{ TEXT("Price"), TEXT("\"12 gold\""), TEXT("\"12 gold\"") },
+		{ TEXT("Price"), TEXT("[5,6]"), TEXT("[5,6]") },
+		{ TEXT("Price"), TEXT("{\"a\":1}"), TEXT("{\"a\":1}") },
+		{ TEXT("IsRealMoney"), TEXT("\"gold\""), TEXT("\"gold\"") },
+		{ TEXT("IsRealMoney"), TEXT("5"), TEXT("5") },
+		{ TEXT("Name"), TEXT("{\"a\":1}"), TEXT("{\"a\":1}") },
+		{ TEXT("Name"), TEXT("[\"a\"]"), TEXT("[\"a\"]") },
+		{ TEXT("Rewards"), TEXT("5"), TEXT("5") },
+		{ TEXT("Rewards"), TEXT("[\"a\",\"b\"]"), TEXT("[\"a\",\"b\"]") },
+		{ TEXT("StoreProductIds"), TEXT("\"gold\""), TEXT("\"gold\"") },
+		{ TEXT("StoreProductIds"), TEXT("{\"ios\":[1,2]}"), TEXT("{\"ios\":[1,2]}") },
+		// Controls: nothing was lost, so the member's own type goes, which the server takes.
+		{ TEXT("Price"), TEXT("250"), TEXT("250") },
+		{ TEXT("Price"), TEXT("\"5\""), TEXT("5") },
+		{ TEXT("IsRealMoney"), TEXT("\"true\""), TEXT("true") },
+		{ TEXT("IsRealMoney"), TEXT("\"yes\""), TEXT("true") },
+		{ TEXT("IsRealMoney"), TEXT("1"), TEXT("true") },
+		{ TEXT("Name"), TEXT("5"), TEXT("\"5\"") },
+		{ TEXT("IsRealMoney"), TEXT("false"), TEXT("false") },
+		{ TEXT("Price"), TEXT("\"\""), TEXT("0") },
+		{ TEXT("Price"), TEXT("[]"), TEXT("0") },
+		{ TEXT("Rewards"), TEXT("\"\""), TEXT("[]") },
+		// A field whose shape the template does not say is a JSON handle, which holds any value as it is.
+		{ TEXT("Data"), TEXT("{\"best_season\":{\"No\":3}}"), TEXT("{\"best_season\":{\"No\":3}}") },
+		{ TEXT("Data"), TEXT("[1,\"a\"]"), TEXT("[1,\"a\"]") },
+		{ TEXT("Data"), TEXT("5"), TEXT("5") },
+		// Null says "not set yet", which 0 and an empty text do not.
+		{ TEXT("Data"), TEXT("null"), TEXT("null") },
+		{ TEXT("Price"), TEXT("null"), TEXT("null") },
+		{ TEXT("Name"), TEXT("null"), TEXT("null") },
+		{ TEXT("IsRealMoney"), TEXT("null"), TEXT("null") },
+		{ TEXT("Rewards"), TEXT("null"), TEXT("null") },
+	};
+	for (const FCase& Case : Untouched)
+	{
+		Expect(Saved(Case.Field, Case.Stored, [](FFlockShopItem&) {}), Case.Expected, FString::Printf(TEXT("%s holding %s"), Case.Field, Case.Stored));
+	}
+
+	// What the game changed is sent as it set it.
+	Expect(Saved(TEXT("Price"), TEXT("\"gold\""), [](FFlockShopItem& Item) { Item.Price = 7; }), TEXT("7"), TEXT("a number set"));
+	Expect(Saved(TEXT("Name"), TEXT("null"), [](FFlockShopItem& Item) { Item.Name = TEXT("Sword"); }), TEXT("\"Sword\""), TEXT("a text set where there was none"));
+	Expect(Saved(TEXT("Price"), TEXT("\"12 gold\""), [](FFlockShopItem& Item) { Item.Price = 0; }), TEXT("0"), TEXT("a number set to 0"));
+	Expect(Saved(TEXT("IsRealMoney"), TEXT("\"yes\""), [](FFlockShopItem& Item) { Item.IsRealMoney = false; }), TEXT("false"), TEXT("a switch turned off"));
+	Expect(Saved(TEXT("Rewards"), TEXT("[\"a\"]"), [](FFlockShopItem& Item) { Item.Rewards.Reset(); }), TEXT("[]"), TEXT("a list emptied"));
+
+	Expect(Saved(TEXT("Data"), TEXT("{\"a\":1}"), [](FFlockShopItem& Item) { Item.Data.Json = TEXT("{\"a\":2}"); }), TEXT("{\"a\":2}"), TEXT("a handle set"));
+	Expect(Saved(TEXT("Name"), TEXT("\"gold\""), [](FFlockShopItem& Item) { Item.Name = TEXT("Gold"); }), TEXT("\"Gold\""), TEXT("a text changed in case only"));
+
+	// A number goes back as the row has it, however its member rounds it. A decimal held as text goes as the member's number.
+	for (const TPair<const TCHAR*, const TCHAR*>& Case : { TPair<const TCHAR*, const TCHAR*>(TEXT("{\"ScreenDpi\":\"0.1\"}"), TEXT("\"ScreenDpi\":0.1000")),
+		TPair<const TCHAR*, const TCHAR*>(TEXT("{\"ScreenDpi\":1735549200.25}"), TEXT("\"ScreenDpi\":1735549200.25,")),
+		TPair<const TCHAR*, const TCHAR*>(TEXT("{\"ScreenWidth\":5000000000}"), TEXT("\"ScreenWidth\":5000000000")),
+		TPair<const TCHAR*, const TCHAR*>(TEXT("{\"ScreenWidth\":3.7}"), TEXT("\"ScreenWidth\":3.7")) })
+	{
+		const FFlockStructuredData Device = DataFrom(Case.Key);
+		FFlockDeviceInfo Info;
+		FFlockStructBinder::FillStruct(FFlockDeviceInfo::StaticStruct(), &Info, Device);
+		const FString Sent = FFlockStructBinder::ToSaveData(FFlockDeviceInfo::StaticStruct(), &Info, Device).ToJsonString();
+		TestTrue(FString::Printf(TEXT("%s: %s"), Case.Key, *Sent), Sent.Contains(Case.Value, ESearchCase::CaseSensitive));
+	}
+
+	// Two fields that read alike land in one member; each still goes back as it was.
+	const FFlockStructuredData Alike = DataFrom(TEXT("{\"IsRealMoney\":true}"));
+	FFlockShopItem Off;
+	FFlockStructuredData Other = Alike;
+	Other.WireJson = TEXT("{\"data\":{\"IsRealMoney\":false}}");
+	FFlockStructBinder::FillStruct(FFlockShopItem::StaticStruct(), &Off, Other);
+	TestTrue(TEXT("a switch another field was read over"), FFlockStructBinder::ToSaveData(FFlockShopItem::StaticStruct(), &Off, Other).ToJsonString().Contains(TEXT("\"IsRealMoney\":false")));
+
+	// The names inside a handle are the server's, though a read hands the row's other names over in Pascal case.
+	TSharedPtr<FJsonObject> Typed;
+	FFlockJsonUtils::TryParseObject(TEXT("{\"data\":[{\"type\":\"object\",\"field_name\":\"data\",\"value\":[{\"type\":\"int\",\"field_name\":\"best_season\",\"value\":3}]}]}"), Typed);
+	const FFlockStructuredData TypedRow = FFlockStructuredData::FromWireData(Typed->TryGetField(TEXT("data")), /*bKeepWireNode*/ true);
+	FFlockShopItem WithHandle;
+	FFlockStructBinder::FillStruct(FFlockShopItem::StaticStruct(), &WithHandle, TypedRow);
+	TestEqualSensitive(TEXT("names inside a handle"), WithHandle.Data.Json, FString(TEXT("{\"best_season\":3}")));
+	int32 Season = 0;
+	TestTrue(TEXT("read in either spelling"), WithHandle.Data.TryGetInt(TEXT("best_season"), Season) && WithHandle.Data.TryGetInt(TEXT("BestSeason"), Season) && Season == 3);
+
+	// Inside an object each field is judged on its own, and an object the row does not hold goes back as what it does.
+	const FFlockStructuredData Nested = DataFrom(TEXT("{\"Data\":{\"FlatJson\":[\"a\"],\"WireJson\":\"x\"}}"));
+	FFlockPlayerData Holder;
+	FFlockStructBinder::FillStruct(FFlockPlayerData::StaticStruct(), &Holder, Nested);
+	Holder.Data.WireJson = TEXT("y");
+	const FString NestedBody = FFlockStructBinder::ToSaveData(FFlockPlayerData::StaticStruct(), &Holder, Nested).ToJsonString();
+	TestTrue(NestedBody, NestedBody.Contains(TEXT("\"Data\":{\"FlatJson\":[\"a\"],\"WireJson\":\"y\"}"), ESearchCase::CaseSensitive));
+	const FFlockStructuredData NotAnObject = DataFrom(TEXT("{\"Data\":\"gold\"}"));
+	const FFlockPlayerData Blank;
+	const FString TextBody = FFlockStructBinder::ToSaveData(FFlockPlayerData::StaticStruct(), &Blank, NotAnObject).ToJsonString();
+	TestTrue(TextBody, TextBody.Contains(TEXT("\"Data\":\"gold\""), ESearchCase::CaseSensitive));
+
+	// Names inside a value go back as the server has them, not as they are read, also once an offline write is laid over the row.
+	TSharedPtr<FJsonObject> Wire;
+	FFlockJsonUtils::TryParseObject(TEXT("{\"data\":[{\"type\":\"object\",\"field_name\":\"price\",\"value\":[{\"type\":\"int\",\"field_name\":\"best_season\",\"value\":3}]},{\"type\":\"int\",\"field_name\":\"max_coins\",\"value\":1}]}"), Wire);
+	FFlockStructuredData Row = FFlockStructuredData::FromWireData(Wire->TryGetField(TEXT("data")), /*bKeepWireNode*/ true);
+	const FFlockShopItem Item;
+	const TCHAR* Named = TEXT("\"Price\":{\"best_season\":3}");
+	TestTrue(TEXT("names inside a value"), FFlockStructBinder::ToSaveData(FFlockShopItem::StaticStruct(), &Item, Row).ToJsonString().Contains(Named, ESearchCase::CaseSensitive));
+	Row.OverlayFields(FFlockCommandData().Set(TEXT("max_coins"), 5).ToJsonObject());
+	TestTrue(TEXT("and after an offline write"), FFlockStructBinder::ToSaveData(FFlockShopItem::StaticStruct(), &Item, Row).ToJsonString().Contains(Named, ESearchCase::CaseSensitive));
+	TestTrue(Row.WireJson, Row.WireJson.Contains(TEXT("\"max_coins\":5"), ESearchCase::CaseSensitive));
 	return true;
 }
 

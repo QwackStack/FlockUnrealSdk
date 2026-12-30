@@ -123,12 +123,13 @@ Sdk->GetCommandProvider()->FlushPendingWrites([](TFlockResult<int32> Delivered) 
 - **Data writes queue offline.** An update or achievement unlock made with no connectivity is saved to
   disk, applied optimistically to the cached row, and replayed in order when the connection returns —
   automatically on sign-in, on returning to the foreground, and on reconnect. The queue belongs to the
-  player who made the writes and survives quitting the game.
+  player who made the writes and survives quitting the game. It holds at most 1,000 writes, achievement
+  unlocks included; past that the oldest is dropped for each new one, with one warning in the log.
 - **A queued write answers success before the server has seen it.** Its callback gets a provisional row: the cached row
   with your change on it, or an empty row when the row was not cached. The server checks it only at replay, so a refusal
   such as `game_command.template_validation_failed` (a whole row missing a field) never reaches the callback: the write is
-  dropped, its provisional value undone, and the refusal logged as an error. Send whole rows with every field the
-  template declares, and read the row again after a replay when it matters.
+  dropped and the refusal logged as an error. Its provisional value goes once no other write waits; read the row again then. Send whole rows with every field the
+  template declares.
 - **Money does not.** Change a wallet only through purchases, consumes and `AddGameFunds`, never with a row write, which
   would be queued offline and replayed. `AddGameFunds` fails with a Connection error when the server is unreachable rather
   than queueing (`bOutcomeUnknown` false: nothing was sent, so it may be offered again once online), and is never re-sent
