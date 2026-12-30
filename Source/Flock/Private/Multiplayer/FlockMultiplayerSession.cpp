@@ -2,6 +2,7 @@
 
 #include "Multiplayer/FlockMultiplayerSession.h"
 #include "Auth/FlockAuthSession.h"
+#include "Http/FlockJsonUtils.h"
 #include "Multiplayer/FlockMultiplayerSessions.h"
 
 namespace
@@ -64,12 +65,51 @@ FFlockRequestHandle UFlockMultiplayerSession::MakeHost(const FString& NewHostPla
 	return FFlockRequestHandle();
 }
 
-FFlockRequestHandle UFlockMultiplayerSession::PublishConnection(const FString& Mode, const FFlockCommandData& Values,
+FFlockRequestHandle UFlockMultiplayerSession::Update(const FFlockMultiplayerSessionSettings& Settings, FFlockOnMultiplayerSession OnComplete)
+{
+	if (const TSharedPtr<FFlockMultiplayerSessions> Pinned = Owner.Pin())
+	{
+		return Pinned->Update(this, Settings, MoveTemp(OnComplete));
+	}
+	if (OnComplete)
+	{
+		OnComplete(TFlockResult<UFlockMultiplayerSession*>::Fail(RefusedWithoutOwner()));
+	}
+	return FFlockRequestHandle();
+}
+
+FFlockRequestHandle UFlockMultiplayerSession::Kick(const FString& RemovedPlayerId, FFlockOnMultiplayerSession OnComplete)
+{
+	if (const TSharedPtr<FFlockMultiplayerSessions> Pinned = Owner.Pin())
+	{
+		return Pinned->Kick(this, RemovedPlayerId, MoveTemp(OnComplete));
+	}
+	if (OnComplete)
+	{
+		OnComplete(TFlockResult<UFlockMultiplayerSession*>::Fail(RefusedWithoutOwner()));
+	}
+	return FFlockRequestHandle();
+}
+
+FFlockRequestHandle UFlockMultiplayerSession::NewJoinCode(FFlockOnMultiplayerSession OnComplete)
+{
+	if (const TSharedPtr<FFlockMultiplayerSessions> Pinned = Owner.Pin())
+	{
+		return Pinned->NewJoinCode(this, MoveTemp(OnComplete));
+	}
+	if (OnComplete)
+	{
+		OnComplete(TFlockResult<UFlockMultiplayerSession*>::Fail(RefusedWithoutOwner()));
+	}
+	return FFlockRequestHandle();
+}
+
+FFlockRequestHandle UFlockMultiplayerSession::PublishConnection(const FString& ConnectionMode, const FFlockCommandData& Values,
 	FFlockOnMultiplayerSession OnComplete)
 {
 	if (const TSharedPtr<FFlockMultiplayerSessions> Pinned = Owner.Pin())
 	{
-		return Pinned->PublishConnection(this, Mode, Values, MoveTemp(OnComplete));
+		return Pinned->PublishConnection(this, ConnectionMode, Values, MoveTemp(OnComplete));
 	}
 	if (OnComplete)
 	{
@@ -186,6 +226,10 @@ FFlockMultiplayerSessionChanges UFlockMultiplayerSession::TakeReading(const FFlo
 	const bool bHostChanged = Reading.HostEpoch != HostEpoch || !Reading.HostPlayerId.Equals(HostPlayerId, ESearchCase::CaseSensitive);
 	const bool bConnectionEpochMoved = Reading.ConnectionEpoch != ConnectionEpoch;
 	const bool bHadConnection = bHasConnection;
+	const bool bSettingsChanged = Reading.bPublic != bPublic || Reading.bOpenToNewPlayers != bOpenToNewPlayers || Reading.MaxPlayers != MaxPlayers
+		|| !Reading.Mode.Equals(Mode, ESearchCase::CaseSensitive) || !Reading.Map.Equals(Map, ESearchCase::CaseSensitive)
+		|| !Reading.JoinCode.Equals(JoinCode, ESearchCase::CaseSensitive)
+		|| !FFlockJsonUtils::HoldTheSame(Reading.Data.ToJsonString(), Data.ToJsonString());
 	CopyFrom(Reading);
 	// A publish moves the epoch; hosting moving on clears the address without moving it.
 	const bool bConnectionChanged = bConnectionEpochMoved || bHadConnection != bHasConnection;
@@ -194,6 +238,7 @@ FFlockMultiplayerSessionChanges UFlockMultiplayerSession::TakeReading(const FFlo
 	Changes.bPlayers = bPlayersChanged;
 	Changes.bHost = bHostChanged;
 	Changes.bConnection = bConnectionChanged;
+	Changes.bSettings = bSettingsChanged;
 	return Changes;
 }
 
@@ -203,13 +248,18 @@ void UFlockMultiplayerSession::RaiseChanges(const FFlockMultiplayerSessionChange
 	{
 		OnPlayersChanged.Broadcast();
 	}
-	if (Changes.bHost)
+	// A handler may sign out or leave: nothing more is told of a session that is over.
+	if (Changes.bHost && !HasEnded())
 	{
 		OnHostChanged.Broadcast();
 	}
-	if (Changes.bConnection)
+	if (Changes.bConnection && !HasEnded())
 	{
 		OnConnectionChanged.Broadcast();
+	}
+	if (Changes.bSettings && !HasEnded())
+	{
+		OnSettingsChanged.Broadcast();
 	}
 }
 
@@ -228,6 +278,10 @@ void UFlockMultiplayerSession::CopyFrom(const FFlockMultiplayerSessionReading& R
 	HostPlayerId = Reading.HostPlayerId;
 	HostEpoch = Reading.HostEpoch;
 	MaxPlayers = Reading.MaxPlayers;
+	bPublic = Reading.bPublic;
+	bOpenToNewPlayers = Reading.bOpenToNewPlayers;
+	Mode = Reading.Mode;
+	Map = Reading.Map;
 	Data = Reading.Data;
 	Players.Reset();
 	for (const FString& SeatedPlayerId : Reading.SeatedPlayerIds())

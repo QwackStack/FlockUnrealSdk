@@ -6,7 +6,7 @@ join code, and one of them hosts the game session. This guide covers what ships 
 or through a connection of the game's own, and the host **letting in only the session's players**.
 
 Everything here goes through `FFlockMultiplayerProvider`, from `UFlockSubsystem::GetMultiplayerProvider()`. Make its
-calls from the game thread. Every party, session and matchmaking call needs a signed-in player and fails with `Auth` when
+calls from the game thread. Every party, session and matchmaking call except `GetMatchmakingQueues` needs a signed-in player and fails with `Auth` when
 there is none, without a request. From Blueprint, every call is a node under *Flock | Multiplayer*, and a ready-made game
 mode lets in only the session's players: see [Blueprint](#blueprint).
 
@@ -89,8 +89,8 @@ Flock->GetMultiplayerProvider()->GetMyParty([](TFlockResult<UFlockParty*> Result
 
 Each call returns an `FFlockRequestHandle`; cancelling it completes the call as `Cancelled`. A create or join the server had
 already taken is left in the background, and the next `CreateParty` or `JoinParty` is sent once that is done, so it is not
-refused as already in a party. When the connection failed and the server's answer never came, the SDK cannot leave it:
-`GetMyParty` finds the party a next call is refused for (`PartyAlreadyInParty`). A cancel that lands once the SDK holds the party (while it reads the player's search for a
+refused as already in a party. When the server's answer never came, the SDK asks the server
+which party the player is in and leaves it if that call could have brought it. A cancel that lands once the SDK holds the party (while it reads the player's search for a
 match, each call's last step) hands the party over instead.
 
 ### The party object
@@ -115,6 +115,7 @@ Its calls, each completing with the party as it stands afterwards:
 | `MakeLeader(PlayerId, OnComplete)` | leader | Hands the lead to another player in the party. |
 | `Update(MaxSize, Settings, OnComplete)` | leader | Changes the size, the settings or both; leave one unset to keep it. New settings replace all of the old ones, and the size cannot go below the players already in it. |
 | `Disband(OnComplete)` | leader | Ends the party for everyone in it. |
+| `HostSession(Settings, OnComplete)` | leader | Hosts a session with every member seated: see [Playing together without matchmaking](#playing-together-without-matchmaking). |
 
 A call on a party that has ended is refused (`Validation`) without a request. The server decides who may do what: a
 member who does not lead gets `PartyNotPartyLeader`, a 403 that means "not allowed", never "signed out".
@@ -130,6 +131,8 @@ the game's own changes finished, changes nothing, so the party never steps back 
 |---|---|
 | `OnMembersChanged` | someone joined, left or was removed |
 | `OnLeaderChanged` | another player leads now |
+| `OnSettingsChanged` | the leader changed the party's size or its settings |
+| `OnSessionHosted(Session)` | a member of the party hosts a session this player is seated in: see [Playing together without matchmaking](#playing-together-without-matchmaking) |
 | `OnEnded(Reason)` | the party stopped being the player's, once |
 
 Each is raised with the party already up to date, and is assignable from Blueprint. The end's reasons:
@@ -143,6 +146,36 @@ Each is raised with the party already up to date, and is assignable from Bluepri
 
 When Flock shuts down, a held party ends as `SignedOut` without raising anything. A refresh never takes up another party
 the player is in: only a call the game makes does.
+
+### Playing together without matchmaking
+
+The leader hosts a [session](#sessions) for the party, and every member gets a seat in it. Each game hears of it through the
+party, so take the session in one place: `OnSessionHosted`, raised on every member's game, the leader's included.
+
+```cpp
+// MyLobbyWidget.h
+UFUNCTION()
+void HandleSessionHosted(UFlockMultiplayerSession* Session);
+
+// MyLobbyWidget.cpp, once the lobby shows the party.
+Party->OnSessionHosted.AddDynamic(this, &UMyLobbyWidget::HandleSessionHosted);
+
+if (Party->IsLeader())
+{
+    Party->HostSession(FFlockMultiplayerSessionSettings().SetMode(TEXT("coop")), nullptr);
+}
+
+void UMyLobbyWidget::HandleSessionHosted(UFlockMultiplayerSession* Session)
+{
+    // Held like any other session: connect to it, see Connecting players.
+}
+```
+
+A seat a member held in another session is given up, and the party's search for a match ends. It is refused with
+`MultiplayerSessionFull` when the party has more players than the session has seats, and with `MultiplayerVersionMismatch`
+when a member plays another Game Version, unless the settings turn Same Version Only off. The leader's game hears of the
+session before its call completes; the others hear of it from the party's refresh. With Party Refresh Seconds at 0 a member's
+game never raises `OnSessionHosted`; it finds the session with `GetMySession`. The session of a match is handed over by `OnSearchEnded` instead.
 
 ### Lost answers and sign-ins
 
@@ -207,11 +240,74 @@ Multiplayer->GetMySession([](TFlockResult<UFlockMultiplayerSession*> Result) { /
 | Call | Does |
 |---|---|
 | `HostSession(MaxPlayers, Data, bSameVersionOnly, OnComplete)` | Makes a session with the player as its host and only player. 2 to 16 players; unset takes the game's own player count from the dashboard (8 unless changed there). With `bSameVersionOnly` (the server's default) only players on the host's Game Version can join. |
+| `HostSession(Settings, OnComplete)` | The same with every setting a session has, a public one included: see [Session settings](#session-settings). |
 | `JoinSession(JoinCode, OnComplete)` | Takes a seat by code. Joining the session the player is seated in returns it. |
 | `GetSession(SessionId, OnComplete)` | Reads a session the player holds or once held a seat in. The held session comes back as the same object; one the player is no longer seated in comes back ended, and is not held. |
 | `GetMySession(OnComplete)` | The session the player is seated in, found without its id, or null when seated nowhere. |
+| `BrowseSessions(Mode, Map, Page, Limit, OnComplete)` | Lists the public sessions the player can join now: see [Public sessions](#public-sessions). |
+| `JoinSessionById(SessionId, OnComplete)` | Takes a seat in a public session by its id. A player who held a seat in a private one can come back to it the same way. |
+| `QuickJoin(Settings, OnComplete)` | Takes a seat in the fullest public session that fits, or hosts one. |
 
-Each call returns an `FFlockRequestHandle`; cancelling it stops the request on its way.
+Each call returns an `FFlockRequestHandle`; cancelling it completes the call as `Cancelled`. A host or join the server had
+already taken is given up in the background: a session hosted that way ends, a seat taken is left, and the next call that takes a seat
+is sent once that is done.
+
+### Session settings
+
+`FFlockMultiplayerSessionSettings` holds what a session is hosted with, and what its host changes later with `Update`. Give a
+setting with its `Set` call, and only those given are sent:
+
+| Setting | Not given, hosting takes |
+|---|---|
+| `SetPublic` | private: joined with its join code only |
+| `SetOpenToNewPlayers` | open; closed, nobody new gets in, by its join code either |
+| `SetMode`, `SetMap` | none; what players browse by, 32 and 64 characters at most |
+| `SetMaxPlayers` | the game's own player count from the dashboard; 2 to 16 |
+| `SetData` | none; the game's own data, under 4 KB. Everyone who browses reads a public session's data, so keep anything private out of it. |
+| `SetSameVersionOnly` | only players on the host's Game Version; given when hosting only |
+
+### Public sessions
+
+A public session is listed for every player of the game, and joined by its id or with a quick join.
+
+```cpp
+const FFlockMultiplayerSessionSettings Duel = FFlockMultiplayerSessionSettings()
+    .SetPublic(true).SetMode(TEXT("duel")).SetMaxPlayers(4);
+Multiplayer->HostSession(Duel, OnSession);
+
+// Newest first: the first page of 20 with this mode, on any map.
+Multiplayer->BrowseSessions(TEXT("duel"), FString(), 1, 20, [](TFlockResult<FFlockMultiplayerSessionListPage> Result)
+{
+    if (!Result.IsSuccess())
+    {
+        UE_LOG(LogTemp, Warning, TEXT("%s"), *Result.Error.ToDisplayText());
+        return;
+    }
+    for (const FFlockMultiplayerSessionListing& Listed : Result.Value.Items)
+    {
+        UE_LOG(LogTemp, Display, TEXT("%s: %d of %d players"), *Listed.Id, Listed.PlayersSeated, Listed.MaxPlayers);
+    }
+});
+
+// The session the player chose from the list. ChosenId: its Id.
+Multiplayer->JoinSessionById(ChosenId, OnSession);
+
+// Or a seat in the fullest session with this mode; when there is none, a new public one this player hosts.
+Multiplayer->QuickJoin(FFlockMultiplayerSessionSettings().SetMode(TEXT("duel")), OnSession);
+```
+
+`OnSession` is a completion like the ones above, taking a `TFlockResult<UFlockMultiplayerSession*>`; after a quick join,
+`IsHost()` says whether the player hosts.
+
+- The list holds what the player can join now: open to new players, with a free seat, on a Game Version they take. `Mode` and
+  `Map` match letter for letter, and empty means any. `Limit` is 1 to 50; `Total` counts the sessions on every page, and `bHasMore`
+  says a page follows. A session the host removed this player from can still be listed; joining it is refused with `MultiplayerKicked`.
+- Each `FFlockMultiplayerSessionListing` has the session's `Id`, `HostPlayerId`, `PlayersSeated`, `MaxPlayers`, `FreeSeats`, `Mode`,
+  `Map`, `Data`, `GameVersionId` and `bSameVersionOnly`.
+- A player may ask for the list 30 times a minute by default, so ask when the player opens or refreshes it.
+- A quick join only looks at `Mode` and `Map` to find a session; the other settings are for the session it hosts when none fits. That
+  session is always public and open, so settings that say private or closed are refused (`Validation`).
+- A quick join seats one player. Friends play together through [their party](#playing-together-without-matchmaking).
 
 ### The session object
 
@@ -219,11 +315,12 @@ Each call returns an `FFlockRequestHandle`; cancelling it stops the request on i
 
 | Read | Gives |
 |---|---|
-| `GetId()`, `GetJoinCode()` | the session, and the code others join with. Only the host reads the code of a private session, which every hosted session is; it is empty for the other players, so the host hands it out |
+| `GetId()`, `GetJoinCode()` | the session, and the code others join with. Only the host reads the code of a private session, which a session is unless its host made it public; it is empty for the other players, so the host hands it out |
 | `GetHostPlayerId()`, `IsHost()` | who hosts, and whether it is the signed-in player |
 | `GetPlayers()` | the players seated now, longest seated first; when the host leaves, the first of the others hosts |
 | `GetMaxPlayers()` | how many players it takes |
-| `GetData()` | the game's own data, set when it was hosted, an `FFlockJsonData` with its keys as written |
+| `GetData()` | the game's own data, as the host last set it, an `FFlockJsonData` with its keys as written |
+| `IsPublic()`, `IsOpenToNewPlayers()`, `GetMode()`, `GetMap()` | its [settings](#session-settings) |
 | `HasConnection()`, `GetConnection()` | how to reach the host, as the host published it: a `Mode` and its `Values` |
 | `GetEndReason()`, `HasEnded()` | why it stopped being the player's, or empty while it lasts |
 
@@ -234,6 +331,9 @@ Its calls, each completing with the session as it stands afterwards:
 | `Leave(OnComplete)` | anyone | Gives the seat up. If the server says the player is already out, that counts as leaving. When the host leaves, the longest seated of the others hosts; the last one out closes the session. |
 | `End(OnComplete)` | host | Ends the session for every player. |
 | `MakeHost(PlayerId, OnComplete)` | host | Hands hosting to another seated player, who then publishes their own connection. |
+| `Update(Settings, OnComplete)` | host | Changes the [settings](#session-settings) given and leaves the others. An empty mode or map clears it, new data replaces all of the old, the size cannot go below the players seated, and Same Version Only cannot be changed. |
+| `Kick(PlayerId, OnComplete)` | host | Removes another player, who cannot join this session again; their session ends as `kicked`. One connected through Travel To Session is disconnected. |
+| `NewJoinCode(OnComplete)` | host | Gives the session a new join code, read with `GetJoinCode()`. The old one stops working; seated players stay. |
 | `PublishConnection(Mode, Values, OnComplete)` | host | Says how to reach the host: a mode (32 characters at most) and the values it needs, under 4 KB in all. Replaces what was published before. |
 | `RequestJoinToken(OnComplete)` | anyone | A token proving the player holds a seat, to send the host when connecting; good for 60 s. |
 | `VerifyJoinToken(Token, OnComplete)` | host | Checks a token a connecting player sent and answers that player's id; refused with `MultiplayerInvalidJoinToken` when it is not good for this session. |
@@ -263,6 +363,7 @@ the server refuses for another reason stops with one warning; the next `GetSessi
 | `OnPlayersChanged` | a player took or gave up a seat |
 | `OnHostChanged` | another player hosts now |
 | `OnConnectionChanged` | the host published how to reach it, or published again, or hosting moved and the old address was cleared |
+| `OnSettingsChanged` | the host changed the session's settings or data; raised on every player's game, the host's included. A new join code raises it for those who can read the code: every player of a public session, the host alone of a private one |
 | `OnEnded(Reason)` | the session stopped being the player's, once |
 
 Each is raised with the session already up to date, and is assignable from Blueprint. **When hosting moves, the old host's
@@ -280,7 +381,7 @@ a default:
 | `left` | the player left it, with `Leave` or from another device; the game's own leave is `left` even when it closed the session |
 | `dropped` | the server stopped hearing from the player and gave the seat up |
 | `kicked` | the host removed the player, who cannot join this session again |
-| `moved_to_another_session` | the player hosted or joined another session |
+| `moved_to_another_session` | the player hosted or joined another session, or their party's leader hosted one for the party (`left` when the old session's heartbeat hears of it first) |
 | `signed_out` | the player signed out or another player signed in. The session reads as ended at once, and `OnEnded` is raised on the next frame. |
 
 A call that finds the player out of the session (`MultiplayerSessionNotFound`, `MultiplayerNotAParticipant`,
@@ -297,8 +398,9 @@ session ends here as `signed_out` without raising anything, and after initializi
 
 ### Lost answers and sign-ins
 
-Host, end and make host are never sent twice after an answer that was lost: a second host would make a second session, and
-a second end or hand-over would be refused. Join, leave, publish, the reads, heartbeats and the token calls are tried again.
+Host, quick join, end, make host and kick are never sent twice after an answer that was lost: a second host would make a second
+session, and a second end, hand-over or kick would be refused. Join, leave, update, a new join code, publish, the reads (browsing
+included), heartbeats and the token calls are tried again.
 Every session request is sent only for the sign-in it was made under, so a retry never goes out as the next player.
 
 ### Common refusals
@@ -312,8 +414,10 @@ Every session request is sent only for the sign-in it was made under, so a retry
 | `MultiplayerVersionMismatch` | the session keeps to another Game Version |
 | `MultiplayerNotHost` | only the host can do that |
 | `MultiplayerTargetNotAParticipant` | that player holds no seat in it |
+| `MultiplayerCannotKickHost` | the host tried to remove themselves; hand hosting over and leave, or end the session |
+| `MultiplayerMaxPlayersBelowSeated` | `Update` asked for fewer seats than players seated |
 | `MultiplayerInvalidJoinToken` | a wrong, expired or other session's join token |
-| `MultiplayerSessionNotFound` | the session is over, or the player holds no seat in it; the SDK ends it with the reason a reading gives |
+| `MultiplayerSessionNotFound` | the session is over, the player holds no seat in it, or `JoinSessionById` named a private one; a held session is ended with the reason a reading gives |
 
 ## Matchmaking
 
@@ -413,6 +517,27 @@ ends; to stop it, call the party's `FindMatch`, which waits for the running sear
 while it is still being made completes as `Cancelled` at once, and a cancel that fails after that is a warning in the log.
 `FFlockMatchmakingOptions::Attributes` passes your own data with a search, keys as written; matching does not use
 it.
+
+### Listing the queues
+
+`GetMatchmakingQueues` reads the game's queues, oldest first, to offer them to the player or to check a name first:
+
+```cpp
+Flock->GetMultiplayerProvider()->GetMatchmakingQueues([](TFlockResult<TArray<FFlockMatchmakingQueue>> Result)
+{
+    if (!Result.IsSuccess())
+    {
+        UE_LOG(LogTemp, Warning, TEXT("%s"), *Result.Error.ToDisplayText());
+        return;
+    }
+    for (const FFlockMatchmakingQueue& Queue : Result.Value)
+    {
+        UE_LOG(LogTemp, Display, TEXT("%s: %d to %d players"), *Queue.Name, Queue.MinPlayers, Queue.MaxPlayers);
+    }
+});
+```
+
+`TeamCount` and `TeamSize` are 0 for a queue without teams, and `Data` is the queue's own data from the dashboard.
 
 ### Region and skill
 
@@ -970,7 +1095,10 @@ party and session objects' state and events are already Blueprint (a party's **O
 | Flock Create Party, Flock Join Party | On Success (the party) · On Failure (the error) |
 | Flock Get My Party | On Party · On No Party · On Failure |
 | Flock Leave Party, Flock Kick From Party, Flock Make Party Leader, Flock Update Party, Flock Disband Party | On Success (the party as it stands, ended after a leave or disband) · On Failure |
-| Flock Host Session, Flock Join Session, Flock Get Session | On Success (the session) · On Failure |
+| Flock Host Session, Flock Host Session With Settings, Flock Join Session, Flock Join Session By Id, Flock Quick Join Session, Flock Party Host Session, Flock Get Session | On Success (the session) · On Failure |
+| Flock Browse Sessions | On Success (the page: its Items are the sessions) · On Failure |
+| Flock Update Session, Flock Kick From Session, Flock New Session Join Code | On Success (the session) · On Failure |
+| Flock Get Matchmaking Queues | On Success (the queues) · On Failure |
 | Flock Get My Session | On Session · On No Session · On Failure |
 | Flock Leave Session, Flock End Session, Flock Make Session Host, Flock Publish Connection, Flock Publish Direct Connection | On Success (the session) · On Failure |
 | Flock Find Match, Flock Party Find Match | On Matched (the result: its Session is where the players play) · On No Match (the result: its Outcome says how the search ended) · On Failure |
@@ -981,7 +1109,9 @@ party and session objects' state and events are already Blueprint (a party's **O
 | Flock Travel To Session | On Joined (started as host, or connected) · On Not Joined (the result's Outcome and Refused Reason say why) · On Failure (a mistake, such as an ended session) |
 
 Max Size and Max Players left at 0 take the server's default (a party of 4) and the game's own count from the dashboard;
-Update Party's New Max Size 0 keeps the size, and its Replace Settings off keeps the settings. A node that acts on a party or
+Update Party's New Max Size 0 keeps the size, and its Replace Settings off keeps the settings. **Session settings** are given
+with **Make Flock Multiplayer Session Settings**: select it and tick, in the Details panel, each setting to give. A ticked one shows
+its pin and is sent; the others are left to the server's default, or, in Update Session, as they are. A node that acts on a party or
 a session and is given none fires On Failure and sends nothing. On No Match and On Not Joined carry outcomes the server adds
 later too, so compare the result's Outcome with the nodes below and keep a default.
 

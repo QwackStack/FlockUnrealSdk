@@ -79,7 +79,7 @@ FString FlockHostRefusals::FixFor(const FString& Reason)
 	}
 	if (Is(JoinTokenInvalid))
 	{
-		return TEXT("Travel To Session again, which asks for a new token (they last 60 s); a player no longer seated joins the session again first.");
+		return TEXT("Travel To Session again, which asks for a new token (they last 60 s); a player no longer seated joins the session again first, which one the host removed cannot.");
 	}
 	if (Is(AlreadyConnected))
 	{
@@ -141,6 +141,32 @@ void FFlockJoinChecksOnHost::UseRelayBridge(const UFlockMultiplayerSession* Sess
 		return;
 	}
 	Hosting->Bridge = Bridge;
+}
+
+void FFlockJoinChecksOnHost::DisconnectRemovedPlayers(const UFlockMultiplayerSession* Session, const TArray<FString>& RemovedPlayerIds)
+{
+	if (!Hosting.IsValid() || Hosting->Session.Get() != Session)
+	{
+		return;
+	}
+	Hosting->Removed = RemovedPlayerIds;
+	for (auto It = Hosting->LetIn.CreateIterator(); It; ++It)
+	{
+		if (!Hosting->IsRemoved(It.Value().PlayerId))
+		{
+			continue;
+		}
+		// Its place on the relay is forgotten with the other connections found gone (ForgetRelayedPlayersGone).
+		const uint64 Connection = It.Key();
+		Logger->LogInfo(FString::Printf(TEXT("Disconnected player %s, whom the host removed from the session."), *It.Value().PlayerId));
+		It.RemoveCurrent();
+		Hosting->Game->CloseConnection(Connection);
+	}
+}
+
+bool FFlockJoinChecksOnHost::FHosting::IsRemoved(const FString& PlayerId) const
+{
+	return Removed.ContainsByPredicate([&PlayerId](const FString& Each) { return Each.Equals(PlayerId, ESearchCase::CaseSensitive); });
 }
 
 void FFlockJoinChecksOnHost::StopHosting()
@@ -444,6 +470,12 @@ void FFlockJoinChecksOnHost::MoveTheWaitsForTheEarlierOn()
 void FFlockJoinChecksOnHost::LetInOverTheEarlier(const FCheckRef& Check, const FString& PlayerId, uint64 Earlier)
 {
 	FHosting& Held = *Check->Hosting;
+	if (Held.IsRemoved(PlayerId))
+	{
+		// Removed after Flock verified the token, while the check still waited.
+		Refuse(Check->Request, FlockTravelToSessionRefusedReasons::JoinTokenInvalid);
+		return;
+	}
 	FString EngineRefusal;
 	if (Check->Request.RunEngineChecks)
 	{

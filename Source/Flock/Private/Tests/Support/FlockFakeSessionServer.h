@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GenericPlatform/GenericPlatformHttp.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Http/FlockHttpAdapter.h"
@@ -26,7 +27,8 @@
 class FFlockFakeSessionServer : public IFlockHttpAdapter
 {
 public:
-	enum class ERoute : uint8 { Host, Join, Current, Heartbeat, Read, Leave, End, MakeHost, Publish, PublishSeat, JoinToken, Verify, RelayCredentials, Other };
+	enum class ERoute : uint8 { Host, Join, Current, Heartbeat, Read, Leave, End, MakeHost, Publish, PublishSeat, JoinToken, Verify, RelayCredentials,
+		Browse, QuickJoin, JoinById, Update, Kick, NewJoinCode, Other };
 
 	struct FSeat
 	{
@@ -51,6 +53,12 @@ public:
 		TSharedRef<FJsonObject> Data = MakeShared<FJsonObject>();
 		FString GameVersion = GameBuild;
 		bool bSameVersionOnly = true;
+		bool bPublic = false;
+		bool bJoinable = true;
+		FString Mode;
+		FString Map;
+		/** Set for a session a match made. */
+		FString MatchId;
 		TArray<FSeat> Seats;
 
 		bool IsLive() const { return Status != TEXT("ended"); }
@@ -85,6 +93,9 @@ public:
 
 	/** The Game Version the test client sends; other players are on it unless a test says otherwise. */
 	static constexpr const TCHAR* GameBuild = TEXT("ver-1");
+
+	/** The members of the party PartyId when PlayerId leads it, none otherwise; the matchmaking fake sets it, which holds the parties. */
+	TFunction<TArray<FString>(const FString& PartyId, const FString& PlayerId)> PartyLedBy;
 
 	/** What every session answer says about heartbeats; unset leaves the interval out, as a server from before it did. */
 	TOptional<int32> HeartbeatSeconds = 20;
@@ -186,6 +197,7 @@ public:
 		Session->HostId = PlayerIds.Num() > 0 ? PlayerIds[0] : FString();
 		Session->MaxPlayers = FMath::Max(8, PlayerIds.Num());
 		Session->GameVersion = GameVersion;
+		Session->MatchId = FString::Printf(TEXT("01MATCHOF%017d"), SessionsMade);
 		for (const FString& PlayerId : PlayerIds)
 		{
 			Session->Seats.Add(FSeat{ PlayerId });
@@ -284,11 +296,15 @@ public:
 		}
 		if (Path == Prefix)
 		{
-			return Request.Method == TEXT("POST") ? ERoute::Host : ERoute::Other;
+			return Request.Method == TEXT("POST") ? ERoute::Host : Request.Method == TEXT("GET") ? ERoute::Browse : ERoute::Other;
 		}
 		if (Path == Prefix + TEXT("/join"))
 		{
 			return ERoute::Join;
+		}
+		if (Path == Prefix + TEXT("/quick-join"))
+		{
+			return ERoute::QuickJoin;
 		}
 		if (Path == Prefix + TEXT("/current"))
 		{
@@ -299,9 +315,9 @@ public:
 			return ERoute::PublishSeat;
 		}
 		const TCHAR* Endings[] = { TEXT("/heartbeat"), TEXT("/leave"), TEXT("/end"), TEXT("/host"), TEXT("/connection-info"),
-			TEXT("/join-token"), TEXT("/verify-join-token") };
+			TEXT("/join-token"), TEXT("/verify-join-token"), TEXT("/join"), TEXT("/kick"), TEXT("/join-code") };
 		const ERoute Routes[] = { ERoute::Heartbeat, ERoute::Leave, ERoute::End, ERoute::MakeHost, ERoute::Publish, ERoute::JoinToken,
-			ERoute::Verify };
+			ERoute::Verify, ERoute::JoinById, ERoute::Kick, ERoute::NewJoinCode };
 		for (int32 Index = 0; Index < UE_ARRAY_COUNT(Endings); ++Index)
 		{
 			if (Path.EndsWith(Endings[Index], ESearchCase::CaseSensitive))
@@ -309,7 +325,7 @@ public:
 				return Routes[Index];
 			}
 		}
-		return Request.Method == TEXT("GET") ? ERoute::Read : ERoute::Other;
+		return Request.Method == TEXT("GET") ? ERoute::Read : Request.Method == TEXT("PATCH") ? ERoute::Update : ERoute::Other;
 	}
 
 	virtual FFlockRequestHandle SendAsync(const FFlockHttpRequest& Request, TFunction<void(FFlockHttpResponse)> OnComplete) override
@@ -363,6 +379,7 @@ private:
 	TMap<ERoute, TArray<TSharedRef<FFlockFakePartyServer::FHeld>>> HoldQueue;
 	TMap<ERoute, TArray<FFlockHttpResponse>> AnswerQueue;
 	int32 SessionsMade = 0;
+	int32 CodesMade = 0;
 
 	struct FMintedJoinToken
 	{
@@ -450,13 +467,155 @@ private:
 		return FFlockFakePartyServer::Answer(200, Body);
 	}
 
+	static void SetTextOrNull(const TSharedRef<FJsonObject>& Object, const TCHAR* Key, const FString& Value)
+	{
+		if (Value.IsEmpty())
+		{
+			Object->SetField(Key, MakeShared<FJsonValueNull>());
+		}
+		else
+		{
+			Object->SetStringField(Key, Value);
+		}
+	}
+
+	/** The settings a host, quick join or update body gives; a null or blank mode or map clears it. */
+	static void TakeSettings(FSession& Session, const TSharedPtr<FJsonObject>& Body)
+	{
+		if (!Body.IsValid())
+		{
+			return;
+		}
+		FString Visibility;
+		if (Body->TryGetStringField(TEXT("visibility"), Visibility))
+		{
+			Session.bPublic = Visibility == TEXT("public");
+		}
+		Body->TryGetBoolField(TEXT("joinable"), Session.bJoinable);
+		if (Body->HasField(TEXT("mode")))
+		{
+			Session.Mode.Reset();
+			Body->TryGetStringField(TEXT("mode"), Session.Mode);
+		}
+		if (Body->HasField(TEXT("map")))
+		{
+			Session.Map.Reset();
+			Body->TryGetStringField(TEXT("map"), Session.Map);
+		}
+		Body->TryGetNumberField(TEXT("max_players"), Session.MaxPlayers);
+		const TSharedPtr<FJsonObject>* Data = nullptr;
+		if (Body->TryGetObjectField(TEXT("data"), Data) && Data != nullptr)
+		{
+			Session.Data = (*Data).ToSharedRef();
+		}
+	}
+
+	/** A seat asked for in a session the player may find: the rules every way of joining shares. */
+	FFlockHttpResponse TakesSeat(const FSessionRef& Target, const FString& Player, const FFlockHttpRequest& Request)
+	{
+		if (Target->IsSeated(Player))
+		{
+			return Enveloped(Describe(*Target, Player));
+		}
+		if (Target->Seats.ContainsByPredicate([&](const FSeat& Seat) { return Seat.PlayerId.Equals(Player, ESearchCase::CaseSensitive) && Seat.Status == TEXT("kicked"); }))
+		{
+			return Refused(403, TEXT("multiplayer.kicked"));
+		}
+		if (!Target->bJoinable)
+		{
+			return Refused(409, TEXT("multiplayer.session_closed"));
+		}
+		if (Target->bSameVersionOnly && !Target->GameVersion.Equals(VersionOf(Request), ESearchCase::CaseSensitive))
+		{
+			return Refused(409, TEXT("multiplayer.version_mismatch"));
+		}
+		if (Target->Seated().Num() >= Target->MaxPlayers)
+		{
+			return Refused(409, TEXT("multiplayer.session_full"));
+		}
+		Joins(Target, Player);
+		return Enveloped(Describe(*Target, Player));
+	}
+
+	/** The public sessions a player on this build can join, newest first, whose mode and map are those given ("" any). */
+	TArray<FSessionRef> Joinable(const FString& Mode, const FString& Map, const FString& GameVersion) const
+	{
+		TArray<FSessionRef> Found;
+		for (int32 Index = Sessions.Num() - 1; Index >= 0; --Index)
+		{
+			const FSessionRef& Each = Sessions[Index];
+			if (Each->IsLive() && Each->bPublic && Each->bJoinable && Each->Seated().Num() < Each->MaxPlayers
+				&& (!Each->bSameVersionOnly || Each->GameVersion.Equals(GameVersion, ESearchCase::CaseSensitive))
+				&& (Mode.IsEmpty() || Each->Mode.Equals(Mode, ESearchCase::CaseSensitive)) && (Map.IsEmpty() || Each->Map.Equals(Map, ESearchCase::CaseSensitive)))
+			{
+				Found.Add(Each);
+			}
+		}
+		return Found;
+	}
+
+	static FString QueryValue(const FString& Url, const FString& Name)
+	{
+		FString Query;
+		Url.Split(TEXT("?"), nullptr, &Query);
+		TArray<FString> Pairs;
+		Query.ParseIntoArray(Pairs, TEXT("&"));
+		for (const FString& Pair : Pairs)
+		{
+			FString Key, Value;
+			if (Pair.Split(TEXT("="), &Key, &Value) && Key == Name)
+			{
+				return FGenericPlatformHttp::UrlDecode(Value);
+			}
+		}
+		return FString();
+	}
+
+	/** The page at the root, not enveloped, each row the short form of a session. */
+	FFlockHttpResponse BrowseAnswer(const FFlockHttpRequest& Request) const
+	{
+		const int32 Page = FCString::Atoi(*QueryValue(Request.Url, TEXT("page")));
+		const int32 Limit = FCString::Atoi(*QueryValue(Request.Url, TEXT("limit")));
+		if (Page < 1 || Limit < 1 || Limit > 50)
+		{
+			return Refused(422, TEXT("request.validation_failed"));
+		}
+		const TArray<FSessionRef> Found = Joinable(QueryValue(Request.Url, TEXT("mode")), QueryValue(Request.Url, TEXT("map")), VersionOf(Request));
+		TArray<TSharedPtr<FJsonValue>> Items;
+		for (int32 Index = (Page - 1) * Limit; Index < FMath::Min(Page * Limit, Found.Num()); ++Index)
+		{
+			const FSession& Session = *Found[Index];
+			const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+			Row->SetStringField(TEXT("id"), Session.Id);
+			Row->SetStringField(TEXT("status"), Session.Status);
+			Row->SetStringField(TEXT("host_player_id"), Session.HostId);
+			Row->SetNumberField(TEXT("max_players"), Session.MaxPlayers);
+			Row->SetNumberField(TEXT("seated_count"), Session.Seated().Num());
+			Row->SetNumberField(TEXT("free_seats"), Session.MaxPlayers - Session.Seated().Num());
+			SetTextOrNull(Row, TEXT("mode"), Session.Mode);
+			SetTextOrNull(Row, TEXT("map"), Session.Map);
+			Row->SetObjectField(TEXT("data"), Session.Data);
+			Row->SetStringField(TEXT("game_version_id"), Session.GameVersion);
+			Row->SetBoolField(TEXT("same_version_only"), Session.bSameVersionOnly);
+			Row->SetStringField(TEXT("visibility"), TEXT("public"));
+			Row->SetBoolField(TEXT("joinable"), true);
+			Items.Add(MakeShared<FJsonValueObject>(Row));
+		}
+		const TSharedRef<FJsonObject> Body = MakeShared<FJsonObject>();
+		Body->SetArrayField(TEXT("items"), Items);
+		Body->SetNumberField(TEXT("total"), Found.Num());
+		Body->SetNumberField(TEXT("page"), Page);
+		Body->SetNumberField(TEXT("limit"), Limit);
+		return FFlockFakePartyServer::Answer(200, Body);
+	}
+
 	/** Every route answers the whole session; the address is blanked for a reader without a seat, as the backend does. */
 	TSharedRef<FJsonObject> Describe(const FSession& Session, const FString& Reader) const
 	{
 		const TSharedRef<FJsonObject> Object = MakeShared<FJsonObject>();
 		Object->SetStringField(TEXT("id"), Session.Id);
 		Object->SetStringField(TEXT("game_id"), TEXT("01KVCSANMD9V0CRW85ADE1WJA1"));
-		Object->SetField(TEXT("match_id"), MakeShared<FJsonValueNull>());
+		SetTextOrNull(Object, TEXT("match_id"), Session.MatchId);
 		Object->SetStringField(TEXT("status"), Session.Status);
 		if (Session.EndedReason.IsEmpty())
 		{
@@ -468,7 +627,12 @@ private:
 		}
 		Object->SetStringField(TEXT("host_player_id"), Session.HostId);
 		Object->SetNumberField(TEXT("host_epoch"), Session.HostEpoch);
-		Object->SetStringField(TEXT("join_code"), Session.Code);
+		// A private session's code is the host's to give out: everyone else reads null.
+		SetTextOrNull(Object, TEXT("join_code"), Session.bPublic || Session.HostId.Equals(Reader, ESearchCase::CaseSensitive) ? Session.Code : FString());
+		Object->SetStringField(TEXT("visibility"), Session.bPublic ? TEXT("public") : TEXT("private"));
+		Object->SetBoolField(TEXT("joinable"), Session.bJoinable);
+		SetTextOrNull(Object, TEXT("mode"), Session.Mode);
+		SetTextOrNull(Object, TEXT("map"), Session.Map);
 		Object->SetNumberField(TEXT("max_players"), Session.MaxPlayers);
 		Object->SetObjectField(TEXT("connection_info"), Session.IsSeated(Reader) ? Session.Connection : MakeShared<FJsonObject>());
 		Object->SetNumberField(TEXT("connection_epoch"), Session.ConnectionEpoch);
@@ -510,6 +674,19 @@ private:
 	{
 		const FString* Version = Request.Headers.Find(TEXT("X-Game-Version-ID"));
 		return Version != nullptr ? Version->TrimStartAndEnd() : FString();
+	}
+
+	/** A session the player hosts with the settings its request's body gives. */
+	FSessionRef Hosts(const FString& Player, int32 Size, const TSharedPtr<FJsonObject>& Body, const FFlockHttpRequest& Request)
+	{
+		const FSessionRef Made = HostedBy(Player, Size);
+		TakeSettings(*Made, Body);
+		Made->GameVersion = VersionOf(Request);
+		if (Body.IsValid())
+		{
+			Body->TryGetBoolField(TEXT("same_version_only"), Made->bSameVersionOnly);
+		}
+		return Made;
 	}
 
 	FFlockHttpResponse Serve(ERoute Route, const FFlockHttpRequest& Request)
@@ -606,19 +783,24 @@ private:
 					return Refused(422, TEXT("request.validation_failed"));
 				}
 			}
-			const FSessionRef Made = HostedBy(Player, Size);
-			const TSharedPtr<FJsonObject>* Data = nullptr;
-			if (Body.IsValid() && Body->TryGetObjectField(TEXT("data"), Data) && Data != nullptr)
+			FString PartyId;
+			TArray<FString> Members;
+			if (Body.IsValid() && Body->TryGetStringField(TEXT("party_id"), PartyId))
 			{
-				Made->Data = (*Data).ToSharedRef();
+				Members = PartyLedBy ? PartyLedBy(PartyId, Player) : TArray<FString>();
+				if (Members.Num() == 0)
+				{
+					return Refused(403, TEXT("party.not_party_leader"));
+				}
 			}
-			Made->GameVersion = VersionOf(Request);
-			bool bSameVersionOnly = true;
-			if (Body.IsValid())
+			const FSessionRef Made = Hosts(Player, Size, Body, Request);
+			for (const FString& Member : Members)
 			{
-				Body->TryGetBoolField(TEXT("same_version_only"), bSameVersionOnly);
+				if (!Member.Equals(Player, ESearchCase::CaseSensitive))
+				{
+					Joins(Made, Member);
+				}
 			}
-			Made->bSameVersionOnly = bSameVersionOnly;
 			return Enveloped(Describe(*Made, Player));
 		}
 		case ERoute::Current:
@@ -646,21 +828,35 @@ private:
 				return Refused(404, TEXT("multiplayer.invalid_join_code"));
 			}
 			const FSessionRef Target = *Joining;
-			if (Target->IsSeated(Player))
-			{
-				return Enveloped(Describe(*Target, Player));
-			}
-			if (Target->bSameVersionOnly && !Target->GameVersion.Equals(VersionOf(Request), ESearchCase::CaseSensitive))
-			{
-				return Refused(409, TEXT("multiplayer.version_mismatch"));
-			}
-			if (Target->Seated().Num() >= Target->MaxPlayers)
-			{
-				return Refused(409, TEXT("multiplayer.session_full"));
-			}
-			Joins(Target, Player);
-			return Enveloped(Describe(*Target, Player));
+			return TakesSeat(Target, Player, Request);
 		}
+		case ERoute::Browse:
+			return BrowseAnswer(Request);
+		case ERoute::QuickJoin:
+		{
+			FString Mode, Map;
+			if (Body.IsValid())
+			{
+				Body->TryGetStringField(TEXT("mode"), Mode);
+				Body->TryGetStringField(TEXT("map"), Map);
+			}
+			TArray<FSessionRef> Found = Joinable(Mode, Map, VersionOf(Request));
+			Found.StableSort([](const FSessionRef& A, const FSessionRef& B) { return A->Seated().Num() > B->Seated().Num(); });
+			if (Found.Num() > 0)
+			{
+				return TakesSeat(Found[0], Player, Request);
+			}
+			const FSessionRef Made = Hosts(Player, 8, Body, Request);
+			Made->bPublic = true;
+			Made->bJoinable = true;
+			return Enveloped(Describe(*Made, Player));
+		}
+		case ERoute::JoinById:
+			if (!bLive || (!Session->bPublic && !Session->EverSeated(Player)))
+			{
+				return Refused(404, TEXT("multiplayer.session_not_found"));
+			}
+			return TakesSeat(Session.ToSharedRef(), Player, Request);
 		case ERoute::Read:
 			if (!Session.IsValid() || !Session->EverSeated(Player))
 			{
@@ -747,6 +943,37 @@ private:
 			HandOver(*Session, Target);
 			return Enveloped(Describe(*Session, Player));
 		}
+		case ERoute::Update:
+		{
+			int32 Size = 0;
+			if (Body.IsValid() && Body->TryGetNumberField(TEXT("max_players"), Size) && Size < Session->Seated().Num())
+			{
+				return Refused(409, TEXT("multiplayer.max_players_below_seated"));
+			}
+			TakeSettings(*Session, Body);
+			return Enveloped(Describe(*Session, Player));
+		}
+		case ERoute::Kick:
+		{
+			FString Target;
+			if (Body.IsValid())
+			{
+				Body->TryGetStringField(TEXT("player_id"), Target);
+			}
+			if (Target.Equals(Player, ESearchCase::CaseSensitive))
+			{
+				return Refused(400, TEXT("multiplayer.cannot_kick_host"));
+			}
+			if (!Session->IsSeated(Target))
+			{
+				return Refused(404, TEXT("multiplayer.target_not_a_participant"));
+			}
+			Kicks(Session.ToSharedRef(), Target);
+			return Enveloped(Describe(*Session, Player));
+		}
+		case ERoute::NewJoinCode:
+			Session->Code = FString::Printf(TEXT("N%05d"), ++CodesMade);
+			return Enveloped(Describe(*Session, Player));
 		case ERoute::Publish:
 		{
 			const TSharedPtr<FJsonObject>* Connection = nullptr;

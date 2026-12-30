@@ -21,9 +21,30 @@ public:
 	FFlockMultiplayerSessionRequests(const TSharedRef<FFlockHttpClient>& InClient, const FFlockRetryPolicy& InPolicy,
 		const TSharedRef<IFlockLogger>& InLogger, const TSharedRef<FFlockAuthSession>& InSession, const FString& InVersionedApiUrl);
 
-	/** Not retried: a lost answer may mean the session was made, and a second try would make another. same_version_only is sent only as false. */
-	FFlockRequestHandle Host(int32 SignInNumber, TOptional<int32> MaxPlayers, const FFlockCommandData& Data, bool bSameVersionOnly,
-		FOnSession OnComplete);
+	/**
+	 * Not retried: a lost answer may mean the session was made, and a second try would make another. PartyId seats that party's
+	 * players with their leader; empty hosts alone. same_version_only is sent only as false.
+	 */
+	FFlockRequestHandle Host(int32 SignInNumber, const FFlockMultiplayerSessionSettings& Settings, const FString& PartyId, FOnSession OnComplete);
+
+	/** Not retried: a lost answer may mean a session was made, as for Host. */
+	FFlockRequestHandle QuickJoin(int32 SignInNumber, const FFlockMultiplayerSessionSettings& Settings, FOnSession OnComplete);
+
+	/** Retried: joining a session the player is already seated in answers 200. */
+	FFlockRequestHandle JoinById(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete);
+
+	/** Mode and Map empty ask for any. */
+	FFlockRequestHandle Browse(int32 SignInNumber, const FString& Mode, const FString& Map, int32 Page, int32 Limit,
+		TFunction<void(TFlockResult<TFlockPage<FFlockMultiplayerSessionListing>>)> OnComplete);
+
+	/** Retried: the same settings given again change nothing. */
+	FFlockRequestHandle Update(int32 SignInNumber, const FString& SessionId, const FFlockMultiplayerSessionSettings& Settings, FOnSession OnComplete);
+
+	/** Not retried: after a lost answer the player is out, and a second try would say they hold no seat. */
+	FFlockRequestHandle Kick(int32 SignInNumber, const FString& SessionId, const FString& PlayerId, FOnSession OnComplete);
+
+	/** Retried: a second new code replaces the first. */
+	FFlockRequestHandle NewJoinCode(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete);
 
 	/** Retried: joining a session the player is already seated in answers 200. */
 	FFlockRequestHandle Join(int32 SignInNumber, const FString& JoinCode, FOnSession OnComplete);
@@ -31,8 +52,8 @@ public:
 	/** The session as it is now; readable by anyone who ever held a seat in it, session_not_found for anyone else. */
 	FFlockRequestHandle Read(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete);
 
-	/** The live session the player is seated in, found without its id; refused with session_not_found when seated nowhere. */
-	FFlockRequestHandle ReadCurrent(int32 SignInNumber, FOnSession OnComplete);
+	/** The live session the player is seated in, found without its id; refused with session_not_found when seated nowhere. bTryOnce for a read repeated anyway. */
+	FFlockRequestHandle ReadCurrent(int32 SignInNumber, FOnSession OnComplete, bool bTryOnce = false);
 
 	/** The refusal says the player holds no seat in the session: it is over, the seat was given up, or the host removed them. */
 	static bool IsOutOfTheSession(const FFlockError& Failure);
@@ -43,8 +64,11 @@ public:
 	/** Retried: the caller reads "not a participant" after a lost answer as the leave having gone through. */
 	FFlockRequestHandle Leave(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete);
 
-	/** Not retried: after a lost answer the session is over, and a second try would say it was not found. */
-	FFlockRequestHandle End(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete);
+	/**
+	 * Not retried: after a lost answer the session is over, and a second try would say it was not found. bSendAgain is for a
+	 * caller that only needs it over, whatever the answer.
+	 */
+	FFlockRequestHandle End(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete, bool bSendAgain = false);
 
 	/** Not retried: after a lost answer the player no longer hosts, and a second try would be refused. */
 	FFlockRequestHandle MakeHost(int32 SignInNumber, const FString& SessionId, const FString& PlayerId, FOnSession OnComplete);
@@ -82,6 +106,9 @@ public:
 
 private:
 	FString Url(const FString& Path) const { return FString::Printf(TEXT("%s/%s"), *VersionedApiUrl, *Path); }
+
+	/** Only what Settings gives, so the server's defaults apply to the rest when hosting, and an update leaves it as it is. */
+	static FFlockCommandData BodyOf(const FFlockMultiplayerSessionSettings& Settings);
 
 	/**
 	 * Sends one enveloped request as the given sign-in, under the retry policy (MaxRetriesOverride 0 sends it once), with the

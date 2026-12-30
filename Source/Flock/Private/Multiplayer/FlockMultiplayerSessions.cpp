@@ -17,6 +17,12 @@ namespace
 		}
 	}
 
+	FFlockError KeptChangingError()
+	{
+		return FFlockError::MakeWithFix(EFlockErrorType::Network, TEXT("The session kept changing while it was being read"),
+			TEXT("Read it again in a moment: it changes while players join and leave and while hosting moves."));
+	}
+
 	FFlockError SessionCallNoLongerCurrent()
 	{
 		return FFlockError::Make(EFlockErrorType::Cancelled,
@@ -72,7 +78,8 @@ void FFlockMultiplayerSessions::Ask(UFlockMultiplayerSession* Session, const TSh
 	});
 }
 
-FFlockRequestHandle FFlockMultiplayerSessions::Host(TOptional<int32> MaxPlayers, const FFlockCommandData& Data, bool bSameVersionOnly,
+FFlockRequestHandle FFlockMultiplayerSessions::TakeASeat(
+	TFunction<void(int32 SignInNumber, FFlockMultiplayerSessionRequests::FOnSession OnSent)> Send, bool bHosts, FCouldHaveBrought CouldHaveBrought,
 	FFlockOnMultiplayerSession OnComplete)
 {
 	int32 SignInNumber = 0;
@@ -84,8 +91,31 @@ FFlockRequestHandle FFlockMultiplayerSessions::Host(TOptional<int32> MaxPlayers,
 		return FFlockRequestHandle();
 	}
 	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
-	return Requests->Host(SignInNumber, MaxPlayers, Data, bSameVersionOnly,
-		[WeakSelf, SignInNumber, PlayerId, OnComplete](TFlockResult<FFlockMultiplayerSessionReading> Hosted)
+	/** Where the player is now, read when a newer reading or call overtook this one's answer. */
+	const TSharedRef<TOptional<TFlockResult<FFlockNumberedSessionReading>>> SeatNow = MakeShared<TOptional<TFlockResult<FFlockNumberedSessionReading>>>();
+	const FSeatingCalls::FUndo Undo = GiveTheSeatUp(SignInNumber, PlayerId, bHosts, MoveTemp(CouldHaveBrought));
+	return SeatingCalls->Send(
+		[WeakSelf, Send, SignInNumber, SeatNow](FFlockMultiplayerSessionRequests::FOnSession OnSent)
+		{
+			const TSharedPtr<FFlockMultiplayerSessions> Sender = WeakSelf.Pin();
+			const int32 Number = Sender.IsValid() ? ++Sender->ReadsSent : 0;
+			Send(SignInNumber, [WeakSelf, SignInNumber, Number, SeatNow, OnSent](TFlockResult<FFlockMultiplayerSessionReading> Landed)
+			{
+				const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
+				if (!Self.IsValid() || !Landed.bSuccess || !Self->IsStillCurrent(SignInNumber) || Number > Self->ReadsSettledThrough)
+				{
+					OnSent(Landed);
+					return;
+				}
+				Self->ReadTheSeatNow(SignInNumber, 1, [SeatNow, Landed, OnSent](TFlockResult<FFlockNumberedSessionReading> Now)
+				{
+					*SeatNow = Now;
+					OnSent(Landed);
+				});
+			});
+		},
+		Undo,
+		[WeakSelf, SignInNumber, PlayerId, SeatNow, Undo, OnComplete](TFlockResult<FFlockMultiplayerSessionReading> Seated)
 		{
 			const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
@@ -93,9 +123,9 @@ FFlockRequestHandle FFlockMultiplayerSessions::Host(TOptional<int32> MaxPlayers,
 				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(ShutDownError()));
 				return;
 			}
-			if (!Hosted.bSuccess)
+			if (!Seated.bSuccess)
 			{
-				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Hosted.Error));
+				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Seated.Error));
 				return;
 			}
 			if (!Self->IsStillCurrent(SignInNumber))
@@ -103,42 +133,267 @@ FFlockRequestHandle FFlockMultiplayerSessions::Host(TOptional<int32> MaxPlayers,
 				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(SessionCallNoLongerCurrent()));
 				return;
 			}
-			AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(Self->TakeAnswerOfChange(Hosted.Value, SignInNumber, PlayerId)));
+			if (Seated.Value.Id.Equals(Self->LeavingSessionId, ESearchCase::CaseSensitive))
+			{
+				Self->JoinedAgainId = Seated.Value.Id;
+			}
+			if (!SeatNow->IsSet())
+			{
+				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(Self->TakeAnswerOfChange(Seated.Value, SignInNumber, PlayerId)));
+				return;
+			}
+			const TFlockResult<FFlockNumberedSessionReading>& Now = SeatNow->GetValue();
+			if (!Now.bSuccess)
+			{
+				if (Self->HoldsSession(Seated.Value.Id))
+				{
+					AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(Self->Held.Get()));
+				}
+				else if (!Self->Held.IsValid())
+				{
+					AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(Self->TakeAnswerOfChange(Seated.Value, SignInNumber, PlayerId)));
+				}
+				else
+				{
+					// Which of the two the player is in cannot be told, and a seat the game is not handed is not left taken.
+					Self->SeatingCalls->GiveUp(Seated, Undo);
+					AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Now.Error));
+				}
+				return;
+			}
+			Self->ReadsSettledThrough = Now.Value.Number;
+			// Another session while a call is given up may be the one that call brought, which is about to be undone.
+			if (Now.Value.bFound && (!Self->SeatingCalls->IsAnyGivenUp() || Now.Value.Session.Id.Equals(Seated.Value.Id, ESearchCase::CaseSensitive)))
+			{
+				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(Self->Take(Now.Value.Session, SignInNumber, PlayerId)));
+				return;
+			}
+			// Over since: the call did seat the player, so it is answered with that session as ended, never with none.
+			const TStrongObjectPtr<UFlockMultiplayerSession> Over(NewObject<UFlockMultiplayerSession>(GetTransientPackage()));
+			Over->Begin(Self.ToSharedRef(), Self->AuthSession, SignInNumber, PlayerId, Seated.Value);
+			Over->MarkEnded(FlockMultiplayerSessionEndReasons::Left, /*bRaise*/ false);
+			const auto AnswerOver = [Over, OnComplete]() { AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(Over.Get())); };
+			if (UFlockMultiplayerSession* HeldNow = Self->Held.Get())
+			{
+				Self->LearnWhyItEnded(HeldNow, FFlockError(), nullptr, AnswerOver);
+				return;
+			}
+			AnswerOver();
 		});
+}
+
+void FFlockMultiplayerSessions::ReadTheSeatNow(int32 SignInNumber, int32 Attempt, TFunction<void(TFlockResult<FFlockNumberedSessionReading>)> OnRead)
+{
+	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
+	ReadNumbered(SignInNumber, FString(), [WeakSelf, SignInNumber, Attempt, OnRead](TFlockResult<FFlockNumberedSessionReading> Read)
+	{
+		const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
+		if (!Self.IsValid() || !Read.bSuccess || !Self->IsStillCurrent(SignInNumber) || Read.Value.Number > Self->ReadsSettledThrough)
+		{
+			OnRead(Read);
+		}
+		else if (Attempt == MostReadsWhileTheSessionChanges)
+		{
+			OnRead(TFlockResult<FFlockNumberedSessionReading>::Fail(KeptChangingError()));
+		}
+		else
+		{
+			Self->ReadTheSeatNow(SignInNumber, Attempt + 1, OnRead);
+		}
+	});
+}
+
+FFlockMultiplayerSessions::FSeatingCalls::FUndo FFlockMultiplayerSessions::GiveTheSeatUp(int32 SignInNumber, const FString& PlayerId, bool bHosts,
+	FCouldHaveBrought CouldHaveBrought)
+{
+	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
+	return [WeakSelf, SignInNumber, PlayerId, bHosts, CouldHaveBrought](const TFlockResult<FFlockMultiplayerSessionReading>& Landed, TFunction<void()> Done)
+	{
+		const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
+		if (Self.IsValid() && !Landed.bSuccess && Self->IsStillCurrent(SignInNumber) && FFlockError::LeavesTheOutcomeUnknown(Landed.Error))
+		{
+			// The server may have seated the player without its answer arriving; it says where the player is.
+			Self->Requests->ReadCurrent(SignInNumber, [WeakSelf, SignInNumber, PlayerId, CouldHaveBrought, Done](TFlockResult<FFlockMultiplayerSessionReading> Mine)
+			{
+				const TSharedPtr<FFlockMultiplayerSessions> Reader = WeakSelf.Pin();
+				if (Reader.IsValid() && Mine.bSuccess && CouldHaveBrought(Mine.Value, PlayerId))
+				{
+					// Left, never ended: it may be one the player hosted before, and the server closes a session its last player leaves.
+					Reader->GiveUpTheSeatIn(Mine.Value.Id, SignInNumber, PlayerId, /*bEnds*/ false, Done);
+					return;
+				}
+				Done();
+			});
+			return;
+		}
+		if (Self.IsValid() && Landed.bSuccess)
+		{
+			Self->GiveUpTheSeatIn(Landed.Value.Id, SignInNumber, PlayerId, bHosts && Landed.Value.HostPlayerId.Equals(PlayerId, ESearchCase::CaseSensitive), Done);
+			return;
+		}
+		Done();
+	};
+}
+
+void FFlockMultiplayerSessions::GiveUpTheSeatIn(const FString& SessionId, int32 SignInNumber, const FString& PlayerId, bool bEnds,
+	const TFunction<void()>& Done)
+{
+	// Joining the session already held leaves it the game's.
+	if (!IsStillCurrent(SignInNumber) || HoldsSession(SessionId))
+	{
+		Done();
+		return;
+	}
+	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
+	const TWeakObjectPtr<UFlockMultiplayerSession> HeldWhenSent = Held.Get();
+	const auto OnGivenUp = [WeakSelf, HeldWhenSent, SignInNumber, PlayerId, SessionId, Done](TFlockResult<FFlockMultiplayerSessionReading> GivenUp)
+	{
+		const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
+		if (!Self.IsValid() || !Self->IsStillCurrent(SignInNumber))
+		{
+			Done();
+			return;
+		}
+		Self->SettleReadsSentSoFar(SignInNumber);
+		// Held under the same id, a reading answered before this went through made it the game's.
+		const bool bHoldsIt = Self->HoldsSession(SessionId);
+		UFlockMultiplayerSession* HeldNow = Self->Held.Get();
+		if (HeldNow == nullptr || (!bHoldsIt && HeldNow != HeldWhenSent.Get()))
+		{
+			Done();
+			return;
+		}
+		if (GivenUp.bSuccess)
+		{
+			// Another one held since before is over because the server gave its seat up for this one.
+			Self->MarkEnded(HeldNow, bHoldsIt ? FlockMultiplayerSessionEndReasons::Left : FlockMultiplayerSessionEndReasons::MovedToAnotherSession);
+			Done();
+			return;
+		}
+		// Refused or never answered: whether the player is still in the session held is the server's to say.
+		Self->ReadUntilNewest(SignInNumber, PlayerId, HeldNow->Id, FFlockRequestsInTurn::Make(), 1, [Done](TFlockResult<UFlockMultiplayerSession*>) { Done(); });
+	};
+	if (bEnds)
+	{
+		Requests->End(SignInNumber, SessionId, OnGivenUp, /*bSendAgain*/ true);
+	}
+	else
+	{
+		Requests->Leave(SignInNumber, SessionId, OnGivenUp);
+	}
+}
+
+bool FFlockMultiplayerSessions::HoldsSession(const FString& SessionId)
+{
+	EndIfSignInEnded();
+	return Held.IsValid() && Held->Id.Equals(SessionId, ESearchCase::CaseSensitive);
+}
+
+FFlockRequestHandle FFlockMultiplayerSessions::Host(const FFlockMultiplayerSessionSettings& Settings, const FString& PartyId,
+	FFlockOnMultiplayerSession OnComplete, const TSharedPtr<FString>& HostedId)
+{
+	const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Requests;
+	return TakeASeat([RequestsRef, Settings, PartyId, HostedId](int32 SignInNumber, FFlockMultiplayerSessionRequests::FOnSession OnSent)
+	{
+		RequestsRef->Host(SignInNumber, Settings, PartyId, [HostedId, OnSent](TFlockResult<FFlockMultiplayerSessionReading> Hosted)
+		{
+			if (HostedId.IsValid() && Hosted.bSuccess)
+			{
+				*HostedId = Hosted.Value.Id;
+			}
+			OnSent(Hosted);
+		});
+	}, /*bHosts*/ true, [](const FFlockMultiplayerSessionReading& Mine, const FString& PlayerId)
+	{
+		return !Mine.bMadeByMatch && Mine.HostPlayerId.Equals(PlayerId, ESearchCase::CaseSensitive);
+	}, MoveTemp(OnComplete));
 }
 
 FFlockRequestHandle FFlockMultiplayerSessions::Join(const FString& JoinCode, FFlockOnMultiplayerSession OnComplete)
 {
-	int32 SignInNumber = 0;
-	FString PlayerId;
 	FFlockError Refused;
-	if (!IsGiven(JoinCode, TEXT("Join Code"), Refused) || !RequireSignedIn(SignInNumber, PlayerId, Refused))
+	if (!IsGiven(JoinCode, TEXT("Join Code"), Refused))
 	{
 		AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Refused));
 		return FFlockRequestHandle();
 	}
-	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
-	return Requests->Join(SignInNumber, JoinCode,
-		[WeakSelf, SignInNumber, PlayerId, OnComplete](TFlockResult<FFlockMultiplayerSessionReading> Joined)
+	const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Requests;
+	return TakeASeat([RequestsRef, JoinCode](int32 SignInNumber, FFlockMultiplayerSessionRequests::FOnSession OnSent)
+	{
+		RequestsRef->Join(SignInNumber, JoinCode, MoveTemp(OnSent));
+	}, /*bHosts*/ false, [JoinCode](const FFlockMultiplayerSessionReading& Mine, const FString& PlayerId)
+	{
+		// A private session's code is its host's alone to read, so another player's private one may be it.
+		return Mine.JoinCode.IsEmpty() ? !Mine.bMadeByMatch : Mine.JoinCode.Equals(JoinCode.TrimStartAndEnd(), ESearchCase::IgnoreCase);
+	}, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessions::JoinById(const FString& SessionId, FFlockOnMultiplayerSession OnComplete)
+{
+	FFlockError Refused;
+	if (!IsGiven(SessionId, TEXT("Session ID"), Refused))
+	{
+		AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Refused));
+		return FFlockRequestHandle();
+	}
+	const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Requests;
+	return TakeASeat([RequestsRef, SessionId](int32 SignInNumber, FFlockMultiplayerSessionRequests::FOnSession OnSent)
+	{
+		RequestsRef->JoinById(SignInNumber, SessionId, MoveTemp(OnSent));
+	}, /*bHosts*/ false, [SessionId](const FFlockMultiplayerSessionReading& Mine, const FString& PlayerId)
+	{
+		return Mine.Id.Equals(SessionId, ESearchCase::CaseSensitive);
+	}, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessions::QuickJoin(const FFlockMultiplayerSessionSettings& Settings, FFlockOnMultiplayerSession OnComplete)
+{
+	// The server reads neither, so a game that gave one would play in a session other than the one it asked for.
+	if ((Settings.bOverride_bPublic && !Settings.bPublic) || (Settings.bOverride_bOpenToNewPlayers && !Settings.bOpenToNewPlayers))
+	{
+		AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Validation,
+			TEXT("QuickJoin cannot host a private session, or one closed to new players"),
+			TEXT("Leave Public and Open To New Players out of its settings: when no session fits, it hosts a public one open to new players. HostSession hosts any other."))));
+		return FFlockRequestHandle();
+	}
+	FFlockMultiplayerSessionSettings Sent = Settings;
+	Sent.bOverride_bPublic = false;
+	Sent.bOverride_bOpenToNewPlayers = false;
+	const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Requests;
+	// Left rather than ended when given up: it may be another player's session.
+	return TakeASeat([RequestsRef, Sent](int32 SignInNumber, FFlockMultiplayerSessionRequests::FOnSession OnSent)
+	{
+		RequestsRef->QuickJoin(SignInNumber, Sent, MoveTemp(OnSent));
+	}, /*bHosts*/ false, [](const FFlockMultiplayerSessionReading& Mine, const FString& PlayerId) { return Mine.bPublic && !Mine.bMadeByMatch; },
+		MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessions::Browse(const FString& Mode, const FString& Map, int32 Page, int32 Limit,
+	TFunction<void(TFlockResult<FFlockMultiplayerSessionListPage>)> OnComplete)
+{
+	int32 SignInNumber = 0;
+	FString PlayerId;
+	FFlockError Refused;
+	if (!RequireSignedIn(SignInNumber, PlayerId, Refused))
+	{
+		AnswerSessionCall(OnComplete, TFlockResult<FFlockMultiplayerSessionListPage>::Fail(Refused));
+		return FFlockRequestHandle();
+	}
+	return Requests->Browse(SignInNumber, Mode, Map, Page, Limit, [OnComplete](TFlockResult<TFlockPage<FFlockMultiplayerSessionListing>> Listed)
+	{
+		if (!Listed.bSuccess)
 		{
-			const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
-			if (!Self.IsValid())
-			{
-				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(ShutDownError()));
-				return;
-			}
-			if (!Joined.bSuccess)
-			{
-				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Joined.Error));
-				return;
-			}
-			if (!Self->IsStillCurrent(SignInNumber))
-			{
-				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(SessionCallNoLongerCurrent()));
-				return;
-			}
-			AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(Self->TakeAnswerOfChange(Joined.Value, SignInNumber, PlayerId)));
-		});
+			AnswerSessionCall(OnComplete, TFlockResult<FFlockMultiplayerSessionListPage>::Fail(Listed.Error));
+			return;
+		}
+		FFlockMultiplayerSessionListPage Read;
+		Read.Items = Listed.Value.Items;
+		Read.Total = Listed.Value.Total;
+		Read.Page = Listed.Value.Page;
+		Read.Limit = Listed.Value.Limit;
+		Read.bHasMore = static_cast<int64>(Read.Page) * Read.Limit < Read.Total;
+		AnswerSessionCall(OnComplete, TFlockResult<FFlockMultiplayerSessionListPage>::Ok(Read));
+	});
 }
 
 FFlockRequestHandle FFlockMultiplayerSessions::Get(const FString& SessionId, FFlockOnMultiplayerSession OnComplete)
@@ -184,6 +439,7 @@ FFlockRequestHandle FFlockMultiplayerSessions::Leave(UFlockMultiplayerSession* S
 	const TWeakObjectPtr<UFlockMultiplayerSession> WeakSession = Session;
 	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
 	LeavingSessionId = SessionId;
+	JoinedAgainId.Reset();
 	return Requests->Leave(SignInNumber, SessionId,
 		[WeakSelf, WeakSession, SignInNumber, SessionId, OnComplete](TFlockResult<FFlockMultiplayerSessionReading> Answered)
 		{
@@ -200,9 +456,18 @@ FFlockRequestHandle FFlockMultiplayerSessions::Leave(UFlockMultiplayerSession* S
 				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Answered.Error));
 				return;
 			}
+			// A reading sent before this may still list the player as seated.
+			Self->SettleReadsSentSoFar(SignInNumber);
+			if (Self->JoinedAgainId.Equals(SessionId, ESearchCase::CaseSensitive))
+			{
+				// Joined again since, so this answer is an older one; a player the server has out all the same hears it from the next heartbeat.
+				Self->ForgetLeaveOf(SessionId);
+				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(WeakSession.Get()));
+				return;
+			}
 			if (Answered.bSuccess)
 			{
-				Self->TakeAnswerOfChange(Answered.Value, SignInNumber, FString());
+				Self->Take(Answered.Value, SignInNumber, FString());
 			}
 			Self->ForgetLeaveOf(SessionId);
 			if (UFlockMultiplayerSession* LeftSession = WeakSession.Get())
@@ -240,6 +505,90 @@ FFlockRequestHandle FFlockMultiplayerSessions::MakeHost(UFlockMultiplayerSession
 	{
 		return RequestsRef->MakeHost(SignInNumber, SessionId, PlayerId, MoveTemp(OnSent));
 	}, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessions::Update(UFlockMultiplayerSession* Session, const FFlockMultiplayerSessionSettings& Settings,
+	FFlockOnMultiplayerSession OnComplete)
+{
+	FFlockError Refused;
+	if (Settings.bOverride_bSameVersionOnly)
+	{
+		Refused = FFlockError::MakeWithFix(EFlockErrorType::Validation, TEXT("A session keeps the Same Version Only it was hosted with"),
+			TEXT("Leave Same Version Only out of an update; give it to HostSession."));
+	}
+	else if (!Settings.bOverride_bPublic && !Settings.bOverride_bOpenToNewPlayers && !Settings.bOverride_Mode && !Settings.bOverride_Map
+		&& !Settings.bOverride_MaxPlayers && !Settings.bOverride_Data)
+	{
+		Refused = FFlockError::MakeWithFix(EFlockErrorType::Validation, TEXT("Nothing to update: no session setting was given"),
+			TEXT("Give at least one with its Set call, such as SetMap; in Blueprint, show its pin on Make Flock Multiplayer Session Settings."));
+	}
+	if (!Refused.Message.IsEmpty())
+	{
+		AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Refused));
+		return FFlockRequestHandle();
+	}
+	const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Requests;
+	const int32 SignInNumber = Session != nullptr ? Session->SignInNumber : 0;
+	const FString SessionId = Session != nullptr ? Session->Id : FString();
+	return Change(Session, [RequestsRef, SignInNumber, SessionId, Settings](FFlockMultiplayerSessionRequests::FOnSession OnSent)
+	{
+		return RequestsRef->Update(SignInNumber, SessionId, Settings, MoveTemp(OnSent));
+	}, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessions::Kick(UFlockMultiplayerSession* Session, const FString& PlayerId, FFlockOnMultiplayerSession OnComplete)
+{
+	FFlockError Refused;
+	if (!IsGiven(PlayerId, TEXT("Player ID"), Refused))
+	{
+		AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Refused));
+		return FFlockRequestHandle();
+	}
+	const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Requests;
+	const int32 SignInNumber = Session != nullptr ? Session->SignInNumber : 0;
+	const FString SessionId = Session != nullptr ? Session->Id : FString();
+	return Change(Session, [RequestsRef, SignInNumber, SessionId, PlayerId](FFlockMultiplayerSessionRequests::FOnSession OnSent)
+	{
+		return RequestsRef->Kick(SignInNumber, SessionId, PlayerId, MoveTemp(OnSent));
+	}, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessions::NewJoinCode(UFlockMultiplayerSession* Session, FFlockOnMultiplayerSession OnComplete)
+{
+	const TSharedRef<FFlockMultiplayerSessionRequests> RequestsRef = Requests;
+	const int32 SignInNumber = Session != nullptr ? Session->SignInNumber : 0;
+	const FString SessionId = Session != nullptr ? Session->Id : FString();
+	return Change(Session, [RequestsRef, SignInNumber, SessionId](FFlockMultiplayerSessionRequests::FOnSession OnSent)
+	{
+		return RequestsRef->NewJoinCode(SignInNumber, SessionId, MoveTemp(OnSent));
+	}, MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessions::ReadForParty(int32 SignInNumber, TFunction<void(TFlockResult<FFlockNumberedSessionReading>)> OnRead)
+{
+	return ReadNumbered(SignInNumber, FString(), MoveTemp(OnRead), /*bTryOnce*/ true);
+}
+
+UFlockMultiplayerSession* FFlockMultiplayerSessions::TakeForParty(const FFlockNumberedSessionReading& Read, const FString& PlayerId,
+	const TArray<FFlockPartyMember>& Members)
+{
+	// A host or join on its way, or one given up, says itself what the player is seated in.
+	if (!Read.bFound || !IsStillCurrent(Read.SignInNumber) || Read.Number <= ReadsSettledThrough || SeatingCalls->IsAnyUnsettled())
+	{
+		return nullptr;
+	}
+	const FFlockMultiplayerSessionReading& Found = Read.Session;
+	const bool bAMemberHosts = Members.ContainsByPredicate([&Found](const FFlockPartyMember& Member)
+	{
+		return Member.PlayerId.Equals(Found.HostPlayerId, ESearchCase::CaseSensitive);
+	});
+	if (!bAMemberHosts || Found.bMadeByMatch || HoldsSession(Found.Id) || Found.Id.Equals(LeavingSessionId, ESearchCase::CaseSensitive)
+		|| !EndingIn(Found, PlayerId).IsEmpty())
+	{
+		return nullptr;
+	}
+	ReadsSettledThrough = Read.Number;
+	return Take(Found, Read.SignInNumber, PlayerId);
 }
 
 FFlockRequestHandle FFlockMultiplayerSessions::PublishConnection(UFlockMultiplayerSession* Session, const FString& Mode,
@@ -908,6 +1257,7 @@ void FFlockMultiplayerSessions::StopForShutdown()
 		MarkEnded(HeldNow, FlockMultiplayerSessionEndReasons::SignedOut, /*bRaise*/ false);
 	}
 	StopHeartbeating();
+	SeatingCalls->Stop();
 }
 
 FFlockRequestHandle FFlockMultiplayerSessions::Change(UFlockMultiplayerSession* Session,
@@ -923,8 +1273,10 @@ FFlockRequestHandle FFlockMultiplayerSessions::Change(UFlockMultiplayerSession* 
 	const TWeakObjectPtr<UFlockMultiplayerSession> WeakSession = Session;
 	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
 	const TSharedRef<FFlockRequestsInTurn> InTurn = FFlockRequestsInTurn::Make();
+	const int32 Number = ++ReadsSent;
+	const FString SessionId = Session->Id;
 	Ask<FFlockMultiplayerSessionReading>(Session, InTurn, MoveTemp(Send),
-		[WeakSelf, WeakSession, SignInNumber, OnComplete](TFlockResult<FFlockMultiplayerSessionReading> Changed)
+		[WeakSelf, WeakSession, SignInNumber, SessionId, Number, InTurn, OnComplete](TFlockResult<FFlockMultiplayerSessionReading> Changed)
 		{
 			const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
 			if (!Self.IsValid())
@@ -937,8 +1289,27 @@ FFlockRequestHandle FFlockMultiplayerSessions::Change(UFlockMultiplayerSession* 
 				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(Changed.Error));
 				return;
 			}
-			Self->TakeAnswerOfChange(Changed.Value, SignInNumber, FString());
-			AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(WeakSession.Get()));
+			const bool bEnded = Changed.Value.Status.Equals(FlockMultiplayerSessionWireValues::SessionEnded, ESearchCase::CaseSensitive);
+			if (Number > Self->ReadsSettledThrough || bEnded || !Self->IsStillCurrent(SignInNumber))
+			{
+				Self->TakeAnswerOfChange(Changed.Value, SignInNumber, FString());
+				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(WeakSession.Get()));
+				return;
+			}
+			Self->ReadUntilNewest(SignInNumber, FString(), SessionId, InTurn, 1, [WeakSelf, WeakSession, SignInNumber, Changed, OnComplete](TFlockResult<UFlockMultiplayerSession*> Read)
+			{
+				const TSharedPtr<FFlockMultiplayerSessions> Reader = WeakSelf.Pin();
+				if (Reader.IsValid() && !Read.bSuccess && Read.Error.Type != EFlockErrorType::Cancelled)
+				{
+					Reader->Logger->LogWarning(FString::Printf(TEXT("The session changed, but reading it afterwards failed: %s. The next heartbeat brings it."), *Read.Error.Message));
+				}
+				// How to reach the host, which this call published, is not left to the next heartbeat: a travel reads it at once.
+				if (Reader.IsValid() && !Read.bSuccess && WeakSession.IsValid() && Changed.Value.ConnectionEpoch > WeakSession->ConnectionEpoch)
+				{
+					Reader->Take(Changed.Value, SignInNumber, FString());
+				}
+				AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Ok(WeakSession.Get()));
+			});
 		});
 	return InTurn->GetHandle();
 }
@@ -991,9 +1362,15 @@ void FFlockMultiplayerSessions::ReadUntilNewest(int32 SignInNumber, const FStrin
 	const TSharedRef<FFlockRequestsInTurn>& InTurn, int32 Attempt, FFlockOnMultiplayerSession OnComplete)
 {
 	const TWeakPtr<FFlockMultiplayerSessions> WeakSelf = AsShared();
-	InTurn->Send([&]()
+	const auto SendRead = [WeakSelf, SignInNumber, PlayerId, SessionId, InTurn, Attempt, OnComplete]()
 	{
-		return ReadNumbered(SignInNumber, SessionId,
+		const TSharedPtr<FFlockMultiplayerSessions> Sender = WeakSelf.Pin();
+		if (!Sender.IsValid())
+		{
+			AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(ShutDownError()));
+			return FFlockRequestHandle();
+		}
+		return Sender->ReadNumbered(SignInNumber, SessionId,
 			[WeakSelf, SignInNumber, PlayerId, SessionId, InTurn, Attempt, OnComplete](TFlockResult<FFlockNumberedSessionReading> Read)
 			{
 				const TSharedPtr<FFlockMultiplayerSessions> Self = WeakSelf.Pin();
@@ -1044,8 +1421,7 @@ void FFlockMultiplayerSessions::ReadUntilNewest(int32 SignInNumber, const FStrin
 				}
 				if (Attempt == MostReadsWhileTheSessionChanges)
 				{
-					AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(FFlockError::MakeWithFix(EFlockErrorType::Network,
-						TEXT("The session kept changing while it was being read"), TEXT("Read it again in a moment: it changes while players join and leave and while hosting moves."))));
+					AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(KeptChangingError()));
 					return;
 				}
 				if (InTurn->IsCancelled())
@@ -1056,11 +1432,19 @@ void FFlockMultiplayerSessions::ReadUntilNewest(int32 SignInNumber, const FStrin
 				}
 				Self->ReadUntilNewest(SignInNumber, PlayerId, SessionId, InTurn, Attempt + 1, OnComplete);
 			});
+	};
+	InTurn->Send([&]()
+	{
+		// "My session" says what a call given up brought until that is undone.
+		return SessionId.IsEmpty() ? SeatingCalls->ReadAfterThem(SendRead, [OnComplete](const FFlockError& NotSent)
+		{
+			AnswerSessionCall(OnComplete, TFlockResult<UFlockMultiplayerSession*>::Fail(NotSent));
+		}) : SendRead();
 	});
 }
 
 FFlockRequestHandle FFlockMultiplayerSessions::ReadNumbered(int32 SignInNumber, const FString& SessionId,
-	TFunction<void(TFlockResult<FFlockNumberedSessionReading>)> OnRead)
+	TFunction<void(TFlockResult<FFlockNumberedSessionReading>)> OnRead, bool bTryOnce)
 {
 	const int32 Number = ++ReadsSent;
 	const auto ToRead = [Number, SignInNumber, OnRead](TFlockResult<FFlockMultiplayerSessionReading> Answered, bool bSeatedNowhereIsAnAnswer)
@@ -1086,7 +1470,7 @@ FFlockRequestHandle FFlockMultiplayerSessions::ReadNumbered(int32 SignInNumber, 
 	};
 	if (SessionId.IsEmpty())
 	{
-		return Requests->ReadCurrent(SignInNumber, [ToRead](TFlockResult<FFlockMultiplayerSessionReading> Mine) { ToRead(Mine, true); });
+		return Requests->ReadCurrent(SignInNumber, [ToRead](TFlockResult<FFlockMultiplayerSessionReading> Mine) { ToRead(Mine, true); }, bTryOnce);
 	}
 	return Requests->Read(SignInNumber, SessionId, [ToRead](TFlockResult<FFlockMultiplayerSessionReading> One) { ToRead(One, false); });
 }
@@ -1094,12 +1478,17 @@ FFlockRequestHandle FFlockMultiplayerSessions::ReadNumbered(int32 SignInNumber, 
 UFlockMultiplayerSession* FFlockMultiplayerSessions::TakeAnswerOfChange(const FFlockMultiplayerSessionReading& Reading, int32 SignInNumber,
 	const FString& PlayerId)
 {
+	SettleReadsSentSoFar(SignInNumber);
+	return Take(Reading, SignInNumber, PlayerId);
+}
+
+void FFlockMultiplayerSessions::SettleReadsSentSoFar(int32 SignInNumber)
+{
 	// A late answer from a sign-in that ended settles nothing of the next player's.
 	if (SignInNumber == CurrentSignInNumber())
 	{
 		ReadsSettledThrough = ReadsSent;
 	}
-	return Take(Reading, SignInNumber, PlayerId);
 }
 
 UFlockMultiplayerSession* FFlockMultiplayerSessions::Take(const FFlockMultiplayerSessionReading& Reading, int32 SignInNumber,
@@ -1134,6 +1523,10 @@ UFlockMultiplayerSession* FFlockMultiplayerSessions::Take(const FFlockMultiplaye
 			KeepHeartbeating();
 			// A host taking players through its relay lets in each seated player's relay address the reading names.
 			OpenTheRelayToSeatedPlayers(HeldNow);
+			if (JoinChecks.IsValid())
+			{
+				JoinChecks->DisconnectRemovedPlayers(HeldNow, Reading.KickedPlayerIds());
+			}
 			const TStrongObjectPtr<UFlockMultiplayerSession> KeepWhileRaising(HeldNow);
 			HeldNow->RaiseChanges(Changes);
 			// The game hears the change first, then a wait for the host's address is answered.
@@ -1153,6 +1546,8 @@ UFlockMultiplayerSession* FFlockMultiplayerSessions::Take(const FFlockMultiplaye
 	}
 
 	UFlockMultiplayerSession* Taken = NewObject<UFlockMultiplayerSession>(GetTransientPackage());
+	// Nothing else holds it while the handlers of the old session's end run.
+	const TStrongObjectPtr<UFlockMultiplayerSession> KeepWhileEnding(Taken);
 	Taken->Begin(AsShared(), AuthSession, SignInNumber, PlayerId, Reading);
 	const FString Ended = EndingIn(Reading, PlayerId);
 	if (!Ended.IsEmpty())
@@ -1165,6 +1560,12 @@ UFlockMultiplayerSession* FFlockMultiplayerSessions::Take(const FFlockMultiplaye
 	if (HeldNow != nullptr)
 	{
 		MarkEnded(HeldNow, FlockMultiplayerSessionEndReasons::MovedToAnotherSession);
+	}
+	if (bStopped)
+	{
+		// A handler of that end shut Flock down.
+		Taken->MarkEnded(FlockMultiplayerSessionEndReasons::SignedOut, /*bRaise*/ false);
+		return Taken;
 	}
 	Held.Reset(Taken);
 	KeepHeartbeating();

@@ -2,6 +2,7 @@
 
 #include "Multiplayer/FlockParty.h"
 #include "Auth/FlockAuthSession.h"
+#include "Http/FlockJsonUtils.h"
 #include "Multiplayer/FlockParties.h"
 
 bool UFlockParty::IsSearching() const
@@ -84,6 +85,22 @@ FFlockRequestHandle UFlockParty::FindMatch(const FString& QueueName, const FFloc
 	return FFlockRequestHandle();
 }
 
+FFlockRequestHandle UFlockParty::HostSession(const FFlockMultiplayerSessionSettings& SessionSettings,
+	TFunction<void(TFlockResult<UFlockMultiplayerSession*>)> OnComplete)
+{
+	if (const TSharedPtr<FFlockParties> Pinned = Owner.Pin())
+	{
+		return Pinned->HostSession(this, SessionSettings, MoveTemp(OnComplete));
+	}
+	return RefuseWithoutOwner([OnComplete](TFlockResult<UFlockParty*> Refused)
+	{
+		if (OnComplete)
+		{
+			OnComplete(TFlockResult<UFlockMultiplayerSession*>::Fail(Refused.Error));
+		}
+	});
+}
+
 void UFlockParty::Begin(const TWeakPtr<FFlockParties>& InOwner, const TSharedRef<FFlockAuthSession>& InSession, int32 InSignInNumber,
 	const FString& InPlayerId, const FFlockPartyReading& Reading, const TArray<FString>& MemberIds)
 {
@@ -104,6 +121,7 @@ FFlockPartyChanges UFlockParty::TakeReading(const FFlockPartyReading& Reading, c
 		Changes.bMembers = !Members[Index].PlayerId.Equals(MemberIds[Index], ESearchCase::CaseSensitive);
 	}
 	Changes.bLeader = !LeaderPlayerId.Equals(Reading.LeaderPlayerId, ESearchCase::CaseSensitive);
+	Changes.bSettings = MaxSize != Reading.MaxSize || !FFlockJsonUtils::HoldTheSame(Settings.ToJsonString(), Reading.Settings.ToJsonString());
 	CopyFrom(Reading, MemberIds);
 	return Changes;
 }
@@ -114,10 +132,20 @@ void UFlockParty::RaiseChanges(const FFlockPartyChanges& Changes)
 	{
 		OnMembersChanged.Broadcast();
 	}
-	if (Changes.bLeader)
+	// A handler may sign out or leave: nothing more is told of a party that is over.
+	if (Changes.bLeader && !HasEnded())
 	{
 		OnLeaderChanged.Broadcast();
 	}
+	if (Changes.bSettings && !HasEnded())
+	{
+		OnSettingsChanged.Broadcast();
+	}
+}
+
+void UFlockParty::RaiseSessionHosted(UFlockMultiplayerSession* Session)
+{
+	OnSessionHosted.Broadcast(Session);
 }
 
 void UFlockParty::RaiseSearchStarted()

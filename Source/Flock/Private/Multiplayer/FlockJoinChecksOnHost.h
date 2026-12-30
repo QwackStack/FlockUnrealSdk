@@ -95,6 +95,9 @@ public:
 	/** The game no longer hosts through Travel To Session: every waiting check is answered as refused, and nothing is remembered. */
 	void StopHosting();
 
+	/** Session's newest reading lists RemovedPlayerIds as removed by the host: those connected are disconnected, and none is let in from now on. */
+	void DisconnectRemovedPlayers(const UFlockMultiplayerSession* Session, const TArray<FString>& RemovedPlayerIds);
+
 	/** One joining player; Request.Answer is called once, now or later. */
 	void Check(FFlockJoiningRequest Request);
 
@@ -133,6 +136,8 @@ private:
 			FString Token;
 		};
 		TMap<uint64, FLetIn> LetIn;
+		/** The players the host removed from the session, as its last reading says: disconnected, and not let in. */
+		TArray<FString> Removed;
 		/** The game mode not running the check was told once. */
 		bool bToldCheckMissing = false;
 		/** Flock shut down while the level stayed open: everyone is turned away until it closes. */
@@ -150,6 +155,8 @@ private:
 		/** How relayed players reach this host, and each connection let in through it. */
 		FFlockRelayBridge::FPtr Bridge;
 		TMap<uint64, FRelayed> RelayedPlayers;
+
+		bool IsRemoved(const FString& PlayerId) const;
 	};
 
 	struct FCheck

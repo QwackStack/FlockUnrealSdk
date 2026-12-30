@@ -13,6 +13,7 @@
 
 class FFlockAuthSession;
 class FFlockParties;
+class UFlockMultiplayerSession;
 class UFlockParty;
 
 /** A party call's completion: the party as it stands once the call is done (ended, after a leave or disband). */
@@ -24,12 +25,14 @@ using FFlockOnMatchmakingResult = TFunction<void(TFlockResult<FFlockMatchmakingR
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FFlockPartyChanged);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FFlockPartyEnded, EFlockPartyEndReason, Reason);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FFlockPartySearchEnded, const FFlockMatchmakingResult&, Result);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FFlockPartySessionHosted, UFlockMultiplayerSession*, Session);
 
 /** What a reading changed about a party, raised once everything is in place. */
 struct FFlockPartyChanges
 {
 	bool bMembers = false;
 	bool bLeader = false;
+	bool bSettings = false;
 };
 
 /**
@@ -84,6 +87,18 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
 	FFlockPartyChanged OnLeaderChanged;
 
+	/** The leader changed the party's size or its settings (Update). Raised with the party already up to date. */
+	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
+	FFlockPartyChanged OnSettingsChanged;
+
+	/**
+	 * A member of the party hosts a session this player is seated in, which is what the leader's Host Session does for every member.
+	 * The session is held like any other; call Travel To Session on it. The leader's game hears it before its call completes, the
+	 * others' from the party's refresh (Party Refresh Seconds). A session a match made is On Search Ended's.
+	 */
+	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
+	FFlockPartySessionHosted OnSessionHosted;
+
 	/** The party stopped being the player's, raised once, with the party already ended. Not raised when Flock shuts down. */
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
 	FFlockPartyEnded OnEnded;
@@ -108,6 +123,13 @@ public:
 	 * server does not take the cancel, it fails with the server's reason and the party's search goes on.
 	 */
 	FFlockRequestHandle FindMatch(const FString& QueueName, const FFlockMatchmakingOptions& Options, FFlockOnMatchmakingResult OnComplete);
+
+	/**
+	 * Hosts a session for the party, the leader its host and every member seated, each on the leader's Game Version unless Same
+	 * Version Only is off. Every member's game hears of it (On Session Hosted), and a seat a member held in another session is given up,
+	 * as is the party's search for a match. Leader only.
+	 */
+	FFlockRequestHandle HostSession(const FFlockMultiplayerSessionSettings& SessionSettings, TFunction<void(TFlockResult<UFlockMultiplayerSession*>)> OnComplete);
 
 	/** Leaves the party. If the server says the player is already out of it, that counts as leaving. When the leader leaves, the first of the others leads; the last one out disbands it. */
 	FFlockRequestHandle Leave(FFlockOnParty OnComplete);
@@ -135,6 +157,7 @@ private:
 	/** Takes a newer reading and says what changed; the owner raises the changes once everything else (the search's state) is in place. */
 	FFlockPartyChanges TakeReading(const FFlockPartyReading& Reading, const TArray<FString>& MemberIds);
 	void RaiseChanges(const FFlockPartyChanges& Changes);
+	void RaiseSessionHosted(UFlockMultiplayerSession* Session);
 	void RaiseSearchStarted();
 	void RaiseSearchEnded(const FFlockMatchmakingResult& Result);
 

@@ -218,17 +218,8 @@ bool FFlockQueueNamesNotFoundTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("and the queue that differs only in letter case"), OtherCase.Hint.Contains(TEXT("\"Duo\""), ESearchCase::CaseSensitive));
 	TestEqualSensitive(TEXT("as the call that failed"), OtherCase.Operation, FString(TEXT("Find matchmaking queue")));
 
-	TArray<FFlockMatchmakingQueue> Full;
-	for (int32 Index = 0; Index < FFlockMatchmakingQueueNames::MostQueuesListed; ++Index)
-	{
-		Full.Add(Queue(FString::Printf(TEXT("q-%d"), Index), FString::Printf(TEXT("Queue %d"), Index)));
-	}
-	const FFlockError FullList = Refusal(Full, TEXT("Newest"));
-	TestTrue(TEXT("a full list says a newer queue may be missing from it"), FullList.Hint.Contains(TEXT("200 oldest"), ESearchCase::CaseSensitive));
-
 	const FFlockError Plain = Refusal({ Queue(TEXT("q-duo"), TEXT("Duo")) }, TEXT("Squad"));
 	TestTrue(TEXT("otherwise it says to make the queue"), Plain.Hint.Contains(TEXT("Create a queue"), ESearchCase::CaseSensitive));
-	TestFalse(TEXT("and does not mention the list's length"), Plain.Hint.Contains(TEXT("200"), ESearchCase::CaseSensitive));
 	return true;
 }
 
@@ -358,6 +349,60 @@ bool FFlockQueueNamesWireTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("no name: a validation failure"), NoName.IsSet() ? static_cast<int32>(NoName->Error.Type) : -1,
 		static_cast<int32>(EFlockErrorType::Validation));
 	TestEqual(TEXT("no name: nothing sent"), Empty.Fake->Requests.Num(), 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockQueueNamesPastTheFirstPageTest, "Flock.Multiplayer.QueueNames.AQueuePastTheFirst200IsFound",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockQueueNamesPastTheFirstPageTest::RunTest(const FString& Parameters)
+{
+	auto Page = [](int32 First, int32 Count, bool bPaged)
+	{
+		TArray<FString> Rows;
+		for (int32 Index = First; Index < First + Count; ++Index)
+		{
+			Rows.Add(FString::Printf(TEXT("{\"id\":\"q-%d\",\"name\":\"Queue %d\"}"), Index, Index));
+		}
+		const FString List = FString::Join(Rows, TEXT(","));
+		return FFlockFakeTransport::Ok(bPaged ? FString::Printf(TEXT("{\"items\":[%s],\"total\":%d,\"page\":2,\"limit\":200}"), *List, First + Count - 1)
+			: FString::Printf(TEXT("{\"result\":[%s]}"), *List));
+	};
+	FMultiplayerProviderFixture F;
+	F.Fake->On(TEXT("matchmaking/queues/page"), Page(201, 1, true));
+	F.Fake->On(TEXT("matchmaking/queues"), Page(1, 200, false));
+	TOptional<TFlockResult<FString>> Found;
+	F.Provider->FindQueueId(TEXT("Queue 201"), [&Found](TFlockResult<FString> Result) { Found = Result; });
+	TestTrue(TEXT("found"), Found.IsSet() && Found->bSuccess);
+	TestTrue(TEXT("the second page is asked for"), F.Fake->Requests.Num() == 2 && F.Fake->Requests[1].Url.EndsWith(TEXT("/page?page=2&limit=200")));
+	TestEqualSensitive(TEXT("on the second page"), Found.IsSet() ? Found->Value : FString(), FString(TEXT("q-201")));
+	return true;
+}
+
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockQueueListTest, "Flock.Multiplayer.QueueNames.GetMatchmakingQueuesListsEachWithItsPlayersAndTeams",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockQueueListTest::RunTest(const FString& Parameters)
+{
+	FMultiplayerProviderFixture F;
+	F.Fake->On(TEXT("matchmaking/queues"), FFlockFakeTransport::Ok(TEXT("{\"result\":[")
+		TEXT("{\"id\":\"q-duo\",\"name\":\"Duo\",\"min_players\":4,\"max_players\":4,\"team_count\":2,\"team_size\":2,\"data\":{\"Icon\":\"swords\"}},")
+		TEXT("{\"id\":\"q-all\",\"name\":\"Free for all\",\"min_players\":2,\"max_players\":8,\"team_count\":null,\"team_size\":null,\"data\":null}]}")));
+	TOptional<TFlockResult<TArray<FFlockMatchmakingQueue>>> Listed;
+	F.Provider->GetMatchmakingQueues([&Listed](TFlockResult<TArray<FFlockMatchmakingQueue>> Result) { Listed = Result; });
+	if (!TestTrue(TEXT("read, signed in or not"), Listed.IsSet() && Listed->bSuccess && Listed->Value.Num() == 2))
+	{
+		return false;
+	}
+	const FFlockMatchmakingQueue& Duo = Listed->Value[0];
+	FString Icon;
+	TestTrue(TEXT("its players and teams"), Duo.Name == TEXT("Duo") && Duo.MinPlayers == 4 && Duo.MaxPlayers == 4 && Duo.TeamCount == 2 && Duo.TeamSize == 2);
+	TestTrue(TEXT("its data"), Duo.Data.TryGetString(TEXT("Icon"), Icon) && Icon == TEXT("swords"));
+	const FFlockMatchmakingQueue& All = Listed->Value[1];
+	TestTrue(TEXT("no teams reads 0"), All.TeamCount == 0 && All.TeamSize == 0 && All.MaxPlayers == 8);
+	F.Provider->GetMatchmakingQueues([](TFlockResult<TArray<FFlockMatchmakingQueue>>) {});
+	TestEqual(TEXT("read again each time"), F.Fake->Requests.Num(), 2);
 	return true;
 }
 

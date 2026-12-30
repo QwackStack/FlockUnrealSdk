@@ -4,6 +4,47 @@
 #include "Dom/JsonValue.h"
 #include "Multiplayer/Relay/FlockRelayPeer.h"
 
+bool FFlockMatchmakingQueue::FromWireObject(const TSharedRef<FJsonObject>& Object, FFlockMatchmakingQueue& OutStruct, FString& OutError)
+{
+	OutStruct = FFlockMatchmakingQueue();
+	Object->TryGetStringField(TEXT("id"), OutStruct.Id);
+	if (OutStruct.Id.IsEmpty())
+	{
+		OutError = TEXT("The server's answer has a matchmaking queue with no id");
+		return false;
+	}
+	Object->TryGetStringField(TEXT("name"), OutStruct.Name);
+	Object->TryGetNumberField(TEXT("min_players"), OutStruct.MinPlayers);
+	Object->TryGetNumberField(TEXT("max_players"), OutStruct.MaxPlayers);
+	// Null on the wire for a queue without teams, which a number read leaves at 0.
+	Object->TryGetNumberField(TEXT("team_count"), OutStruct.TeamCount);
+	Object->TryGetNumberField(TEXT("team_size"), OutStruct.TeamSize);
+	OutStruct.Data = FFlockJsonData::FromJson(Object->TryGetField(TEXT("data")));
+	return true;
+}
+
+bool FFlockMultiplayerSessionListing::FromWireObject(const TSharedRef<FJsonObject>& Object, FFlockMultiplayerSessionListing& OutStruct,
+	FString& OutError)
+{
+	OutStruct = FFlockMultiplayerSessionListing();
+	Object->TryGetStringField(TEXT("id"), OutStruct.Id);
+	if (OutStruct.Id.IsEmpty())
+	{
+		OutError = TEXT("The server's answer lists a session with no id");
+		return false;
+	}
+	Object->TryGetStringField(TEXT("host_player_id"), OutStruct.HostPlayerId);
+	Object->TryGetNumberField(TEXT("max_players"), OutStruct.MaxPlayers);
+	Object->TryGetNumberField(TEXT("seated_count"), OutStruct.PlayersSeated);
+	Object->TryGetNumberField(TEXT("free_seats"), OutStruct.FreeSeats);
+	Object->TryGetStringField(TEXT("mode"), OutStruct.Mode);
+	Object->TryGetStringField(TEXT("map"), OutStruct.Map);
+	OutStruct.Data = FFlockJsonData::FromJson(Object->TryGetField(TEXT("data")));
+	Object->TryGetStringField(TEXT("game_version_id"), OutStruct.GameVersionId);
+	Object->TryGetBoolField(TEXT("same_version_only"), OutStruct.bSameVersionOnly);
+	return true;
+}
+
 bool FFlockPartyReading::FromWireObject(const TSharedRef<FJsonObject>& Object, FFlockPartyReading& OutStruct, FString& OutError)
 {
 	OutStruct = FFlockPartyReading();
@@ -123,17 +164,30 @@ bool FFlockStunServerList::FromWireObject(const TSharedRef<FJsonObject>& Object,
 	return true;
 }
 
+namespace
+{
+	TArray<FString> PlayersWhoseSeatIs(const TArray<FFlockMultiplayerSessionSeat>& Seats, const TCHAR* Status)
+	{
+		TArray<FString> Players;
+		for (const FFlockMultiplayerSessionSeat& Seat : Seats)
+		{
+			if (Seat.Status.Equals(Status, ESearchCase::CaseSensitive))
+			{
+				Players.Add(Seat.PlayerId);
+			}
+		}
+		return Players;
+	}
+}
+
 TArray<FString> FFlockMultiplayerSessionReading::SeatedPlayerIds() const
 {
-	TArray<FString> Seated;
-	for (const FFlockMultiplayerSessionSeat& Seat : Seats)
-	{
-		if (Seat.Status.Equals(FlockMultiplayerSessionWireValues::SeatJoined, ESearchCase::CaseSensitive))
-		{
-			Seated.Add(Seat.PlayerId);
-		}
-	}
-	return Seated;
+	return PlayersWhoseSeatIs(Seats, FlockMultiplayerSessionWireValues::SeatJoined);
+}
+
+TArray<FString> FFlockMultiplayerSessionReading::KickedPlayerIds() const
+{
+	return PlayersWhoseSeatIs(Seats, FlockMultiplayerSessionWireValues::SeatKicked);
 }
 
 const FFlockMultiplayerSessionSeat* FFlockMultiplayerSessionReading::FindSeat(const FString& PlayerId) const
@@ -161,6 +215,14 @@ bool FFlockMultiplayerSessionReading::FromWireObject(const TSharedRef<FJsonObjec
 	Object->TryGetNumberField(TEXT("heartbeat_interval_seconds"), OutStruct.HeartbeatIntervalSeconds);
 	// The game's own data, its keys exactly as the host sent them.
 	OutStruct.Data = FFlockJsonData::FromJson(Object->TryGetField(TEXT("data")));
+	FString MatchId;
+	OutStruct.bMadeByMatch = Object->TryGetStringField(TEXT("match_id"), MatchId) && !MatchId.IsEmpty();
+	FString Visibility;
+	Object->TryGetStringField(TEXT("visibility"), Visibility);
+	OutStruct.bPublic = Visibility.Equals(FlockMultiplayerSessionWireValues::Public, ESearchCase::CaseSensitive);
+	Object->TryGetBoolField(TEXT("joinable"), OutStruct.bOpenToNewPlayers);
+	Object->TryGetStringField(TEXT("mode"), OutStruct.Mode);
+	Object->TryGetStringField(TEXT("map"), OutStruct.Map);
 
 	// The server sends {} before the host first publishes, and to a player without a seat; a published one always has a mode.
 	const TSharedPtr<FJsonObject>* ConnectionObject = nullptr;

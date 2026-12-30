@@ -172,11 +172,6 @@ FFlockError FFlockMatchmakingQueueNames::NotFound(const FString& QueueName, cons
 	{
 		Hint = FString::Printf(TEXT("This game has a queue named \"%s\". Queue names match letter case exactly."), *OtherCase->Name);
 	}
-	else if (InQueues.Num() >= MostQueuesListed)
-	{
-		Hint = FString::Printf(TEXT("The game's queue list returns only its %d oldest queues, so a newer queue may be missing from it. ")
-			TEXT("Delete queues the game no longer uses in the Flock dashboard."), MostQueuesListed);
-	}
 	else
 	{
 		Hint = TEXT("Create a queue with this name in the Flock dashboard, or check the name against the game's queues there. ")

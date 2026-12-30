@@ -44,6 +44,60 @@ namespace
 		}
 	}
 
+	bool IsSameValue(const TSharedPtr<FJsonValue>& A, const TSharedPtr<FJsonValue>& B);
+
+	bool IsSameObject(const TSharedPtr<FJsonObject>& A, const TSharedPtr<FJsonObject>& B)
+	{
+		const TArray<FString> Keys = FFlockJsonUtils::GetFieldNames(A);
+		const TArray<FString> OtherKeys = FFlockJsonUtils::GetFieldNames(B);
+		if (Keys.Num() != OtherKeys.Num())
+		{
+			return false;
+		}
+		for (const FString& Key : Keys)
+		{
+			// The engine's objects find a key in any letter case, so its spelling is looked for among the names.
+			const bool bSpelledTheSame = OtherKeys.ContainsByPredicate([&Key](const FString& Other) { return Other.Equals(Key, ESearchCase::CaseSensitive); });
+			if (!bSpelledTheSame || !IsSameValue(A->TryGetField(Key), B->TryGetField(Key)))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool IsSameValue(const TSharedPtr<FJsonValue>& A, const TSharedPtr<FJsonValue>& B)
+	{
+		if (!A.IsValid() || !B.IsValid() || A->Type != B->Type)
+		{
+			return A.IsValid() == B.IsValid() && !A.IsValid();
+		}
+		switch (A->Type)
+		{
+		case EJson::String:
+			return A->AsString().Equals(B->AsString(), ESearchCase::CaseSensitive);
+		case EJson::Number:
+			return A->AsNumber() == B->AsNumber();
+		case EJson::Boolean:
+			return A->AsBool() == B->AsBool();
+		case EJson::Array:
+		{
+			const TArray<TSharedPtr<FJsonValue>>& ItemsA = A->AsArray();
+			const TArray<TSharedPtr<FJsonValue>>& ItemsB = B->AsArray();
+			bool bSame = ItemsA.Num() == ItemsB.Num();
+			for (int32 Index = 0; bSame && Index < ItemsA.Num(); ++Index)
+			{
+				bSame = IsSameValue(ItemsA[Index], ItemsB[Index]);
+			}
+			return bSame;
+		}
+		case EJson::Object:
+			return IsSameObject(A->AsObject(), B->AsObject());
+		default:
+			return true;
+		}
+	}
+
 	/** At most this many field errors are spelled out; the rest collapse into a "(+n more)" tail. */
 	constexpr int32 MaxFieldErrorsShown = 3;
 
@@ -253,4 +307,17 @@ void FFlockJsonUtils::ParseCodedError(const FString& Body, FString& OutCode, FSt
 			(*ErrorObj)->TryGetStringField(TEXT("code"), OutCode);
 		}
 	}
+}
+
+bool FFlockJsonUtils::HoldTheSame(const FString& JsonA, const FString& JsonB)
+{
+	if (JsonA.Equals(JsonB, ESearchCase::CaseSensitive))
+	{
+		return true;
+	}
+	TSharedPtr<FJsonObject> A;
+	TSharedPtr<FJsonObject> B;
+	TryParseObject(JsonA, A);
+	TryParseObject(JsonB, B);
+	return IsSameObject(A, B);
 }

@@ -88,18 +88,68 @@ FFlockRequestHandle FFlockMatchmakingRequests::ReadCurrent(int32 SignInNumber, F
 
 FFlockRequestHandle FFlockMatchmakingRequests::ReadQueues(TFunction<void(TFlockResult<TArray<FFlockMatchmakingQueue>>)> OnComplete)
 {
+	const TSharedRef<FFlockRequestsInTurn> InTurn = FFlockRequestsInTurn::Make();
+	const TWeakPtr<FFlockMatchmakingRequests> WeakSelf = AsShared();
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const FString RequestUrl = FString::Printf(TEXT("%s?limit=%d"), *Url(FlockEndpoints::MatchmakingQueues),
 		FFlockMatchmakingQueueNames::MostQueuesListed);
 	// The API key alone: the list is the game's, so no player's token goes with it and a 401 is never a lapsed sign-in.
 	const TMap<FString, FString> Headers = Session->GetBaseHeaders();
-	return Execute<TArray<FFlockMatchmakingQueue>>(
-		[ClientRef, RequestUrl, Headers](TFunction<void(TFlockResult<TArray<FFlockMatchmakingQueue>>)> OnResult)
-		{
-			return ClientRef->GetList<FFlockMatchmakingQueue>(RequestUrl, Headers, MoveTemp(OnResult));
-		},
-		MoveTemp(OnComplete), TEXT("Read matchmaking queues"), /*bIdempotent*/ true, /*MaxRetriesOverride*/ -1,
-		/*bAllowAuthRetry*/ false);
+	InTurn->Send([&]()
+	{
+		return Execute<TArray<FFlockMatchmakingQueue>>(
+			[ClientRef, RequestUrl, Headers](TFunction<void(TFlockResult<TArray<FFlockMatchmakingQueue>>)> OnResult)
+			{
+				return ClientRef->GetList<FFlockMatchmakingQueue>(RequestUrl, Headers, MoveTemp(OnResult));
+			},
+			[WeakSelf, InTurn, OnComplete](TFlockResult<TArray<FFlockMatchmakingQueue>> First)
+			{
+				const TSharedPtr<FFlockMatchmakingRequests> Self = WeakSelf.Pin();
+				if (Self.IsValid() && First.bSuccess && First.Value.Num() == FFlockMatchmakingQueueNames::MostQueuesListed && !InTurn->IsCancelled())
+				{
+					Self->ReadMoreQueues(First.Value, InTurn, OnComplete);
+				}
+				else if (OnComplete)
+				{
+					OnComplete(First);
+				}
+			},
+			TEXT("Read matchmaking queues"), /*bIdempotent*/ true, /*MaxRetriesOverride*/ -1, /*bAllowAuthRetry*/ false);
+	});
+	return InTurn->GetHandle();
+}
+
+void FFlockMatchmakingRequests::ReadMoreQueues(const TArray<FFlockMatchmakingQueue>& Read, const TSharedRef<FFlockRequestsInTurn>& InTurn,
+	TFunction<void(TFlockResult<TArray<FFlockMatchmakingQueue>>)> OnComplete)
+{
+	const TWeakPtr<FFlockMatchmakingRequests> WeakSelf = AsShared();
+	const TSharedRef<FFlockHttpClient> ClientRef = Client;
+	constexpr int32 PageSize = FFlockMatchmakingQueueNames::MostQueuesListed;
+	const FString RequestUrl = FString::Printf(TEXT("%s?page=%d&limit=%d"), *Url(FlockEndpoints::MatchmakingQueuesPage), Read.Num() / PageSize + 1, PageSize);
+	const TMap<FString, FString> Headers = Session->GetBaseHeaders();
+	InTurn->Send([&]()
+	{
+		return Execute<TFlockPage<FFlockMatchmakingQueue>>(
+			[ClientRef, RequestUrl, Headers](TFunction<void(TFlockResult<TFlockPage<FFlockMatchmakingQueue>>)> OnResult)
+			{
+				return ClientRef->GetPaged<FFlockMatchmakingQueue>(RequestUrl, Headers, MoveTemp(OnResult));
+			},
+			[WeakSelf, InTurn, Read, OnComplete](TFlockResult<TFlockPage<FFlockMatchmakingQueue>> Next)
+			{
+				TArray<FFlockMatchmakingQueue> All = Read;
+				All.Append(Next.Value.Items);
+				const TSharedPtr<FFlockMatchmakingRequests> Self = WeakSelf.Pin();
+				if (Self.IsValid() && Next.bSuccess && Next.Value.Items.Num() == PageSize && !InTurn->IsCancelled())
+				{
+					Self->ReadMoreQueues(All, InTurn, OnComplete);
+				}
+				else if (OnComplete)
+				{
+					OnComplete(Next.bSuccess ? TFlockResult<TArray<FFlockMatchmakingQueue>>::Ok(All) : TFlockResult<TArray<FFlockMatchmakingQueue>>::Fail(Next.Error));
+				}
+			},
+			TEXT("Read matchmaking queues"), /*bIdempotent*/ true, /*MaxRetriesOverride*/ -1, /*bAllowAuthRetry*/ false);
+	});
 }
 
 FFlockRequestHandle FFlockMatchmakingRequests::Cancel(int32 SignInNumber, const FString& TicketId, FOnTicket OnComplete)

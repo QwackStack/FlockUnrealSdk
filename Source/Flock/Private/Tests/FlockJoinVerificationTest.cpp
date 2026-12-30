@@ -97,6 +97,32 @@ bool FFlockJoinBadTokensTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+FLOCK_JOIN_TEST(FFlockJoinRemovedPlayerTest, "Host.APlayerTheHostRemoves_IsDisconnected_AndNotLetInAgain")
+bool FFlockJoinRemovedPlayerTest::RunTest(const FString& Parameters)
+{
+	FJoinFixture F;
+	UFlockMultiplayerSession* Session = F.HostingAsA(*this);
+	if (Session == nullptr)
+	{
+		return false;
+	}
+	const FJoining Removed = F.Joins(WithToken(F.SeatedWithToken(PlayerB)));
+	const FJoining Stays = F.Joins(WithToken(F.SeatedWithToken(TEXT("player-c"))));
+	TestTrue(TEXT("precondition: both let in"), Removed.Answer->LetIn() && Stays.Answer->LetIn());
+	// Another connection of the same player, whose check waits on Flock's answer as they are removed.
+	const FString AnotherToken = F.Server->MintsJoinToken(F.Served, PlayerB);
+	F.Game->SilentFor.Add(Removed.Connection, 30.0);
+	const TSharedRef<FFlockFakePartyServer::FHeld> Verifying = F.Server->HoldNext(ERoute::Verify);
+	const FJoining Waiting = F.Joins(WithToken(AnotherToken));
+	Session->Kick(PlayerB, [](TFlockResult<UFlockMultiplayerSession*>) {});
+	TestTrue(TEXT("disconnected, and only them"), F.Game->Closed.Num() == 1 && F.Game->Closed[0] == Removed.Connection);
+	Verifying->Release();
+	TestEqualSensitive(TEXT("vouched for before they were removed: refused all the same"), Waiting.Answer->RefusedFor(), FString(FlockTravelToSessionRefusedReasons::JoinTokenInvalid));
+	F.Advance(20.0);
+	TestEqual(TEXT("closed once"), F.Game->Closed.Num(), 1);
+	return true;
+}
+
 FLOCK_JOIN_TEST(FFlockJoinSamePlayerTwiceTest, "Host.TheSamePlayerTwice_TheSecondIsRefused_AndTheFirstStays")
 bool FFlockJoinSamePlayerTwiceTest::RunTest(const FString& Parameters)
 {

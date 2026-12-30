@@ -29,6 +29,7 @@ struct FFlockMultiplayerSessionChanges
 	bool bPlayers = false;
 	bool bHost = false;
 	bool bConnection = false;
+	bool bSettings = false;
 };
 
 /**
@@ -66,7 +67,23 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	int32 GetMaxPlayers() const { return MaxPlayers; }
 
-	/** The game's own data on the session, set when it was hosted; its keys as sent. */
+	/** True when any player can find it (Browse Sessions, Quick Join) and join it by its id; false when it takes its join code. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	bool IsPublic() const { return bPublic; }
+
+	/** False when the host has closed it to new players, by its join code too; those seated stay. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	bool IsOpenToNewPlayers() const { return bOpenToNewPlayers; }
+
+	/** The game mode players browse by; empty when the host gave none. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	FString GetMode() const { return Mode; }
+
+	/** The map players browse by; empty when the host gave none. */
+	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
+	FString GetMap() const { return Map; }
+
+	/** The game's own data on the session, as the host last set it; its keys as sent. */
 	UFUNCTION(BlueprintPure, Category = "Flock|Multiplayer")
 	FFlockJsonData GetData() const { return Data; }
 
@@ -101,6 +118,13 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
 	FFlockMultiplayerSessionChanged OnConnectionChanged;
 
+	/**
+	 * What the session was hosted with changed: whether it is public or open to new players, its mode, map, size or data. Every
+	 * player's game hears it, the host's own from its call. A new join code raises it for those who can read the code.
+	 */
+	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
+	FFlockMultiplayerSessionChanged OnSettingsChanged;
+
 	/** The session stopped being the player's, raised once with the reason, the session already ended. Not raised when Flock shuts down or the game quits. */
 	UPROPERTY(BlueprintAssignable, Category = "Flock|Multiplayer")
 	FFlockMultiplayerSessionEnded OnEnded;
@@ -126,10 +150,25 @@ public:
 	FFlockRequestHandle MakeHost(const FString& NewHostPlayerId, FFlockOnMultiplayerSession OnComplete);
 
 	/**
+	 * Changes the settings given and leaves the others as they are; an empty Mode or Map clears it, and Data is replaced whole. The
+	 * session cannot have fewer seats than players seated, and Same Version Only cannot be changed. Host only.
+	 */
+	FFlockRequestHandle Update(const FFlockMultiplayerSessionSettings& Settings, FFlockOnMultiplayerSession OnComplete);
+
+	/**
+	 * Removes a seated player, who cannot join this session again. The removed player's session ends as kicked, and a player
+	 * connected to this game through Travel To Session is disconnected. Host only; the host cannot remove themselves.
+	 */
+	FFlockRequestHandle Kick(const FString& RemovedPlayerId, FFlockOnMultiplayerSession OnComplete);
+
+	/** Gives the session a new join code, read with GetJoinCode; the old one stops working. Host only. */
+	FFlockRequestHandle NewJoinCode(FFlockOnMultiplayerSession OnComplete);
+
+	/**
 	 * Says how to reach the host: a mode (32 characters at most) and the values it needs, under 4 KB in all; the mode is sent
 	 * with the values. Replaces what was published before. Host only.
 	 */
-	FFlockRequestHandle PublishConnection(const FString& Mode, const FFlockCommandData& Values, FFlockOnMultiplayerSession OnComplete);
+	FFlockRequestHandle PublishConnection(const FString& ConnectionMode, const FFlockCommandData& Values, FFlockOnMultiplayerSession OnComplete);
 
 	/** A token proving the player holds a seat, to send the host when connecting; good for 60 s. */
 	FFlockRequestHandle RequestJoinToken(TFunction<void(TFlockResult<FFlockMultiplayerSessionJoinToken>)> OnComplete);
@@ -228,6 +267,10 @@ private:
 	int32 HostEpoch = 0;
 	TArray<FFlockMultiplayerSessionPlayer> Players;
 	int32 MaxPlayers = 0;
+	bool bPublic = false;
+	bool bOpenToNewPlayers = true;
+	FString Mode;
+	FString Map;
 	FFlockJsonData Data;
 	bool bHasConnection = false;
 	FFlockMultiplayerSessionConnection Connection;

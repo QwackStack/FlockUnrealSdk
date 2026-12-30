@@ -61,6 +61,30 @@ public:
 	FFlockRequestHandle HostSession(TOptional<int32> MaxPlayers, const FFlockCommandData& Data, bool bSameVersionOnly,
 		FFlockOnMultiplayerSession OnComplete);
 
+	/**
+	 * Hosts a session with these settings, each one not given left to the server's default: private, open to new players, the
+	 * game's own player count, players on the host's Game Version only. A host given up on its way (its handle cancelled) leaves no session behind.
+	 */
+	FFlockRequestHandle HostSession(const FFlockMultiplayerSessionSettings& Settings, FFlockOnMultiplayerSession OnComplete);
+
+	/**
+	 * Seats the player in the fullest public session with a free seat whose Mode and Map are those given in Settings (any, for one
+	 * not given), or hosts a public one with Settings when none fits: Is Host says which. The session is hosted with
+	 * everything else Settings gives; it is always public and open to new players, so a private or closed one is refused.
+	 */
+	FFlockRequestHandle QuickJoin(const FFlockMultiplayerSessionSettings& Settings, FFlockOnMultiplayerSession OnComplete);
+
+	/**
+	 * The public sessions the player can join now, newest first: open to new players, with a free seat, on a Game Version they
+	 * take. Mode and Map keep to sessions with exactly those, letter case included; empty means any. Page is counted from 1, and
+	 * Limit is 1 to 50.
+	 */
+	FFlockRequestHandle BrowseSessions(const FString& Mode, const FString& Map, int32 Page, int32 Limit,
+		TFunction<void(TFlockResult<FFlockMultiplayerSessionListPage>)> OnComplete);
+
+	/** Takes a seat in the public session with this id, from BrowseSessions. A player who held a seat in a private one can come back to it the same way. */
+	FFlockRequestHandle JoinSessionById(const FString& SessionId, FFlockOnMultiplayerSession OnComplete);
+
 	/** Takes a seat in the session with this join code; letter case does not matter. Joining the session the player is seated in returns it. */
 	FFlockRequestHandle JoinSession(const FString& JoinCode, FFlockOnMultiplayerSession OnComplete);
 
@@ -100,6 +124,9 @@ public:
 	 * A missing name fails Validation coded matchmaking.queue_not_found. Cancelling the handle ends this wait at once.
 	 */
 	FFlockRequestHandle FindQueueId(const FString& QueueName, TFunction<void(TFlockResult<FString>)> OnComplete);
+
+	/** The game's matchmaking queues as set up in the Flock dashboard, oldest first, read now: what to offer the player, FindMatch taking the Name. */
+	FFlockRequestHandle GetMatchmakingQueues(TFunction<void(TFlockResult<TArray<FFlockMatchmakingQueue>>)> OnComplete);
 
 	/** The host's check of joining players, which Travel To Session turns on and FlockJoinChecks::CheckJoiningPlayer asks. */
 	FFlockJoinChecksOnHost& GetJoinChecks();

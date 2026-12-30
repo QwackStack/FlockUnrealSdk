@@ -575,7 +575,7 @@ so you can read only the half you work in.
 | [Leaderboards](Documentation/leaderboards.md) | Boards by name, standings, a player's own rank, windows and score formatting, why there is no submit call |
 | [Notifications](Documentation/notifications.md) | The inbox, scheduled reminders, the template catalog, push device tokens and what push delivery needs |
 | [Android push setup](Documentation/push-setup-android.md) | Step-by-step: Firebase project, the two JSON files and where each goes, the plugin, the token hookup, dashboard credentials, and what to check when nothing arrives |
-| [Multiplayer](Documentation/multiplayer.md) | Parties, sessions, matchmaking and connecting players: create or host, join by code, the party and session objects and their events, heartbeats, join tokens, searching for a match alone or as a party, Travel To Session, direct connections and Flock's relay, direct paths for relayed players, letting in only the session's players, how each ends |
+| [Multiplayer](Documentation/multiplayer.md) | Parties, sessions, matchmaking and connecting players: create or host, join by code, public sessions to browse and quick join, the host's changes to a session, the party and session objects and their events, heartbeats, join tokens, searching for a match alone or as a party, Travel To Session, direct connections and Flock's relay, direct paths for relayed players, letting in only the session's players, how each ends |
 | [Code generation](Documentation/codegen.md) | Sync Schemas, generated structs/enums/one-node macros, the C++ target, Clean |
 | [Analytics](Documentation/analytics.md) | Sessions, screen views, gameplay events, transactions, consent — what players did (Dashboards → Game Metrics) |
 | [Diagnostics](Documentation/diagnostics.md) | Log entries, automatic exception and Blueprint exception capture, crash reporting — what went wrong (Diagnostics → Errors / Events) |
@@ -704,7 +704,7 @@ detail and the fixes):
 | 1.58.0 | **Matching by region and skill**: `FindMatch` sends the region, skill and pings a queue matches players on, with a party member's own values. **A wrong API key no longer signs players out**: a refusal about the API key sends no token refresh and keeps the saved sign-in |
 | 1.58.1 | **Saves and events waiting on the device survive a build with another game's version**, and are sent once the version is right. |
 | 1.58.2 | **An older save no longer overwrites a newer one**: a player's saves go out one at a time. **An analytics request waiting to be sent again stops** when the player withdraws consent or their local analytics data is erased. |
-| 1.59.0 | **Playtest ID**: a playtest build names its playtest in one setting and keeps the game's own Game Version. **A player's no now stops their playtest recording being sent**, and the player's analytics answer and erase reach everything they should. |
+| 1.59.0 | **Playtest ID**: a playtest build names its playtest in one setting and keeps the game's own Game Version. **A player's no now stops their playtest recording being sent**, and the player's analytics answer and erase reach everything they should. **Public sessions**: browse, quick join and join by id; the host changes a session, removes a player or replaces the join code, and a party's leader hosts for the whole party. |
 
 Deliberate omissions and known gaps:
 

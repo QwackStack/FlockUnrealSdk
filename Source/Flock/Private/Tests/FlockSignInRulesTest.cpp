@@ -537,7 +537,7 @@ bool FFlockSignInOptedInCallsTest::RunTest(const FString& Parameters)
 		{ TEXT("Multiplayer/FlockPartyRequests.cpp"), TEXT("FFlockPartyRequests"), { TEXT("SendAs"), TEXT("ReadMine") }, {} },
 		// Every session route goes through SendAs (pinned by Flock.Multiplayer.Sessions.EveryRouteIsSentAsItsSignIn).
 		{ TEXT("Multiplayer/FlockMultiplayerSessionRequests.cpp"), TEXT("FFlockMultiplayerSessionRequests"), { TEXT("SendAs") }, {} },
-		{ TEXT("Multiplayer/FlockMatchmakingRequests.cpp"), TEXT("FFlockMatchmakingRequests"), { TEXT("SendAs") }, { TEXT("ReadQueues") } },
+		{ TEXT("Multiplayer/FlockMatchmakingRequests.cpp"), TEXT("FFlockMatchmakingRequests"), { TEXT("SendAs") }, { TEXT("ReadQueues"), TEXT("ReadMoreQueues") } },
 		// The config as the signed-in player reads it; the game's reads beside it need no sign-in.
 		{ TEXT("Providers/FlockConfigProvider.cpp"), TEXT("FFlockConfigProvider"), { TEXT("FetchForThePlayer") },
 			{ TEXT("GetConfigById"), TEXT("GetConfigByName"), TEXT("GetPatchesByConfig"), TEXT("ResolveForTheGame") } },

@@ -9,9 +9,22 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 A player's no now reaches everything it should: a recording being uploaded, one waiting on the device, and analytics an earlier launch
 left behind. What the SDK read while offline no longer outlives the connection's return, and a schema sync writes only what changed.
+Multiplayer sessions can be public, browsed and quick joined, and their host can change them, remove a player and replace the join code.
 
 ### Added
 
+- **Public sessions.** `HostSession` also takes `FFlockMultiplayerSessionSettings`: public or private, open to new players or not, a mode, a map, the
+  player count, data and Same Version Only. `BrowseSessions` lists the public ones the player can join, `JoinSessionById` joins one and `QuickJoin` takes
+  a seat in the fullest that fits, or hosts one. A session is still private unless its settings say otherwise.
+- **The host's calls on a session:** `Update` changes its settings and data, `Kick` removes a player, who cannot join it again and is disconnected if they came through Travel To Session, and
+  `NewJoinCode` replaces the join code. `IsPublic`, `IsOpenToNewPlayers`, `GetMode` and `GetMap` read the settings, and `OnSettingsChanged` is raised on
+  every player's game.
+- **A party plays together without matchmaking:** the leader calls the party's `HostSession`, every member gets a seat, and `OnSessionHosted` hands the
+  session to each member's game.
+- `OnSettingsChanged` on a party: the leader changed its size or its settings.
+- `GetMatchmakingQueues` lists the game's queues with their player counts, teams and data.
+- Blueprint nodes for each: **Flock Host Session With Settings**, **Flock Browse Sessions**, **Flock Join Session By Id**, **Flock Quick Join Session**,
+  **Flock Update Session**, **Flock Kick From Session**, **Flock New Session Join Code**, **Flock Party Host Session** and **Flock Get Matchmaking Queues**.
 - **Playtest ID** (Protokite Playtest settings): paste the ID from the playtest's page in Protokite, and the build joins that playtest while the
   Flock SDK keeps the game's own Game Version, with its templates, configs and shop. The editor finds the playtest through Flock
   and shows its **Playtest Version ID**. An ID that was not found leaves playtesting off with the new status
@@ -94,16 +107,23 @@ left behind. What the SDK read while offline no longer outlives the connection's
   node fires On Timed Out). Both waited out their time before. **What you need to do:** nothing if your game uses Travel To Session. If it calls `WaitForConnection`
   itself, host when `IsHost()` is true.
 - **A `CreateParty` or `JoinParty` you cancel no longer leaves the player in the party.** The party is left in the background, and the next one is sent after that.
-  **What you need to do:** nothing; `GetMyParty` is needed only when the server's answer never came and the next call is refused `PartyAlreadyInParty`.
+  That holds when the server's answer never came, too. **What you need to do:** nothing.
+- **A `HostSession` or `JoinSession` you cancel no longer leaves the player seated.** A session hosted that way is ended and a seat taken is left, in
+  the background, and the next call that takes a seat is sent after that. **What you need to do:** nothing.
 - **A player removed by the host has the session end as `kicked`.** **What you need to do:** give `kicked` its own text if your game shows why a session ended.
 
 ### Fixed
 
+- **`FindMatch` answered `MatchmakingQueueNotFound` for a queue past the game's first 200.** Every page of the list is read now.
+- **Two changes to a session at once could leave the older one showing** in the game until the next heartbeat.
+- **Hosting or joining twice in a row could leave the game in the older session** while the server had the player in the newer one, when the older
+  call was answered last. The older call now answers the session the player is in.
 - **A removed player's session went on in their game**: each heartbeat was refused and the session never ended.
-- **A player dropped or removed from a session that ended since** hears that reason instead of the session's own.
+- **A player dropped or removed from a session that has since ended** now hears `dropped` or `kicked`. They heard the session's own reason.
 - A reading of a session that lists no players no longer ends it for a player who is still seated.
 - **A party that was gone could come back** in the game when an older reading arrived after the call that found it gone, and creating a party could
   replace a newer reading of it.
+- A session or party joined again while it was still being left could end in the game when the leave was answered last.
 - **A cancelled party call could block the next one** with `PartyAlreadyInParty`.
 - **Travel To Session said it hosts after the level had stopped listening** while its address was being published. It now answers `could_not_start`.
 - **A long session's relay stopped letting new players in** after many different players had come and gone. The place of one who left is given to the next.

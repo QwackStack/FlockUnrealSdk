@@ -330,10 +330,81 @@ UFlockSessionAction* UFlockSessionAction::PublishDirectConnection(UObject* World
 	return Action;
 }
 
+UFlockSessionAction* UFlockSessionAction::HostSessionWithSettings(UObject* WorldContextObject, const FFlockMultiplayerSessionSettings& Settings)
+{
+	UFlockSessionAction* Action = NewObject<UFlockSessionAction>();
+	Action->WorldContextObject = WorldContextObject;
+	Action->Call = EFlockSessionCall::HostWithSettings;
+	Action->Settings = Settings;
+	return Action;
+}
+
+UFlockSessionAction* UFlockSessionAction::QuickJoinSession(UObject* WorldContextObject, const FFlockMultiplayerSessionSettings& Settings)
+{
+	UFlockSessionAction* Action = NewObject<UFlockSessionAction>();
+	Action->WorldContextObject = WorldContextObject;
+	Action->Call = EFlockSessionCall::QuickJoin;
+	Action->Settings = Settings;
+	return Action;
+}
+
+UFlockSessionAction* UFlockSessionAction::JoinSessionById(UObject* WorldContextObject, const FString& SessionId)
+{
+	UFlockSessionAction* Action = NewObject<UFlockSessionAction>();
+	Action->WorldContextObject = WorldContextObject;
+	Action->Call = EFlockSessionCall::JoinById;
+	Action->SessionId = SessionId;
+	return Action;
+}
+
+UFlockSessionAction* UFlockSessionAction::PartyHostSession(UObject* WorldContextObject, UFlockParty* Party, const FFlockMultiplayerSessionSettings& Settings)
+{
+	UFlockSessionAction* Action = NewObject<UFlockSessionAction>();
+	Action->WorldContextObject = WorldContextObject;
+	Action->Call = EFlockSessionCall::HostForParty;
+	Action->Party = Party;
+	Action->Settings = Settings;
+	return Action;
+}
+
+UFlockSessionAction* UFlockSessionAction::UpdateSession(UObject* WorldContextObject, UFlockMultiplayerSession* Session, const FFlockMultiplayerSessionSettings& Settings)
+{
+	UFlockSessionAction* Action = NewObject<UFlockSessionAction>();
+	Action->WorldContextObject = WorldContextObject;
+	Action->Call = EFlockSessionCall::Update;
+	Action->Session = Session;
+	Action->Settings = Settings;
+	return Action;
+}
+
+UFlockSessionAction* UFlockSessionAction::KickFromSession(UObject* WorldContextObject, UFlockMultiplayerSession* Session, const FString& PlayerId)
+{
+	UFlockSessionAction* Action = NewObject<UFlockSessionAction>();
+	Action->WorldContextObject = WorldContextObject;
+	Action->Call = EFlockSessionCall::Kick;
+	Action->Session = Session;
+	Action->OtherPlayerId = PlayerId;
+	return Action;
+}
+
+UFlockSessionAction* UFlockSessionAction::NewSessionJoinCode(UObject* WorldContextObject, UFlockMultiplayerSession* Session)
+{
+	UFlockSessionAction* Action = NewObject<UFlockSessionAction>();
+	Action->WorldContextObject = WorldContextObject;
+	Action->Call = EFlockSessionCall::NewJoinCode;
+	Action->Session = Session;
+	return Action;
+}
+
+bool UFlockSessionAction::FindsFlock() const
+{
+	return Call == EFlockSessionCall::Host || Call == EFlockSessionCall::Join || Call == EFlockSessionCall::Get
+		|| Call == EFlockSessionCall::HostWithSettings || Call == EFlockSessionCall::QuickJoin || Call == EFlockSessionCall::JoinById;
+}
+
 void UFlockSessionAction::Activate()
 {
-	const bool bFindsFlock = Call == EFlockSessionCall::Host || Call == EFlockSessionCall::Join || Call == EFlockSessionCall::Get;
-	Start(bFindsFlock ? FindMultiplayer(WorldContextObject.Get()) : nullptr);
+	Start(FindsFlock() ? FindMultiplayer(WorldContextObject.Get()) : nullptr);
 }
 
 void UFlockSessionAction::ActivateWithProviderForTesting(FFlockMultiplayerProvider* Provider)
@@ -354,7 +425,7 @@ void UFlockSessionAction::Start(FFlockMultiplayerProvider* Provider)
 	};
 	const FFlockCallOriginScope OriginScope(FlockBlueprintCallOrigin::Of(WorldContextObject.Get()));
 
-	if (Call == EFlockSessionCall::Host || Call == EFlockSessionCall::Join || Call == EFlockSessionCall::Get)
+	if (FindsFlock())
 	{
 		if (Provider == nullptr)
 		{
@@ -368,10 +439,32 @@ void UFlockSessionAction::Start(FFlockMultiplayerProvider* Provider)
 		{
 			Provider->JoinSession(JoinCode, MoveTemp(Done));
 		}
+		else if (Call == EFlockSessionCall::HostWithSettings)
+		{
+			Provider->HostSession(Settings, MoveTemp(Done));
+		}
+		else if (Call == EFlockSessionCall::QuickJoin)
+		{
+			Provider->QuickJoin(Settings, MoveTemp(Done));
+		}
+		else if (Call == EFlockSessionCall::JoinById)
+		{
+			Provider->JoinSessionById(SessionId, MoveTemp(Done));
+		}
 		else
 		{
 			Provider->GetSession(SessionId, MoveTemp(Done));
 		}
+		return;
+	}
+	if (Call == EFlockSessionCall::HostForParty)
+	{
+		if (Party == nullptr)
+		{
+			Complete(TFlockResult<UFlockMultiplayerSession*>::Fail(NoPartyGiven()));
+			return;
+		}
+		Party->HostSession(Settings, MoveTemp(Done));
 		return;
 	}
 	if (Session == nullptr)
@@ -395,6 +488,15 @@ void UFlockSessionAction::Start(FFlockMultiplayerProvider* Provider)
 		break;
 	case EFlockSessionCall::PublishDirectConnection:
 		Session->PublishDirectConnection(Port, MoveTemp(Done));
+		break;
+	case EFlockSessionCall::Update:
+		Session->Update(Settings, MoveTemp(Done));
+		break;
+	case EFlockSessionCall::Kick:
+		Session->Kick(OtherPlayerId, MoveTemp(Done));
+		break;
+	case EFlockSessionCall::NewJoinCode:
+		Session->NewJoinCode(MoveTemp(Done));
 		break;
 	default:
 		break;
@@ -463,6 +565,109 @@ void UFlockGetMySessionAction::Complete(const TFlockResult<UFlockMultiplayerSess
 	else
 	{
 		OnNoSession.Broadcast(nullptr, FFlockError());
+	}
+	SetReadyToDestroy();
+}
+
+UFlockBrowseSessionsAction* UFlockBrowseSessionsAction::BrowseSessions(UObject* WorldContextObject, const FString& Mode, const FString& Map,
+	int32 Page, int32 Limit)
+{
+	UFlockBrowseSessionsAction* Action = NewObject<UFlockBrowseSessionsAction>();
+	Action->WorldContextObject = WorldContextObject;
+	Action->Mode = Mode;
+	Action->Map = Map;
+	Action->Page = Page;
+	Action->Limit = Limit;
+	return Action;
+}
+
+void UFlockBrowseSessionsAction::Activate()
+{
+	Start(FindMultiplayer(WorldContextObject.Get()));
+}
+
+void UFlockBrowseSessionsAction::ActivateWithProviderForTesting(FFlockMultiplayerProvider* Provider)
+{
+	Start(Provider);
+}
+
+void UFlockBrowseSessionsAction::Start(FFlockMultiplayerProvider* Provider)
+{
+	RegisterWithGameInstance(FlockBlueprintNodeLife::GameInstanceOf(WorldContextObject.Get()));
+	if (Provider == nullptr)
+	{
+		Complete(TFlockResult<FFlockMultiplayerSessionListPage>::Fail(FlockNotRunning()));
+		return;
+	}
+	const TWeakObjectPtr<UFlockBrowseSessionsAction> WeakThis(this);
+	const FFlockCallOriginScope OriginScope(FlockBlueprintCallOrigin::Of(WorldContextObject.Get()));
+	Provider->BrowseSessions(Mode, Map, Page, Limit, [WeakThis](TFlockResult<FFlockMultiplayerSessionListPage> Result)
+	{
+		if (UFlockBrowseSessionsAction* Self = WeakThis.Get())
+		{
+			Self->Complete(Result);
+		}
+	});
+}
+
+void UFlockBrowseSessionsAction::Complete(const TFlockResult<FFlockMultiplayerSessionListPage>& Result)
+{
+	if (Result.bSuccess)
+	{
+		OnSuccess.Broadcast(Result.Value, FFlockError());
+	}
+	else
+	{
+		OnFailure.Broadcast(FFlockMultiplayerSessionListPage(), Result.Error);
+	}
+	SetReadyToDestroy();
+}
+
+UFlockGetMatchmakingQueuesAction* UFlockGetMatchmakingQueuesAction::GetMatchmakingQueues(UObject* WorldContextObject)
+{
+	UFlockGetMatchmakingQueuesAction* Action = NewObject<UFlockGetMatchmakingQueuesAction>();
+	Action->WorldContextObject = WorldContextObject;
+	return Action;
+}
+
+void UFlockGetMatchmakingQueuesAction::Activate()
+{
+	Start(FindMultiplayer(WorldContextObject.Get()));
+}
+
+void UFlockGetMatchmakingQueuesAction::ActivateWithProviderForTesting(FFlockMultiplayerProvider* Provider)
+{
+	Start(Provider);
+}
+
+void UFlockGetMatchmakingQueuesAction::Start(FFlockMultiplayerProvider* Provider)
+{
+	RegisterWithGameInstance(FlockBlueprintNodeLife::GameInstanceOf(WorldContextObject.Get()));
+	if (Provider == nullptr)
+	{
+		Complete(TFlockResult<TArray<FFlockMatchmakingQueue>>::Fail(FlockNotRunning()));
+		return;
+	}
+	const TWeakObjectPtr<UFlockGetMatchmakingQueuesAction> WeakThis(this);
+	const FFlockCallOriginScope OriginScope(FlockBlueprintCallOrigin::Of(WorldContextObject.Get()));
+	Provider->GetMatchmakingQueues([WeakThis](TFlockResult<TArray<FFlockMatchmakingQueue>> Result)
+	{
+		if (UFlockGetMatchmakingQueuesAction* Self = WeakThis.Get())
+		{
+			Self->Complete(Result);
+		}
+	});
+}
+
+void UFlockGetMatchmakingQueuesAction::Complete(const TFlockResult<TArray<FFlockMatchmakingQueue>>& Result)
+{
+	if (Result.bSuccess)
+	{
+		OnSuccess.Broadcast(Result.Value, FFlockError());
+	}
+	else
+	{
+		OnFailure.Broadcast(TArray<FFlockMatchmakingQueue>(), Result.Error);
 	}
 	SetReadyToDestroy();
 }

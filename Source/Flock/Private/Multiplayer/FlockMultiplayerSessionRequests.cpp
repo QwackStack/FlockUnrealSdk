@@ -41,25 +41,111 @@ FFlockRequestHandle FFlockMultiplayerSessionRequests::PostAs(int32 SignInNumber,
 		MoveTemp(OnComplete), MoveTemp(IsExpectedFailure), MaxRetriesOverride);
 }
 
-FFlockRequestHandle FFlockMultiplayerSessionRequests::Host(int32 SignInNumber, TOptional<int32> MaxPlayers, const FFlockCommandData& Data,
-	bool bSameVersionOnly, FOnSession OnComplete)
+FFlockCommandData FFlockMultiplayerSessionRequests::BodyOf(const FFlockMultiplayerSessionSettings& Settings)
 {
-	// What is not given is left out, so the server's defaults apply (the game's own player count, no data, same version only).
 	FFlockCommandData Body;
-	if (MaxPlayers.IsSet())
+	if (Settings.bOverride_bPublic)
 	{
-		Body.Set(TEXT("max_players"), MaxPlayers.GetValue());
+		Body.Set(TEXT("visibility"), Settings.bPublic ? FlockMultiplayerSessionWireValues::Public : FlockMultiplayerSessionWireValues::Private);
 	}
-	if (!Data.IsEmpty())
+	if (Settings.bOverride_bOpenToNewPlayers)
 	{
-		Body.SetRawJson(TEXT("data"), Data.ToJsonString());
+		Body.Set(TEXT("joinable"), Settings.bOpenToNewPlayers);
 	}
-	if (!bSameVersionOnly)
+	if (Settings.bOverride_Mode)
+	{
+		Body.Set(TEXT("mode"), Settings.Mode);
+	}
+	if (Settings.bOverride_Map)
+	{
+		Body.Set(TEXT("map"), Settings.Map);
+	}
+	if (Settings.bOverride_MaxPlayers)
+	{
+		Body.Set(TEXT("max_players"), Settings.MaxPlayers);
+	}
+	if (Settings.bOverride_Data)
+	{
+		Body.SetRawJson(TEXT("data"), Settings.Data.ToJsonString());
+	}
+	if (Settings.bOverride_bSameVersionOnly && !Settings.bSameVersionOnly)
 	{
 		Body.Set(TEXT("same_version_only"), false);
 	}
+	return Body;
+}
+
+FFlockRequestHandle FFlockMultiplayerSessionRequests::Host(int32 SignInNumber, const FFlockMultiplayerSessionSettings& Settings,
+	const FString& PartyId, FOnSession OnComplete)
+{
+	FFlockCommandData Body = BodyOf(Settings);
+	if (!PartyId.IsEmpty())
+	{
+		Body.Set(TEXT("party_id"), PartyId);
+	}
 	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Host session"), /*bIdempotent*/ false, Url(FlockEndpoints::Sessions),
 		Body.ToJsonString(), MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessionRequests::QuickJoin(int32 SignInNumber, const FFlockMultiplayerSessionSettings& Settings,
+	FOnSession OnComplete)
+{
+	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Quick join session"), /*bIdempotent*/ false,
+		Url(FlockEndpoints::SessionQuickJoin), BodyOf(Settings).ToJsonString(), MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessionRequests::JoinById(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete)
+{
+	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Join session by id"), /*bIdempotent*/ true,
+		Url(FlockEndpoints::SessionJoinById(SessionId)), TEXT("{}"), MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessionRequests::Browse(int32 SignInNumber, const FString& Mode, const FString& Map, int32 Page, int32 Limit,
+	TFunction<void(TFlockResult<TFlockPage<FFlockMultiplayerSessionListing>>)> OnComplete)
+{
+	const TSharedRef<FFlockHttpClient> ClientRef = Client;
+	FString RequestUrl = FString::Printf(TEXT("%s?page=%d&limit=%d"), *Url(FlockEndpoints::Sessions), Page, Limit);
+	if (!Mode.IsEmpty())
+	{
+		RequestUrl += TEXT("&mode=") + FlockEndpoints::Encode(Mode);
+	}
+	if (!Map.IsEmpty())
+	{
+		RequestUrl += TEXT("&map=") + FlockEndpoints::Encode(Map);
+	}
+	return SendAs<TFlockPage<FFlockMultiplayerSessionListing>>(SignInNumber, TEXT("Browse sessions"), /*bIdempotent*/ true,
+		[ClientRef, RequestUrl](const TMap<FString, FString>& Headers, TFunction<void(TFlockResult<TFlockPage<FFlockMultiplayerSessionListing>>)> OnResult)
+		{
+			return ClientRef->GetPaged<FFlockMultiplayerSessionListing>(RequestUrl, Headers, MoveTemp(OnResult));
+		},
+		MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessionRequests::Update(int32 SignInNumber, const FString& SessionId,
+	const FFlockMultiplayerSessionSettings& Settings, FOnSession OnComplete)
+{
+	const TSharedRef<FFlockHttpClient> ClientRef = Client;
+	const FString RequestUrl = Url(FlockEndpoints::SessionById(SessionId));
+	const FString Json = BodyOf(Settings).ToJsonString();
+	return SendAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Update session"), /*bIdempotent*/ true,
+		[ClientRef, RequestUrl, Json](const TMap<FString, FString>& Headers, FOnSession OnResult)
+		{
+			return ClientRef->PatchJson<FFlockMultiplayerSessionReading>(RequestUrl, Headers, Json, MoveTemp(OnResult));
+		},
+		MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessionRequests::Kick(int32 SignInNumber, const FString& SessionId, const FString& PlayerId,
+	FOnSession OnComplete)
+{
+	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Remove player from session"), /*bIdempotent*/ false,
+		Url(FlockEndpoints::SessionKick(SessionId)), FFlockCommandData().Set(TEXT("player_id"), PlayerId).ToJsonString(), MoveTemp(OnComplete));
+}
+
+FFlockRequestHandle FFlockMultiplayerSessionRequests::NewJoinCode(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete)
+{
+	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("Make a new join code"), /*bIdempotent*/ true,
+		Url(FlockEndpoints::SessionNewJoinCode(SessionId)), TEXT("{}"), MoveTemp(OnComplete));
 }
 
 FFlockRequestHandle FFlockMultiplayerSessionRequests::Join(int32 SignInNumber, const FString& JoinCode, FOnSession OnComplete)
@@ -80,7 +166,7 @@ FFlockRequestHandle FFlockMultiplayerSessionRequests::Read(int32 SignInNumber, c
 		MoveTemp(OnComplete));
 }
 
-FFlockRequestHandle FFlockMultiplayerSessionRequests::ReadCurrent(int32 SignInNumber, FOnSession OnComplete)
+FFlockRequestHandle FFlockMultiplayerSessionRequests::ReadCurrent(int32 SignInNumber, FOnSession OnComplete, bool bTryOnce)
 {
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const FString RequestUrl = Url(FlockEndpoints::SessionCurrent);
@@ -91,7 +177,8 @@ FFlockRequestHandle FFlockMultiplayerSessionRequests::ReadCurrent(int32 SignInNu
 		},
 		MoveTemp(OnComplete),
 		// Seated nowhere is an answer here, which the caller turns into "no session", so it is not logged as a failure.
-		[](const FFlockError& Failure) { return Failure.ErrorCode == EFlockErrorCode::MultiplayerSessionNotFound; });
+		[](const FFlockError& Failure) { return Failure.ErrorCode == EFlockErrorCode::MultiplayerSessionNotFound; },
+		/*MaxRetriesOverride*/ bTryOnce ? 0 : -1);
 }
 
 bool FFlockMultiplayerSessionRequests::IsOutOfTheSession(const FFlockError& Failure)
@@ -116,9 +203,9 @@ FFlockRequestHandle FFlockMultiplayerSessionRequests::Leave(int32 SignInNumber, 
 		&FFlockMultiplayerSessionRequests::IsOutOfTheSession);
 }
 
-FFlockRequestHandle FFlockMultiplayerSessionRequests::End(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete)
+FFlockRequestHandle FFlockMultiplayerSessionRequests::End(int32 SignInNumber, const FString& SessionId, FOnSession OnComplete, bool bSendAgain)
 {
-	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("End session"), /*bIdempotent*/ false,
+	return PostAs<FFlockMultiplayerSessionReading>(SignInNumber, TEXT("End session"), /*bIdempotent*/ bSendAgain,
 		Url(FlockEndpoints::SessionEnd(SessionId)), TEXT("{}"), MoveTemp(OnComplete));
 }
 

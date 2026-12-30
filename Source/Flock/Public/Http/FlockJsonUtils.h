@@ -39,6 +39,12 @@ public:
 	static bool IsJson(const FString& Text);
 
 	/**
+	 * True when both JSON objects hold the same values under the same keys, whatever order the keys are in; keys and strings are
+	 * compared letter for letter, which the engine's own comparison does not. Text that is not an object counts as an empty one.
+	 */
+	static bool HoldTheSame(const FString& JsonA, const FString& JsonB);
+
+	/**
 	 * The object a JSON value holds, or null when it holds anything else. The engine's AsObject() hands back an empty
 	 * object for a non-object (and logs an error), which reads as a valid item with nothing in it.
 	 */

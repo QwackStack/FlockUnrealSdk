@@ -7,7 +7,6 @@
 
 #include "Auth/FlockAuthSession.h"
 #include "Config/FlockConfig.h"
-#include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "FlockInitConfig.h"
 #include "FlockSubsystem.h"
@@ -26,6 +25,7 @@
 #include "Tests/Support/FlockMemoryTokenStore.h"
 #include "Tests/Support/FlockPartyTestListener.h"
 #include "Tests/Support/FlockRecordingLogger.h"
+#include "Tests/Support/FlockSessionTestListener.h"
 #include "Tests/Support/FlockTestRetries.h"
 #include "Tests/Support/FlockTestSafeIndex.h"
 #include "Tests/Support/FlockTestSdk.h"
@@ -1568,6 +1568,213 @@ bool FFlockMatchmakingCancelWhileMakingFailedTest::RunTest(const FString& Parame
 	Making->Release();
 	const auto IsSaid = [](const FString& Line) { return Line.Contains(TEXT("may still find a match")) && Line.Contains(TEXT("GetMySession")); };
 	TestTrue(TEXT("said once in the log, with what to do"), F.Log->Warnings.FilterByPredicate(IsSaid).Num() == 1);
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockPartyHostSessionOvertakenTest, "PartyHosts.AHostAnsweredWithASessionJoinedSince_IsNotTheParties")
+bool FFlockPartyHostSessionOvertakenTest::RunTest(const FString& Parameters)
+{
+	FMatchmakingFixture F;
+	F.SignIn(PlayerA);
+	F.PartyOf(PlayerA, { PlayerB });
+	UFlockParty* Party = F.MyParty(*this);
+	if (Party == nullptr)
+	{
+		return false;
+	}
+	UFlockPartyTestListener* Heard = F.Listen(Party);
+	const auto Theirs = F.Server->Sessions->HostedBy(PlayerC);
+	const auto Hosting = F.Server->Sessions->HoldNext(FFlockFakeSessionServer::ERoute::Host);
+	bool bAnswered = false;
+	Party->HostSession(FFlockMultiplayerSessionSettings(), [&bAnswered](TFlockResult<UFlockMultiplayerSession*>) { bAnswered = true; });
+	F.Provider->JoinSession(Theirs->Code, [](TFlockResult<UFlockMultiplayerSession*>) {});
+	Hosting->Release();
+	TestTrue(TEXT("precondition: answered, with the session joined since"), bAnswered && F.HeldSession() != nullptr && F.HeldSession()->GetId() == Theirs->Id);
+	TestEqual(TEXT("a stranger's session is not told as the party's"), Heard->SessionsHosted.Num(), 0);
+	const auto HostingAgain = F.Server->Sessions->HoldNext(FFlockFakeSessionServer::ERoute::Host);
+	Party->HostSession(FFlockMultiplayerSessionSettings(), [](TFlockResult<UFlockMultiplayerSession*>) {});
+	F.Provider->HostSession(FFlockMultiplayerSessionSettings(), [](TFlockResult<UFlockMultiplayerSession*>) {});
+	HostingAgain->Release();
+	TestTrue(TEXT("precondition: the player hosts one of their own since"), F.HeldSession() != nullptr && F.HeldSession()->IsHost());
+	TestEqual(TEXT("nor is one the leader hosted for themselves"), Heard->SessionsHosted.Num(), 0);
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockPartyHostSessionSignedOutTest, "PartyHosts.APlayerWhoSignsOutAsTheirOldSessionEnds_HearsOfNoSession")
+bool FFlockPartyHostSessionSignedOutTest::RunTest(const FString& Parameters)
+{
+	for (const bool bSignsOut : { false, true })
+	{
+		FMatchmakingFixture F(5.0);
+		F.SignIn(PlayerA);
+		F.PartyOf(PlayerB, { PlayerA });
+		UFlockParty* Party = F.MyParty(*this);
+		if (Party == nullptr)
+		{
+			return false;
+		}
+		UFlockPartyTestListener* Heard = F.Listen(Party);
+		const auto Old = F.Server->Sessions->HostedBy(PlayerC);
+		UFlockMultiplayerSession* Joined = nullptr;
+		F.Provider->JoinSession(Old->Code, [&Joined](TFlockResult<UFlockMultiplayerSession*> Answer) { Joined = Answer.Value; });
+		if (!TestNotNull(TEXT("precondition: in a session"), Joined))
+		{
+			return false;
+		}
+		const TStrongObjectPtr<UFlockMultiplayerSession> Kept(Joined);
+		const TStrongObjectPtr<UFlockSessionTestListener> OldHeard(NewObject<UFlockSessionTestListener>());
+		OldHeard->Listen(Joined);
+		if (bSignsOut)
+		{
+			OldHeard->AlsoInHandler = [&F]() { F.SignOut(); };
+		}
+		const auto Theirs = F.Server->Sessions->HostedBy(PlayerB);
+		F.Server->Sessions->Joins(Theirs, PlayerA);
+		F.Advance(6.0);
+		TestEqual(TEXT("precondition: the old session ended"), OldHeard->Ended.Num(), 1);
+		TestEqual(bSignsOut ? TEXT("signed out: not told") : TEXT("control: told"), Heard->SessionsHosted.Num(), bSignsOut ? 0 : 1);
+	}
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockPartyHostSessionTest, "PartyHosts.TheLeadersSession_SeatsEveryMember_AndEachHearsOfIt")
+bool FFlockPartyHostSessionTest::RunTest(const FString& Parameters)
+{
+	{
+		// The leader's own game.
+		FMatchmakingFixture F(5.0);
+		F.SignIn(PlayerA);
+		F.PartyOf(PlayerA, { PlayerB });
+		UFlockParty* Party = F.MyParty(*this);
+		if (Party == nullptr)
+		{
+			return false;
+		}
+		UFlockPartyTestListener* Heard = F.Listen(Party);
+		UFlockMultiplayerSession* Hosted = nullptr;
+		int32 HeardBeforeTheAnswer = 0;
+		Party->HostSession(FFlockMultiplayerSessionSettings().SetMap(TEXT("dust")), [&](TFlockResult<UFlockMultiplayerSession*> Answer)
+		{
+			Hosted = Answer.Value;
+			HeardBeforeTheAnswer = Heard->SessionsHosted.Num();
+		});
+		if (!TestNotNull(TEXT("hosted"), Hosted))
+		{
+			return false;
+		}
+		const TStrongObjectPtr<UFlockMultiplayerSession> Kept(Hosted);
+		TestTrue(TEXT("held, hosting"), F.HeldSession() == Hosted && Hosted->IsHost());
+		TestTrue(TEXT("the member is seated"), F.Server->Sessions->Sessions[0]->IsSeated(PlayerB));
+		TestEqualSensitive(TEXT("what was sent"), F.Server->Sessions->Requests[0].JsonBody, FString(TEXT("{\"map\":\"dust\",\"party_id\":\"")) + Party->GetId() + TEXT("\"}"));
+		TestEqual(TEXT("the party's event comes before the answer"), HeardBeforeTheAnswer, 1);
+		F.Advance(6.0);
+		F.Advance(6.0);
+		TestEqual(TEXT("and once"), Heard->SessionsHosted.Num(), 1);
+		TestEqual(TEXT("a leader in a session reads no other"), F.Server->Sessions->Count(FFlockFakeSessionServer::ERoute::Current), 0);
+	}
+	{
+		// A member's game.
+		FMatchmakingFixture F(5.0);
+		F.SignIn(PlayerA);
+		F.PartyOf(PlayerB, { PlayerA });
+		UFlockParty* Party = F.MyParty(*this);
+		if (Party == nullptr)
+		{
+			return false;
+		}
+		UFlockPartyTestListener* Heard = F.Listen(Party);
+		TOptional<TFlockResult<UFlockMultiplayerSession*>> NotLeader;
+		Party->HostSession(FFlockMultiplayerSessionSettings(), [&NotLeader](TFlockResult<UFlockMultiplayerSession*> Answer) { NotLeader = Answer; });
+		TestTrue(TEXT("a member cannot host for it"), NotLeader.IsSet() && NotLeader->Error.ErrorCode == EFlockErrorCode::PartyNotPartyLeader);
+
+		// A session of this player's own, or a stranger's, is not the party's.
+		const auto Strangers = F.Server->Sessions->HostedBy(PlayerC);
+		F.Server->Sessions->Joins(Strangers, PlayerA);
+		F.Advance(6.0);
+		TestTrue(TEXT("a stranger's session is not the party's"), Heard->SessionsHosted.Num() == 0 && F.HeldSession() == nullptr);
+
+		const auto Theirs = F.Server->Sessions->HostedBy(PlayerB);
+		F.Server->Sessions->Joins(Theirs, PlayerA);
+		F.Server->Sessions->AnswerNext(FFlockFakeSessionServer::ERoute::Current, FServer::Refused(500, TEXT("server.error")));
+		F.Advance(6.0);
+		TestTrue(TEXT("a reading that failed keeps the party"), F.HeldParty() == Party && Heard->SessionsHosted.Num() == 0);
+		F.Advance(6.0);
+		TestTrue(TEXT("heard from the next"), Heard->SessionsHosted.Num() == 1 && Heard->SessionsHosted[0] == Theirs->Id);
+		TestTrue(TEXT("and held"), F.HeldSession() != nullptr && F.HeldSession()->GetId() == Theirs->Id && !F.HeldSession()->IsHost());
+		F.Advance(6.0);
+		TestEqual(TEXT("once"), Heard->SessionsHosted.Num(), 1);
+
+		// Left: the refresh does not bring it back while the server says the player is out.
+		F.HeldSession()->Leave([](TFlockResult<UFlockMultiplayerSession*>) {});
+		F.Advance(6.0);
+		TestTrue(TEXT("a session left stays left"), F.HeldSession() == nullptr && Heard->SessionsHosted.Num() == 1);
+
+		// A match's session is the search's to tell.
+		F.Server->Sessions->SeatedByMatch({ PlayerB, PlayerA });
+		F.Advance(6.0);
+		TestEqual(TEXT("a match's session is not told as the party's"), Heard->SessionsHosted.Num(), 1);
+	}
+	return true;
+}
+
+FLOCK_MATCHMAKING_TEST(FFlockPartyHostRacesTest, "PartyHosts.ALeadersHostGivenUp_EndsItForEveryMember_AndAReadOvertakenChangesNothing")
+bool FFlockPartyHostRacesTest::RunTest(const FString& Parameters)
+{
+	using ESessionRoute = FFlockFakeSessionServer::ERoute;
+	{
+		FMatchmakingFixture F(5.0);
+		F.SignIn(PlayerA);
+		F.PartyOf(PlayerA, { PlayerB });
+		UFlockParty* Party = F.MyParty(*this);
+		if (Party == nullptr)
+		{
+			return false;
+		}
+		UFlockPartyTestListener* Heard = F.Listen(Party);
+		const auto Hosting = F.Server->Sessions->HoldNext(ESessionRoute::Host);
+		FFlockRequestHandle Handle = Party->HostSession(FFlockMultiplayerSessionSettings(), [](TFlockResult<UFlockMultiplayerSession*>) {});
+		Handle.Cancel();
+		Hosting->Release();
+		TestFalse(TEXT("over for the member too, not handed to them"), F.Server->Sessions->Sessions[0]->IsLive());
+		TestTrue(TEXT("nobody told"), Heard->SessionsHosted.Num() == 0 && F.HeldSession() == nullptr);
+	}
+	{
+		FMatchmakingFixture F(5.0, 3);
+		F.SignIn(PlayerA);
+		F.PartyOf(PlayerB, { PlayerA });
+		UFlockParty* Party = F.MyParty(*this);
+		if (Party == nullptr)
+		{
+			return false;
+		}
+		UFlockPartyTestListener* Heard = F.Listen(Party);
+		const auto Theirs = F.Server->Sessions->HostedBy(PlayerB);
+
+		// Joining the leader's session by its code, given up while its answer is on its way: a refresh meanwhile finds the seat.
+		const auto Joining = F.Server->Sessions->HoldNext(ESessionRoute::Join);
+		FFlockRequestHandle Handle = F.Provider->JoinSession(Theirs->Code, [](TFlockResult<UFlockMultiplayerSession*>) {});
+		Handle.Cancel();
+		F.Advance(6.0);
+		TestTrue(TEXT("a seat the game gave up is not taken up for the party"), F.HeldSession() == nullptr && Heard->SessionsHosted.Num() == 0);
+		Joining->Release();
+		TestFalse(TEXT("and is given up"), Theirs->IsSeated(PlayerA));
+
+		// A refresh that read the leader's session before the player hosted their own.
+		F.Server->Sessions->Joins(Theirs, PlayerA);
+		const auto Reading = F.Server->Sessions->HoldNext(ESessionRoute::Current);
+		F.Advance(6.0);
+		UFlockMultiplayerSession* Own = nullptr;
+		F.Provider->HostSession(FFlockMultiplayerSessionSettings(), [&Own](TFlockResult<UFlockMultiplayerSession*> Made) { Own = Made.Value; });
+		Reading->Release();
+		TestTrue(TEXT("the older reading does not bring the leader's session back"), Own != nullptr && F.HeldSession() == Own && Heard->SessionsHosted.Num() == 0);
+
+		// The session's own reading is not retried: the next refresh asks again.
+		const int32 Asked = F.Server->Sessions->Count(ESessionRoute::Current);
+		F.Server->Sessions->AnswerNext(ESessionRoute::Current, FServer::Refused(500, TEXT("server.error")));
+		F.Advance(6.0);
+		FlockTestRetries::Pump();
+		TestEqual(TEXT("asked once"), F.Server->Sessions->Count(ESessionRoute::Current), Asked + 1);
+	}
 	return true;
 }
 

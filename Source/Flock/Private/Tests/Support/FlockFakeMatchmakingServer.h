@@ -86,6 +86,12 @@ public:
 
 	FFlockFakeMatchmakingServer()
 	{
+		const TSharedRef<FFlockFakePartyServer> PartiesHeld = Parties;
+		Sessions->PartyLedBy = [PartiesHeld](const FString& PartyId, const FString& PlayerId)
+		{
+			const FFlockFakePartyServer::FParty* Party = PartiesHeld->PartyById(PartyId);
+			return Party != nullptr && Party->bActive && Party->LeaderPlayerId.Equals(PlayerId, ESearchCase::CaseSensitive) ? Party->Members : TArray<FString>();
+		};
 		const TSharedRef<TArray<FTicketRef>> Stoppable = Tickets;
 		Parties->RosterChanged = [Stoppable](const FString& PartyId)
 		{
