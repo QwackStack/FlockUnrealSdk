@@ -102,7 +102,7 @@ bool FFlockHttpClient::IsLikelyOffline() const
 }
 
 bool FFlockHttpClient::ClassifyResponse(const FFlockHttpResponse& Response, FFlockError& OutError, FString& OutSuccessBody,
-	bool bBodyRequired) const
+	bool bBodyRequired)
 {
 	switch (Response.Result)
 	{

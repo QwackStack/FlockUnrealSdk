@@ -2244,13 +2244,15 @@ void FFlockAnalyticsProvider::SendNextBatch(const TSharedRef<FDeliveryPass>& Pas
 	const FString Body = FFlockAnalyticsJson::SerializeEvents(Batch);
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const TSharedRef<FFlockAuthSession> SessionRef = AuthSessionRef;
+	const TFunction<void()> DeleteTheirFiles = Deps.Launches.IsValid()
+		? Deps.Launches->DeletesFilesOf(FFlockAnalyticsLaunches::LogEventsQueueName, SentHandles) : TFunction<void()>();
 	const FString Url = AnalyticsUrl(FlockEndpoints::LogEvent);
 	const TWeakPtr<FFlockAnalyticsProvider> WeakSelf = AsShared();
 
 	Execute<FFlockAnalyticsAck>(
-		UntilConsentIsWithdrawnOrDataErased<FFlockAnalyticsAck>([ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
+		UntilConsentIsWithdrawnOrDataErased<FFlockAnalyticsAck>([ClientRef, SessionRef, Url, Body, DeleteTheirFiles](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
 		{
-			return ClientRef->PostJsonAcceptingNoContent<FFlockAnalyticsAck>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt));
+			return ClientRef->PostJsonAcceptingNoContent<FFlockAnalyticsAck>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt), DeleteTheirFiles);
 		}),
 		[WeakSelf, Pass, SentHandles, SentPayloads, OnComplete](TFlockResult<FFlockAnalyticsAck> Result)
 		{
@@ -2443,15 +2445,17 @@ void FFlockAnalyticsProvider::SendNextEventBatch(const TSharedRef<FDeliveryPass>
 	const FString Body = FFlockAnalyticsJson::SerializeAnalyticsEvents(Batch);
 	const TSharedRef<FFlockHttpClient> ClientRef = Client;
 	const TSharedRef<FFlockAuthSession> SessionRef = AuthSessionRef;
+	const TFunction<void()> DeleteTheirFiles = Deps.Launches.IsValid()
+		? Deps.Launches->DeletesFilesOf(FFlockAnalyticsLaunches::AnalyticsEventsQueueName, Handles) : TFunction<void()>();
 	const FString Url = AnalyticsUrl(FlockEndpoints::AnalyticsEvents);
 	const TWeakPtr<FFlockAnalyticsProvider> WeakSelf = AsShared();
 
 	// Not idempotent: the server stores every event it is sent, so an ambiguous failure is not retried in place.
 	// The batch stays spooled and the next flush sends it once more.
 	Execute<FFlockAnalyticsAck>(
-		UntilConsentIsWithdrawnOrDataErased<FFlockAnalyticsAck>([ClientRef, SessionRef, Url, Body](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
+		UntilConsentIsWithdrawnOrDataErased<FFlockAnalyticsAck>([ClientRef, SessionRef, Url, Body, DeleteTheirFiles](TFunction<void(TFlockResult<FFlockAnalyticsAck>)> OnAttempt)
 		{
-			return ClientRef->PostJsonAcceptingNoContent<FFlockAnalyticsAck>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt));
+			return ClientRef->PostJsonAcceptingNoContent<FFlockAnalyticsAck>(Url, SessionRef->GetAuthHeaders(), Body, MoveTemp(OnAttempt), DeleteTheirFiles);
 		}),
 		[WeakSelf, Pass, Handles, Entries, BatchPlayer, OnComplete](TFlockResult<FFlockAnalyticsAck> Result)
 		{

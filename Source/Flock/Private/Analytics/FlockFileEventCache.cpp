@@ -45,9 +45,14 @@ FFlockFileEventCache::FFlockFileEventCache(const FString& Subfolder, int32 InMax
 	EvictToCap();
 }
 
+FString FFlockFileEventCache::PathOf(const FString& InDirectory, const FString& Handle)
+{
+	return FPaths::Combine(InDirectory, Handle + EntryExtension);
+}
+
 FString FFlockFileEventCache::PathForHandle(const FString& Handle) const
 {
-	return FPaths::Combine(Directory, Handle + EntryExtension);
+	return PathOf(Directory, Handle);
 }
 
 bool FFlockFileEventCache::WriteAtomic(const FString& Handle, const FString& Payload) const

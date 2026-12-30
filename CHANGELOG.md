@@ -164,6 +164,10 @@ matchmaking fill the seats of players who left.
 - **A long session's relay stopped letting new players in** after many different players had come and gone. The place of one who left is given to the next.
 - **A failed direct path no longer drops packets for some seconds**: the player who gives it up tells the other, and both go back to the relay.
 - A wrong relay login at a relay that answers it as a bad request is reported as `relay_wrong_login`.
+- **Events and log entries could be recorded twice when the player left a phone game and closed it.** What was sent as the game went to the background stayed on the
+  device until the game's next frame, which never came, so the next launch sent it again. It now leaves the device as soon as the server has it.
+- **Unreal Engine 5.8 stopped the editor and Development builds when a game shut Flock down from the completion of one of its calls** (`Shutdown Sdk`), with "It's not supported to
+  call Flush during http request complete delegate". Flock no longer waits for its other requests there; they go on while the game runs.
 - **A lost answer to a session's start could record the session several times.** The start is not sent again at once, and later tries wait longer each time, so
   far fewer extra sessions are recorded. The server still records one for each start that reaches it. With Analytics Heartbeat Interval at 0, a start that failed is sent again with a flush; it was not sent again while the session ran.
 - **A wrong API URL that answers 404 or 405 no longer empties the queues of analytics and player saves.** Session ends were dropped at once, and the rest at once or after

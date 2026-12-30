@@ -29,6 +29,9 @@ public:
 	 */
 	FFlockFileEventCache(const FString& Subfolder, int32 InMaxEntries, const FString& InRootDirectory);
 
+	/** The file an entry is kept in, in the directory of the cache that holds it. */
+	static FString PathOf(const FString& InDirectory, const FString& Handle);
+
 	/** The directory this cache owns. */
 	const FString& GetDirectory() const { return Directory; }
 

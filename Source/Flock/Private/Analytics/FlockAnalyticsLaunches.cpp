@@ -2,6 +2,8 @@
 
 #include "Analytics/FlockAnalyticsLaunches.h"
 
+#include "Analytics/FlockFileEventCache.h"
+
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
@@ -143,6 +145,22 @@ FString FFlockAnalyticsLaunches::GetSessionStatePath() const
 FString FFlockAnalyticsLaunches::GetTerminationMarkerPath() const
 {
 	return GetFolder().IsEmpty() ? FString() : FPaths::Combine(GetFolder(), TerminationMarkerFileName);
+}
+
+TFunction<void()> FFlockAnalyticsLaunches::DeletesFilesOf(const TCHAR* QueueName, const TArray<FString>& Handles) const
+{
+	TArray<FString> Files;
+	for (const FString& Handle : IsHoldingItsFolder() ? Handles : TArray<FString>())
+	{
+		Files.Add(FFlockFileEventCache::PathOf(FPaths::Combine(GetFolder(), QueueName), Handle));
+	}
+	return [Files]()
+	{
+		for (const FString& File : Files)
+		{
+			FPlatformFileManager::Get().GetPlatformFile().DeleteFile(*File);
+		}
+	};
 }
 
 bool FFlockAnalyticsLaunches::ClaimEarlierBuildFiles()

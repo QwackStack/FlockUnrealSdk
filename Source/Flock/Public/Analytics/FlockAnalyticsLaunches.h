@@ -78,6 +78,12 @@ public:
 	FString GetSessionStatePath() const;
 	FString GetTerminationMarkerPath() const;
 
+	/**
+	 * A function that deletes these entries' files from one of this launch's queues, for any thread: what the server has taken must
+	 * leave the disk even when no frame comes, or the launch that takes this one over sends it again. The queue itself is not told.
+	 */
+	TFunction<void()> DeletesFilesOf(const TCHAR* QueueName, const TArray<FString>& Handles) const;
+
 	/** The records of every launch Start took over, oldest first. */
 	const TArray<FFlockEndedLaunchRecords>& GetEndedLaunchRecords() const { return EndedRecords; }
 

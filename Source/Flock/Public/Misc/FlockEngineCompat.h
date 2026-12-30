@@ -143,6 +143,9 @@ static_assert(!UE_VERSION_OLDER_THAN(FLOCK_ENGINE_FLOOR_MAJOR, FLOCK_ENGINE_FLOO
 // Billing 6 or 7 with their Google Play subsystem; UE 5.8 ships Billing 8.1.0, so Flock's store module buys on Android from 5.8.
 #define FLOCK_ENGINE_GOOGLE_PLAY_BILLING_IS_CURRENT (!UE_VERSION_OLDER_THAN(5, 8, 0))
 
+// UE 5.8 ends a Development or editor process that waits for its HTTP requests from inside a request's completion.
+#define FLOCK_ENGINE_FORBIDS_WAITING_IN_AN_HTTP_COMPLETION (!UE_VERSION_OLDER_THAN(5, 8, 0))
+
 #if WITH_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"

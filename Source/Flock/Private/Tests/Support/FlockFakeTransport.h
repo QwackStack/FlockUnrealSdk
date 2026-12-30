@@ -65,6 +65,10 @@ public:
 		// before any resolves — the only way to exercise in-flight de-duplication with a fake that would
 		// otherwise complete synchronously. FlushPending() delivers them. Default (immediate) is unchanged.
 		const FFlockHttpResponse Response = Resolve(Request);
+		if (Request.WhenAnswered)
+		{
+			Request.WhenAnswered(Response);
+		}
 		if (bDeferred)
 		{
 			Pending.Add([OnComplete, Response]() { OnComplete(Response); });

@@ -219,11 +219,12 @@ public:
 	// is a success, and the caller receives a default T. A body that is not JSON still fails, since a captive
 	// portal's 200 page is not the server's answer. Every refusal is mapped as above.
 
+	/** WhenTaken runs as a success arrives, before OnComplete, on whichever thread hears it: a game in the background runs no frame. */
 	template <typename T>
 	FFlockRequestHandle PostJsonAcceptingNoContent(const FString& Url, const TMap<FString, FString>& Headers, const FString& JsonBody,
-		TFunction<void(TFlockResult<T>)> OnComplete)
+		TFunction<void(TFlockResult<T>)> OnComplete, TFunction<void()> WhenTaken = nullptr)
 	{
-		return Send<T>(TEXT("POST"), Url, Headers, JsonBody, /*bHasBody*/ true, EBodyReading::OnlyCheckIsJson, MoveTemp(OnComplete));
+		return Send<T>(TEXT("POST"), Url, Headers, JsonBody, /*bHasBody*/ true, EBodyReading::OnlyCheckIsJson, MoveTemp(OnComplete), MoveTemp(WhenTaken));
 	}
 
 	template <typename T>
@@ -315,8 +316,8 @@ private:
 	 * Transport + status mapping + coded-error/Retry-After parse. Returns true on 2xx (OutSuccessBody set).
 	 * With bBodyRequired, a 2xx with an empty body fails as a serialization error.
 	 */
-	bool ClassifyResponse(const FFlockHttpResponse& Response, FFlockError& OutError, FString& OutSuccessBody,
-		bool bBodyRequired = true) const;
+	static bool ClassifyResponse(const FFlockHttpResponse& Response, FFlockError& OutError, FString& OutSuccessBody,
+		bool bBodyRequired = true);
 
 	/**
 	 * Folds one completion into the offline latch. Called from each of the three send sites, alongside the
@@ -338,7 +339,7 @@ private:
 	static bool IsForLiveUpdates(const FString& Url);
 
 	template <typename T>
-	TFlockResult<T> ParseInto(const FFlockHttpResponse& Response, EBodyReading Reading) const
+	static TFlockResult<T> ParseInto(const FFlockHttpResponse& Response, EBodyReading Reading)
 	{
 		FFlockError Error;
 		FString SuccessBody;
@@ -370,13 +371,23 @@ private:
 
 	template <typename T>
 	FFlockRequestHandle Send(const FString& Method, const FString& Url, const TMap<FString, FString>& Headers,
-		const FString& Body, bool bHasBody, EBodyReading Reading, TFunction<void(TFlockResult<T>)> OnComplete)
+		const FString& Body, bool bHasBody, EBodyReading Reading, TFunction<void(TFlockResult<T>)> OnComplete, TFunction<void()> WhenTaken = nullptr)
 	{
 		if (RefuseWhenClosed(OnComplete))
 		{
 			return FFlockRequestHandle();
 		}
 		FFlockHttpRequest Request = MakeRequest(Method, Url, Headers, Body, bHasBody);
+		if (WhenTaken)
+		{
+			Request.WhenAnswered = [Reading, WhenTaken](const FFlockHttpResponse& Response)
+			{
+				if (ParseInto<T>(Response, Reading).bSuccess)
+				{
+					WhenTaken();
+				}
+			};
+		}
 		const FString Origin = LogRequest(Method, Url);
 		const FString ExpectedCode = FFlockExpectedAnswer::Get();
 

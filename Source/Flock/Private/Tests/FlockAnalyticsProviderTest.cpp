@@ -6,7 +6,14 @@
 
 #if WITH_AUTOMATION_TESTS
 
+#include "Analytics/FlockFileEventCache.h"
 #include "Containers/Ticker.h"
+#include "Http/FlockHttpModuleAdapter.h"
+#include "Http/FlockHttpShutdown.h"
+#include "HttpManager.h"
+#include "HttpModule.h"
+#include "SocketSubsystem.h"
+#include "Sockets.h"
 
 #include "Misc/ScopeExit.h"
 #include "Tests/Support/FlockAnalyticsProviderFixture.h"
@@ -2956,6 +2963,285 @@ bool FFlockAnalyticsDiagnosticsFromAnotherThreadTest::RunTest(const FString& Par
 		}
 	}
 	TestTrue(TEXT("The exception keeps the stack walked on the worker"), bExceptionHasItsStack);
+	return true;
+}
+
+namespace
+{
+	/** A server on this machine that gives every request the same answer, on a thread of its own. */
+	struct FOneAnswerServer
+	{
+		FSocket* Listener = nullptr;
+		int32 Port = 0;
+		TAtomic<bool> bStop{ false };
+		TAtomic<int32> Answered{ 0 };
+		TFuture<void> Thread;
+
+		explicit FOneAnswerServer(const FString& Body)
+		{
+			ISocketSubsystem* Sockets = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+			Listener = Sockets->CreateSocket(NAME_Stream, TEXT("Flock one answer server"), false);
+			const TSharedRef<FInternetAddr> Address = Sockets->CreateInternetAddr();
+			bool bValidIp = false;
+			Address->SetIp(TEXT("127.0.0.1"), bValidIp);
+			Address->SetPort(0);
+			if (Listener == nullptr || !Listener->Bind(*Address) || !Listener->Listen(8))
+			{
+				return;
+			}
+			Port = Listener->GetPortNo();
+			Thread = Async(EAsyncExecution::Thread, [this, Body]()
+			{
+				while (!bStop)
+				{
+					bool bWaiting = false;
+					if (!Listener->WaitForPendingConnection(bWaiting, FTimespan::FromMilliseconds(50)) || !bWaiting)
+					{
+						continue;
+					}
+					if (FSocket* Caller = Listener->Accept(TEXT("Flock one answer caller")))
+					{
+						Answer(*Caller, Body);
+						Caller->Close();
+						ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Caller);
+					}
+				}
+			});
+		}
+
+		~FOneAnswerServer()
+		{
+			bStop = true;
+			if (Thread.IsValid())
+			{
+				Thread.Wait();
+			}
+			if (Listener != nullptr)
+			{
+				Listener->Close();
+				ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(Listener);
+			}
+		}
+
+		void Answer(FSocket& Caller, const FString& Body)
+		{
+			// The whole request first: headers, then as many bytes as they say.
+			FString Request;
+			int32 Expected = MAX_int32;
+			const double GiveUpAt = FPlatformTime::Seconds() + 5.0;
+			while (Request.Len() < Expected && FPlatformTime::Seconds() < GiveUpAt)
+			{
+				uint8 Bytes[4096];
+				int32 Read = 0;
+				if (Caller.Wait(ESocketWaitConditions::WaitForRead, FTimespan::FromMilliseconds(50)) && Caller.Recv(Bytes, sizeof(Bytes), Read))
+				{
+					for (int32 Index = 0; Index < Read; ++Index)
+					{
+						Request.AppendChar(static_cast<TCHAR>(Bytes[Index]));
+					}
+				}
+				const int32 End = Request.Find(TEXT("\r\n\r\n"));
+				const int32 Length = Request.Find(TEXT("Content-Length:"));
+				if (End != INDEX_NONE)
+				{
+					Expected = End + 4 + (Length != INDEX_NONE ? FCString::Atoi(*Request.Mid(Length + 15, 12)) : 0);
+				}
+			}
+			const FTCHARToUTF8 Reply(*FString::Printf(TEXT("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"), Body.Len(), *Body));
+			int32 Sent = 0;
+			Caller.Send(reinterpret_cast<const uint8*>(Reply.Get()), Reply.Length(), Sent);
+			++Answered;
+		}
+	};
+}
+
+// ── What the server took leaves the disk without another frame: a phone game in the background runs none, and the next launch sends what is left ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsSentInTheBackgroundTest, "Flock.Analytics.Provider.WhatTheServerTookLeavesTheDiskWithoutAFrame",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsSentInTheBackgroundTest::RunTest(const FString& Parameters)
+{
+	struct FCase
+	{
+		const TCHAR* What;
+		const TCHAR* Queue;
+		const TCHAR* Answer;
+		bool bTaken;
+	};
+	const FCase Cases[] = {
+		{ TEXT("a log entry"), FFlockAnalyticsLaunches::LogEventsQueueName, TEXT("{}"), true },
+		{ TEXT("a gameplay event"), FFlockAnalyticsLaunches::AnalyticsEventsQueueName, TEXT("{}"), true },
+		{ TEXT("a page that is not the server's"), FFlockAnalyticsLaunches::LogEventsQueueName, TEXT("<html>Sign in to the Wi-Fi</html>"), false },
+	};
+	for (const FCase& Case : Cases)
+	{
+		FOneAnswerServer Server(Case.Answer);
+		if (!TestTrue(TEXT("Precondition: a server"), Server.Port > 0))
+		{
+			return false;
+		}
+		FFlockAnalyticsConfig Config;
+		Config.EventBufferFlushIntervalSeconds = 0.f;
+		Config.CacheFlushBatchSize = 1;
+		FFixture Fix(Config);
+		const FString Folder = Fix.Deps.Launches->GetFolder();
+		Fix.Deps.LogEventCache = MakeShared<FFlockFileEventCache>(FFlockAnalyticsLaunches::LogEventsQueueName, 100, Folder);
+		Fix.Deps.AnalyticsEventCache = MakeShared<FFlockFileEventCache>(FFlockAnalyticsLaunches::AnalyticsEventsQueueName, 100, Folder);
+		const TSharedRef<FFlockHttpClient> Client = MakeShared<FFlockHttpClient>(MakeShared<FFlockHttpModuleAdapter>(5.f), MakeShared<FFlockNullLogger>());
+		Fix.Provider = MakeShared<FFlockAnalyticsProvider>(Client, NoRetryPolicy(), MakeShared<FFlockNullLogger>(), Fix.Session, Fix.Events,
+			FString::Printf(TEXT("http://127.0.0.1:%d/v1"), Server.Port), Fix.Same(Config), Fix.Deps, TEXT("gv-1"), TEXT("0.7.0"));
+		Fix.Provider->Initialize();
+		// A coverage notice may wait in the log queue: only the entry under test is wanted.
+		Fix.Deps.LogEventCache->Clear();
+		if (FCString::Strcmp(Case.Queue, FFlockAnalyticsLaunches::LogEventsQueueName) == 0)
+		{
+			Fix.Provider->LogEvent(TEXT("before the player left"));
+			Fix.Provider->LogEvent(TEXT("not in the batch that is sent"));
+		}
+		else
+		{
+			Fix.Provider->TrackEvent(TEXT("level_finished"));
+			Fix.Provider->TrackEvent(TEXT("not_in_the_batch_that_is_sent"));
+		}
+		auto Files = [&Folder, &Case]()
+		{
+			TArray<FString> Found;
+			IFileManager::Get().FindFiles(Found, *FPaths::Combine(Folder, Case.Queue, TEXT("*.json")), true, false);
+			return Found.Num();
+		};
+		TestEqual(FString::Printf(TEXT("%s waits on disk, with another"), Case.What), Files(), 2);
+
+		Fix.Provider->Flush();
+		// No tick from here on: the game thread stands still, as it does in a phone's background.
+		const double Started = FPlatformTime::Seconds();
+		while (FPlatformTime::Seconds() - Started < 10.0 && (Server.Answered == 0 || (Case.bTaken && Files() > 1)))
+		{
+			FPlatformProcess::Sleep(0.02f);
+		}
+		// Long enough for a file that must stay to be deleted, were it.
+		FPlatformProcess::Sleep(0.5f);
+		TestEqual(FString::Printf(TEXT("%s reached the server once"), Case.What), static_cast<int32>(Server.Answered), 1);
+		TestEqual(FString::Printf(TEXT("%s: files a next launch would send"), Case.What), Files(), Case.bTaken ? 1 : 2);
+
+		// The next frame hears the answer as ever.
+		const TSharedPtr<IFlockEventCache> Queue = Fix.Deps.LogEventCache->PendingCount() > 0 ? Fix.Deps.LogEventCache : Fix.Deps.AnalyticsEventCache;
+		TestEqual(TEXT("still counted, as no frame has run"), Queue->PendingCount(), 2);
+		const double Resumed = FPlatformTime::Seconds();
+		while (FPlatformTime::Seconds() - Resumed < 5.0 && Case.bTaken && Queue->PendingCount() > 0)
+		{
+			FTSTicker::GetCoreTicker().Tick(0.02f);
+			FPlatformProcess::Sleep(0.02f);
+		}
+		FTSTicker::GetCoreTicker().Tick(0.02f);
+		TestEqual(FString::Printf(TEXT("%s: waiting after the frames that follow"), Case.What), Queue->PendingCount(), Case.bTaken ? 0 : 2);
+	}
+	return true;
+}
+
+// ── The wait at the game's end hears an answer that came on the engine's own thread, though no frame follows it ──
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockHttpAnswerHeardAtTheEndTest, "Flock.Http.Client.TheWaitAtTheEndHearsAnAnswerFromAnotherThread",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockHttpAnswerHeardAtTheEndTest::RunTest(const FString& Parameters)
+{
+	FOneAnswerServer Server(TEXT("{}"));
+	if (!TestTrue(TEXT("Precondition: a server"), Server.Port > 0))
+	{
+		return false;
+	}
+	struct FHeardHere
+	{
+		TArray<FString> Answers;
+		TAtomic<bool> bElsewhere{ false };
+	};
+	FFlockHttpModuleAdapter Adapter(5.f);
+	// Every turn's answers are kept for as long as a late one could come.
+	const auto Send = [&Adapter, &Server](const TSharedRef<FHeardHere>& Heard, float SecondsToHear, TFunction<void()> ThenDo, bool bElsewhere = true)
+	{
+		FFlockHttpRequest Request;
+		Request.Method = TEXT("POST");
+		Request.Url = FString::Printf(TEXT("http://127.0.0.1:%d/v1/any"), Server.Port);
+		Request.bHasBody = true;
+		Request.JsonBody = TEXT("{}");
+		if (bElsewhere)
+		{
+			Request.WhenAnswered = [Heard, SecondsToHear](const FFlockHttpResponse&)
+			{
+				Heard->bElsewhere = !IsInGameThread();
+				FPlatformProcess::Sleep(SecondsToHear);
+			};
+		}
+		return Adapter.SendAsync(Request, [Heard, ThenDo](FFlockHttpResponse Response)
+		{
+			Heard->Answers.Add(!IsInGameThread() ? TEXT("another thread") : Response.Result == EFlockHttpResult::Success ? TEXT("success")
+				: Response.Result == EFlockHttpResult::Cancelled ? TEXT("cancelled") : TEXT("failure"));
+			if (ThenDo)
+			{
+				ThenDo();
+			}
+		});
+	};
+	const auto RunFrames = [](const TSharedRef<FHeardHere>& Heard)
+	{
+		const double Started = FPlatformTime::Seconds();
+		while (Heard->Answers.Num() == 0 && FPlatformTime::Seconds() - Started < 8.0)
+		{
+			FTSTicker::GetCoreTicker().Tick(0.02f);
+			FPlatformProcess::Sleep(0.02f);
+		}
+	};
+	{
+		// Longer than the engine's own wait looks away for: it may see the request done while its answer is still being heard.
+		const TSharedRef<FHeardHere> Heard = MakeShared<FHeardHere>();
+		Send(Heard, 0.7f, nullptr);
+		FlockFinishRequestsBeforeShutdown();
+		TestTrue(TEXT("answered on the engine's thread"), Heard->bElsewhere);
+		TestEqual(TEXT("and completed once, on the game thread, before the wait ends"), FString::Join(Heard->Answers, TEXT(",")), FString(TEXT("success")));
+	}
+	for (const bool bElsewhere : { true, false })
+	{
+		// What the answer sends next is waited for too: the next batch of events, or an ordinary request such as a new token's.
+		const TSharedRef<FHeardHere> First = MakeShared<FHeardHere>();
+		const TSharedRef<FHeardHere> Next = MakeShared<FHeardHere>();
+		Send(First, 0.f, [&Send, Next, bElsewhere]() { Send(Next, 0.f, nullptr, bElsewhere); });
+		FlockFinishRequestsBeforeShutdown();
+		TestEqual(TEXT("a request sent by an answer is heard before the wait ends"), FString::Join(Next->Answers, TEXT(",")), FString(TEXT("success")));
+	}
+	for (const bool bElsewhere : { true, false })
+	{
+		// A game may shut Flock down from what it does with an answer, which waits for the requests on their way.
+		const TSharedRef<FHeardHere> Heard = MakeShared<FHeardHere>();
+		double Waited = 0.0;
+		Send(Heard, 0.f, [&Waited]()
+		{
+			const double Started = FPlatformTime::Seconds();
+			FlockFinishRequestsBeforeShutdown();
+			Waited = FPlatformTime::Seconds() - Started;
+		}, bElsewhere);
+		RunFrames(Heard);
+		TestEqual(TEXT("an answer that waits for the others is heard once"), FString::Join(Heard->Answers, TEXT(",")), FString(TEXT("success")));
+		TestTrue(TEXT("and does not wait for itself"), Waited < 1.0);
+	}
+	{
+		const TSharedRef<FHeardHere> Heard = MakeShared<FHeardHere>();
+		FFlockRequestHandle Handle = Send(Heard, 0.f, nullptr);
+		Handle.Cancel();
+		RunFrames(Heard);
+		FlockFinishRequestsBeforeShutdown();
+		TestEqual(TEXT("a cancelled one is answered once, as cancelled"), FString::Join(Heard->Answers, TEXT(",")), FString(TEXT("cancelled")));
+	}
+	{
+		AddExpectedMessagePlain(TEXT("No URL was specified"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+		FFlockHttpRequest Refused;
+		Refused.Method = TEXT("GET");
+		Refused.WhenAnswered = [](const FFlockHttpResponse&) {};
+		int32 Answers = 0;
+		Adapter.SendAsync(Refused, [&Answers](FFlockHttpResponse) { ++Answers; });
+		const double Started = FPlatformTime::Seconds();
+		FlockFinishRequestsBeforeShutdown();
+		TestEqual(TEXT("a request the engine refuses to start is answered once"), Answers, 1);
+		TestTrue(TEXT("and is not waited for"), FPlatformTime::Seconds() - Started < 1.0);
+	}
 	return true;
 }
 
