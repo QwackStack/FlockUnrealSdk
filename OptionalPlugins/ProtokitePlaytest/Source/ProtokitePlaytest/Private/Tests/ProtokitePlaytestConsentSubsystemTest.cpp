@@ -370,6 +370,26 @@ bool FProtokitePlaytestConsentEarlierRecordingsTest::RunTest(const FString& Para
 	return true;
 }
 
+/** What earlier launches recorded with their player's permission still goes out from a build that has playtesting turned off. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FProtokitePlaytestConsentEarlierRecordingsPlaytestingOffTest,
+	"Protokite.Playtest.Consent.WhatEarlierLaunchesLeftIsSentWithPlaytestingOff",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FProtokitePlaytestConsentEarlierRecordingsPlaytestingOffTest::RunTest(const FString& Parameters)
+{
+	FScopedPlaytestSettings Settings(/*bPlaytestingEnabled*/ false, UsableUrl);
+	FPlaytestFixture Fixture(/*bTurnRetriesOff*/ true, /*bUseTestIdentitySources*/ true, EProtokitePlaytestConsentChoice::VideoAndPlayData);
+	if (!PlantARecordingAnEarlierLaunchLeft(*this, FPaths::Combine(Fixture.Folder, TEXT("Recordings"))))
+	{
+		return false;
+	}
+	Fixture.StartFlock();
+	RunPendingPlaytestRetries();
+	ExpectPlaytestStatus(*this, TEXT("Precondition: playtesting is off"), Fixture.Playtest->GetStatus(), EProtokitePlaytestStatus::TurnedOff);
+	TestEqual(TEXT("The earlier recording is sent"), Fixture.Transport->CountRequestsEndingWith(UploadLinkRouteForTheKeptRecording()), 1);
+	return true;
+}
+
 /**
  * **Nothing of an earlier launch's goes out while this launch's question is still on screen.** The answer is seconds
  * away, and a player who then asks for nothing would otherwise have had their last session's video uploaded while they

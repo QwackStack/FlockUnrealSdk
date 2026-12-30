@@ -8,6 +8,8 @@
 #include "Tests/Support/FlockAnalyticsProviderFixture.h"
 
 #include "Analytics/FlockDefaultEvents.h"
+#include "Async/Async.h"
+#include "Async/TaskGraphInterfaces.h"
 #include "GeneralProjectSettings.h"
 #include "Misc/ScopeExit.h"
 
@@ -344,6 +346,46 @@ bool FFlockSessionEndUnsavedSentFirstTest::RunTest(const FString& Parameters)
 		const int32 NewRegistration = IndexOfRequest(Fix, TEXT("POST"), TEXT("analytics/sessions"), Registrations.Num() - 1);
 		TestTrue(Label + TEXT(": before the next session registered"), Close != INDEX_NONE && Close >= RequestsBefore && Close < NewRegistration);
 	}
+	return true;
+}
+
+FLOCK_DEFAULT_EVENTS_TEST(FFlockSessionEndUnsavedSentOnceTest, "SessionEnd.AnEndTheQueueCouldNotSaveIsNotSentAgainWhileItsAnswerIsAwaited")
+bool FFlockSessionEndUnsavedSentOnceTest::RunTest(const FString& Parameters)
+{
+	FFixture Fix(FFlockAnalyticsConfig(), FString(), /*bSendDefaultEvents*/ true);
+	Fix.Provider->Initialize();
+	Fix.Provider->StartSession(TEXT("player-a"));
+	Fix.EndCache->bFailWrites = true;
+	Fix.OnClose(TEXT("srv-1"), FFlockFakeTransport::Offline());
+	Fix.Provider->EndSession(EFlockSessionEndReason::Manual);
+	const auto Closes = [&Fix]() { return RequestsTo(Fix, TEXT("PATCH"), TEXT("analytics/sessions/srv-1")).Num(); };
+	const int32 Before = Closes();
+
+	// A sign-in and the session start right after it both send what waits, before the server has answered the first.
+	Fix.Fake->bDeferred = true;
+	Fix.Provider->HandleAuthenticated(TEXT("player-a"));
+	TestEqual(TEXT("The sign-in sends the kept end"), Closes(), Before + 1);
+	Fix.Provider->StartSession(TEXT("player-a"));
+	TestEqual(TEXT("The session start does not send it a second time"), Closes(), Before + 1);
+
+	// It could not be reached, so it is free to be sent again later.
+	while (Fix.Fake->DeliverNext())
+	{
+	}
+	Fix.Provider->HandleAuthenticated(TEXT("player-a"));
+	TestEqual(TEXT("Once answered as failed, a later sign-in sends it again"), Closes(), Before + 2);
+	return true;
+}
+
+FLOCK_DEFAULT_EVENTS_TEST(FFlockScreenViewFromAnotherThreadTest, "ScreenView.FromAnotherThreadIsRecordedOnTheGameThread")
+bool FFlockScreenViewFromAnotherThreadTest::RunTest(const FString& Parameters)
+{
+	FFixture Fix(FFlockAnalyticsConfig(), FString(), /*bSendDefaultEvents*/ true);
+	Fix.Provider->Initialize();
+	Async(EAsyncExecution::Thread, [&Fix]() { Fix.Provider->RecordScreenView(TEXT("Shop")); }).Wait();
+	TestEqual(TEXT("Nothing is recorded on the other thread"), Named(Fix, FlockDefaultEvents::ScreenView).Num(), 0);
+	FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
+	TestEqual(TEXT("The game thread records it"), Named(Fix, FlockDefaultEvents::ScreenView).Num(), 1);
 	return true;
 }
 

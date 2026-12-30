@@ -64,7 +64,18 @@ public:
 	void HandleShutdown() { ++ShutdownCount; }
 
 	UFUNCTION()
-	void HandleAuthenticated(const FFlockAuthInfo& Info) { ++AuthenticatedCount; LastAuthInfo = Info; }
+	void HandleAuthenticated(const FFlockAuthInfo& Info)
+	{
+		++AuthenticatedCount;
+		LastAuthInfo = Info;
+		if (WhenAuthenticated)
+		{
+			WhenAuthenticated();
+		}
+	}
+
+	/** Runs inside HandleAuthenticated, when set. */
+	TFunction<void()> WhenAuthenticated;
 
 	UFUNCTION()
 	void HandleConsentChanged(bool bGranted) { ++ConsentCount; bLastConsent = bGranted; }

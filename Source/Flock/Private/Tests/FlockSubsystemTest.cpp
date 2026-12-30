@@ -283,6 +283,38 @@ bool FFlockAnalyticsKeptDeviceIdTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+/** A game that signs the player out as their sign-in is announced opens no session: nobody would own it. */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FFlockAnalyticsSignInThatEndedTest, "Flock.Analytics.Subsystem.ASignInThatEndedWhileItWasAnnouncedOpensNoSession",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FFlockAnalyticsSignInThatEndedTest::RunTest(const FString& Parameters)
+{
+	using namespace FlockSubsystemAuthTestHelpers;
+
+	UFlockConfig* Settings = GetMutableDefault<UFlockConfig>();
+	TGuardValue<bool> AutoStart(Settings->bAnalyticsAutoStartSession, true);
+	for (const bool bSignsOut : { false, true })
+	{
+		FSubsystemAuthFixture F;
+		F.Store->bHasTokens = true;
+		F.Store->Stored.AccessToken = MakeJwt(TEXT("p-42"));
+		F.Store->Stored.RefreshToken = TEXT("r-42");
+		F.Store->Stored.AuthMethod = EFlockAuthMethod::Device;
+		if (bSignsOut)
+		{
+			// The game's listener was added first, so it hears the sign-in before analytics does.
+			F.Listener->WhenAuthenticated = [&F]() { F.Sdk->Logout(); };
+		}
+		F.Sdk->InitializeWithConfig(MakeValidConfig());
+		TestEqual(TEXT("Precondition: the sign-in was announced"), F.Listener->AuthenticatedCount, 1);
+		const FFlockAnalyticsProvider* Analytics = F.Sdk->GetAnalyticsProvider();
+		TestEqual(bSignsOut ? TEXT("signed out while announced: a session runs") : TEXT("still signed in: a session runs"),
+			Analytics != nullptr && Analytics->HasActiveSession(), !bSignsOut);
+		F.Sdk->ShutdownSdk();
+	}
+	return true;
+}
+
 /**
  * A sign-in hands analytics its player whatever the auto-start setting: events recorded before sign-in belong to that
  * player either way. Only opening a session waits on auto-start.

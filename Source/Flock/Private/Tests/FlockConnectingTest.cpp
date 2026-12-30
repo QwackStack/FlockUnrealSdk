@@ -1795,6 +1795,10 @@ bool FFlockTravelEngineSideTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("one failure heard"), Heard.Num(), 1);
 	TestTrue(TEXT("its own world's, with the engine's words"), Heard.Num() == 1 && Heard[0].Contains(TEXT("this game's world"))
 		&& Heard[0].Contains(TEXT("ConnectionLost")));
+	// The engine's own handler logs one with no world as an error; one with this game's world would send it to another level.
+	AddExpectedMessagePlain(TEXT("another game's level"), ELogVerbosity::Error, EAutomationExpectedMessageFlags::Contains, 0);
+	GEngine->OnTravelFailure().Broadcast(nullptr, ETravelFailure::LoadMapFailure, TEXT("another game's level"));
+	TestEqual(TEXT("a travel failure with no world is not this game's"), Heard.Num(), 1);
 
 	Game->MarkWorld();
 	const FFlockGameNetState Before = Game->Read();
